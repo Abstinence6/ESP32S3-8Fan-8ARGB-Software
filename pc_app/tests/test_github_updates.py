@@ -132,6 +132,32 @@ class GithubUpdateTests(unittest.TestCase):
                 extract_verified_asset(stream.getvalue(), "firmware", output)
             self.assertFalse(output.exists())
 
+    def test_crlf_sha256sums_from_windows_release_keeps_integrity_checks(self):
+        payload = b"MZ" + bytes(range(128))
+        original = make_bundle(payload)
+        with zipfile.ZipFile(io.BytesIO(original)) as src:
+            items = {name: src.read(name) for name in src.namelist()}
+        # Old Windows runner wrote SHA256SUMS in text mode (CRLF).
+        items["SHA256SUMS"] = items["SHA256SUMS"].replace(b"\n", b"\r\n")
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
+            for name, data in items.items():
+                z.writestr(name, data)
+        with tempfile.TemporaryDirectory() as tmp:
+            saved = Path(tmp) / "FanARGBControl.exe"
+            digest, size = extract_verified_asset(archive.getvalue(), "windows", saved)
+            self.assertEqual((digest, size),
+                             (hashlib.sha256(payload).hexdigest(), len(payload)))
+            self.assertEqual(saved.read_bytes(), payload)
+            items["FanARGBControl.exe"] = payload + b"tampered"
+            corrupt = io.BytesIO()
+            with zipfile.ZipFile(corrupt, "w", zipfile.ZIP_DEFLATED) as z:
+                for name, data in items.items():
+                    z.writestr(name, data)
+            with self.assertRaisesRegex(ValueError, "Контрольна сума"):
+                extract_verified_asset(corrupt.getvalue(), "windows",
+                                       Path(tmp) / "bad.exe")
+
     def test_hash_and_zip_traversal_rejected_before_writing(self):
         with tempfile.TemporaryDirectory() as folder:
             dest = Path(folder) / "app.exe"
