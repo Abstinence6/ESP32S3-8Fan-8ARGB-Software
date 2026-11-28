@@ -12,12 +12,12 @@ from PySide6.QtWidgets import (
 
 try:
     from .config_backup import to_json, from_json, restore_settings
-    from .firmware_update import inspect_firmware, flash_firmware, flash_preflight
+    from .firmware_update import inspect_flash_image, flash_firmware, flash_preflight
     from .serial_owner import SerialProxyClient
     from .github_update_ui import GitHubUpdatePanel
 except ImportError:
     from config_backup import to_json, from_json, restore_settings
-    from firmware_update import inspect_firmware, flash_firmware, flash_preflight
+    from firmware_update import inspect_flash_image, flash_firmware, flash_preflight
     from serial_owner import SerialProxyClient
     from github_update_ui import GitHubUpdatePanel
 
@@ -67,7 +67,7 @@ class MaintenancePanel(QGroupBox):
         layout.addWidget(history_button)
 
         flash_row = QHBoxLayout()
-        choose = QPushButton("Вибрати firmware.bin…")
+        choose = QPushButton("Вибрати BIN (повний або application)…")
         choose.clicked.connect(self.choose_firmware)
         flash_row.addWidget(choose)
         self.status = QLabel("Прошивка не вибрана")
@@ -90,8 +90,9 @@ class MaintenancePanel(QGroupBox):
             "ізолюй PWR_SW. Якщо датчик підтверджує, що ПК увімкнено, "
             "запис блокується. Якщо стан ПК невідомий — фізична перевірка "
             "залишається відповідальністю користувача. "
-            "Для цієї форми дозволено лише application firmware.bin (0x10000), "
-            "не повний FULL.bin для адреси 0x0."
+            "Повний N16R8 FULL.bin записується з 0x0 і скидає NVS; "
+            "окрема application firmware.bin — з 0x10000. "
+            "Адресу визначає перевірена структура BIN, не назва файлу."
         )
         info.setWordWrap(True)
         layout.addWidget(info)
@@ -144,21 +145,24 @@ class MaintenancePanel(QGroupBox):
         self.firmware_path = ""
         self.selected_sha256 = ""
         try:
-            digest, length = inspect_firmware(path)
+            digest, length, offset = inspect_flash_image(path)
         except (OSError, ValueError) as exc:
             self.status.setText("Помилка файлу: " + str(exc))
             self.controller.log("Прошивка: " + str(exc))
             return
         self.firmware_path = path
         self.selected_sha256 = digest
-        self.status.setText(f"{length//1024} КБ · SHA256 {digest[:12]}…")
+        self.status.setText(
+            f"{length//1024} КБ · запис {offset} · SHA256 {digest[:12]}…" +
+            (" · повний BIN стирає NVS" if offset == "0x0" else "")
+        )
         self.status.setToolTip(digest)
 
     def flash(self) -> None:
         if self.worker is not None and self.worker.isRunning():
             return
         if not self.firmware_path or not self.controller.port:
-            self.status.setText("Вибери firmware.bin і підключи ESP32")
+            self.status.setText("Вибери BIN і підключи ESP32")
             return
         proxy = isinstance(self.controller.port, SerialProxyClient)
         dashboard = self.controller.dashboard
@@ -169,7 +173,7 @@ class MaintenancePanel(QGroupBox):
             state = "unknown"
         try:
             flash_preflight(state, is_proxy=proxy)
-            actual_digest, _size = inspect_firmware(self.firmware_path)
+            actual_digest, _size, offset = inspect_flash_image(self.firmware_path)
             if actual_digest != self.selected_sha256:
                 raise ValueError("Файл прошивки змінився після вибору. Вибери його ще раз.")
         except (OSError, ValueError) as exc:
@@ -192,7 +196,10 @@ class MaintenancePanel(QGroupBox):
         self.flash_button.setEnabled(False)
         self.progress.setRange(0, 0)
         self.progress.setVisible(True)
-        self.status.setText("Прошивання… не відключай USB")
+        self.status.setText(
+            f"Запис {offset}… не відключай USB" +
+            (" · повний BIN скидає NVS" if offset == "0x0" else "")
+        )
         self.worker = FlashWorker(port, self.firmware_path, actual_digest, self)
         self.worker.outcome.connect(self._finished)
         self.worker.start()

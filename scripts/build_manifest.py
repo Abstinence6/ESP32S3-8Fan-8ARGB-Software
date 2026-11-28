@@ -124,9 +124,11 @@ def generate_manifest(
         json.dumps(manifest, sort_keys=True, indent=2, ensure_ascii=False) + "\n",
         encoding="utf-8",
     )
-    (root / "SHA256SUMS").write_text(
-        "".join(f"{entry['sha256']}  {name}\n" for name, entry in records.items()),
-        encoding="ascii",
+    # Explicit LF on every OS; Windows text mode otherwise writes CRLF and
+    # breaks byte-exact checksum sidecar comparison.
+    (root / "SHA256SUMS").write_bytes(
+        "".join(f"{entry['sha256']}  {name}\n" for name, entry in records.items())
+        .encode("ascii")
     )
     return manifest
 

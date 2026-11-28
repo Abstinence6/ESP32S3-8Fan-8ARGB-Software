@@ -6,8 +6,7 @@ from pathlib import Path
 from PySide6.QtCore import QThread, Signal, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QFileDialog, QGroupBox, QHBoxLayout, QLabel, QMessageBox, QPushButton,
-    QVBoxLayout,
+    QFileDialog, QGroupBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout,
 )
 
 try:
@@ -61,9 +60,9 @@ class GitHubUpdatePanel(QGroupBox):
         self._last_destination = ""
         layout = QVBoxLayout(self)
         self.description = QLabel(
-            "Перевірка стабільних релізів GitHub: Windows EXE і прошивка ESP32-S3. "
-            "Файли перевіряються за SHA-256 з релізного маніфесту. "
-            "Нічого не встановлюється або прошивається автоматично."
+            "GitHub Releases: Windows EXE та повний ESP32-S3 N16R8 DC PWM "
+            "1 кГц (8 каналів, запис 0x0 стирає NVS). Перевіряються "
+            "SHA-256 і маніфест. Завантаження не запускає прошивання."
         )
         self.description.setWordWrap(True)
         layout.addWidget(self.description)
@@ -77,7 +76,7 @@ class GitHubUpdatePanel(QGroupBox):
         self.windows_button = QPushButton("Завантажити Windows EXE…")
         self.windows_button.clicked.connect(lambda: self.download("windows"))
         buttons.addWidget(self.windows_button)
-        self.firmware_button = QPushButton("Завантажити ESP32 BIN…")
+        self.firmware_button = QPushButton("Завантажити повний BIN N16R8…")
         self.firmware_button.clicked.connect(lambda: self.download("firmware"))
         buttons.addWidget(self.firmware_button)
         self.page_button = QPushButton("Сторінка релізу")
@@ -127,22 +126,12 @@ class GitHubUpdatePanel(QGroupBox):
         try:
             asset = self.release.package(component)
         except ValueError as exc:
-            QMessageBox.warning(self, "GitHub Release", str(exc))
+            self.status.setText(str(exc))
             return
         title = ("Windows-програма" if component == "windows"
-                 else "Прошивка ESP32-S3")
-        if QMessageBox.question(
-            self, f"Завантажити {title} з GitHub",
-            f"Реліз {self.release.tag} · {name} · {asset.size // 1024} КБ.\n"
-            "Буде перевірено ZIP, маніфест і SHA-256 файлів. "
-            + ("EXE не запуститься автоматично. "
-               "Закрий стару версію перед запуском завантаженого EXE."
-               if component == "windows" else
-               "BIN лише буде вибрано для ручного прошивання. "
-               "Вимоги до відключення ПК і fail-ON залишаються обов'язковими."),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-        ) != QMessageBox.StandardButton.Yes:
-            return
+                 else "Повна прошивка ESP32-S3 N16R8 (0x0)")
+        # Explicit download click and save-file chooser are sufficient;
+        # no extra question/OK dialog, no implicit execution or flashing.
         suffix = ("Windows EXE (*.exe)" if component == "windows"
                   else "ESP32 firmware (*.bin)")
         path, _ = QFileDialog.getSaveFileName(
@@ -161,7 +150,6 @@ class GitHubUpdatePanel(QGroupBox):
     def _downloaded(self, component: str, error: str, sha: str, size: int) -> None:
         if error:
             self.status.setText("Помилка перевірки GitHub Release: " + error)
-            QMessageBox.warning(self, "Оновлення з GitHub", error)
             return
         name = Path(self._last_destination).name
         self.status.setText(
@@ -171,19 +159,16 @@ class GitHubUpdatePanel(QGroupBox):
             self.maintenance.firmware_path = self._last_destination
             self.maintenance.selected_sha256 = sha
             self.maintenance.status.setText(
-                f"BIN із GitHub перевірено · SHA256 {sha[:12]}… "
-                "· прошивання тільки вручну"
+                f"Повний BIN N16R8 перевірено · SHA256 {sha[:12]}… · "
+                "запис 0x0 стирає NVS; лише вручну"
             )
             self.maintenance.status.setToolTip(sha)
-            QMessageBox.information(
-                self, "Прошивка завантажена",
-                "Файл перевірено та вибрано у блоці прошивання. "
-                "ESP32 не перепрошивався. Перед прошиванням перевір "
-                "плату, fail-ON та стан ПК."
+            self.status.setText(
+                f"Повний BIN перевірено: {name} · SHA256 {sha[:12]}… · "
+                "запис 0x0 скидає NVS. ESP32 не перепрошито."
             )
         else:
-            QMessageBox.information(
-                self, "Windows-програму завантажено",
-                f"Перевірений EXE збережено: {self._last_destination}\n"
-                "Програму не було запущено або замінено автоматично."
+            self.status.setText(
+                f"Windows EXE перевірено: {self._last_destination} · "
+                f"SHA256 {sha[:12]}… · закрий стару програму перед запуском"
             )
