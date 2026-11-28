@@ -11,20 +11,26 @@ from dataclasses import dataclass
 
 _HEX = re.compile(r"^(?:[0-9A-Fa-f]{2})+$")
 _BROKER = re.compile(r"^[A-Za-z0-9._:-]+$")
-FAN_PWM_MIN_HZ = 250
-FAN_PWM_MAX_HZ = 2000
+# QSpinBox uses a signed int. Actual frequency limits come from the ESP32.
+FAN_PWM_INT_MAX = (1 << 31) - 1
 
 
 @dataclass(frozen=True)
 class FanPwmConfig:
     hz: int
     default_hz: int
+    min_hz: int
+    max_hz: int
 
 
-def fan_pwm_command(hz: int) -> str:
+def fan_pwm_command(hz: int, *, min_hz: int = 1,
+                    max_hz: int = FAN_PWM_INT_MAX) -> str:
     """One shared supply frequency, persisted by ESP32 on explicit apply."""
-    if type(hz) is not int or not FAN_PWM_MIN_HZ <= hz <= FAN_PWM_MAX_HZ:
-        raise ValueError("Частота PWM має бути цілим числом від 250 до 2000 Гц")
+    if (type(min_hz) is not int or type(max_hz) is not int or
+            not 1 <= min_hz <= max_hz <= FAN_PWM_INT_MAX):
+        raise ValueError("Некоректний діапазон частоти PWM від ESP32")
+    if type(hz) is not int or not min_hz <= hz <= max_hz:
+        raise ValueError(f"Частота PWM має бути цілим числом від {min_hz} до {max_hz} Гц")
     return f"FANPWM {hz}"
 
 
@@ -38,12 +44,11 @@ def parse_fan_pwm_config(line: str) -> FanPwmConfig:
         if match is None or match[1] in values:
             raise ValueError("Некоректні параметри частоти PWM від ESP32")
         values[match[1]] = int(match[2])
-    if values.keys() != {"HZ", "MIN", "MAX", "DEFAULT"} or (
-            values["MIN"] != FAN_PWM_MIN_HZ or values["MAX"] != FAN_PWM_MAX_HZ):
-        raise ValueError("Непідтримуваний діапазон частоти PWM від ESP32")
-    fan_pwm_command(values["HZ"])
-    fan_pwm_command(values["DEFAULT"])
-    return FanPwmConfig(values["HZ"], values["DEFAULT"])
+    if values.keys() != {"HZ", "MIN", "MAX", "DEFAULT"}:
+        raise ValueError("Некоректні параметри частоти PWM від ESP32")
+    for field in ("HZ", "DEFAULT"):
+        fan_pwm_command(values[field], min_hz=values["MIN"], max_hz=values["MAX"])
+    return FanPwmConfig(values["HZ"], values["DEFAULT"], values["MIN"], values["MAX"])
 
 
 def encode_value(value: str, max_bytes: int, *, empty: bool = False) -> str:

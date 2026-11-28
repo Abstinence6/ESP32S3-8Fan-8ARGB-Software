@@ -7,25 +7,44 @@ from pc_app.device_config_protocol import (
 
 
 class DeviceConfigurationTests(unittest.TestCase):
-    def test_fan_supply_pwm_accepts_integer_range_and_build_default(self):
-        for hz in (250, 1000, 2000):
-            self.assertEqual(fan_pwm_command(hz), f"FANPWM {hz}")
-            actual = parse_fan_pwm_config(
-                f"FANPWM HZ={hz} MIN=250 MAX=2000 DEFAULT=1000")
-            self.assertEqual(actual.hz, hz)
-            self.assertEqual(actual.default_hz, 1000)
+    def test_fan_supply_pwm_accepts_advertised_ranges_and_build_default(self):
+        for minimum, maximum, values in (
+            (250, 2000, (250, 1000, 2000)),  # Previous firmware remains supported.
+            (153, 156555, (153, 200, 1000, 25000, 156250, 156555)),
+            (1, 2147483647, (1, 2147483647)),
+        ):
+            for hz in values:
+                with self.subTest(minimum=minimum, maximum=maximum, hz=hz):
+                    self.assertEqual(fan_pwm_command(hz), f"FANPWM {hz}")
+                    self.assertEqual(fan_pwm_command(hz, min_hz=minimum, max_hz=maximum),
+                                     f"FANPWM {hz}")
+                    actual = parse_fan_pwm_config(
+                        f"FANPWM HZ={hz} MIN={minimum} MAX={maximum} DEFAULT=1000")
+                    self.assertEqual(actual.hz, hz)
+                    self.assertEqual(actual.default_hz, 1000)
+                    self.assertEqual((actual.min_hz, actual.max_hz), (minimum, maximum))
 
     def test_fan_supply_pwm_rejects_non_integer_or_out_of_range_commands(self):
-        for value in (249, 2001, -1, 1000.0, "1000", True, None):
+        for value in (0, -1, 2147483648, 1000.0, "1000", True, None):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 fan_pwm_command(value)
+        for minimum, maximum, hz in (
+            (250, 2000, 249), (250, 2000, 2001),
+            (153, 156555, 152), (153, 156555, 156556),
+            (0, 2000, 1000), (2000, 250, 1000),
+            (True, 2000, 1000), (250, 2000.0, 1000),
+        ):
+            with self.subTest(minimum=minimum, maximum=maximum, hz=hz), self.assertRaises(ValueError):
+                fan_pwm_command(hz, min_hz=minimum, max_hz=maximum)
 
-    def test_fan_supply_pwm_rejects_malformed_or_unsupported_readback(self):
+    def test_fan_supply_pwm_rejects_malformed_or_inconsistent_readback(self):
         for line in (
             "FANPWM HZ=249 MIN=250 MAX=2000 DEFAULT=250",
             "FANPWM HZ=2001 MIN=250 MAX=2000 DEFAULT=250",
             "FANPWM HZ=500 MIN=250 MAX=2000 DEFAULT=3000",
-            "FANPWM HZ=500 MIN=1 MAX=25000 DEFAULT=250",
+            "FANPWM HZ=500 MIN=0 MAX=25000 DEFAULT=250",
+            "FANPWM HZ=500 MIN=2000 MAX=250 DEFAULT=250",
+            "FANPWM HZ=500 MIN=1 MAX=2147483648 DEFAULT=250",
             "FANPWM HZ=500.0 MIN=250 MAX=2000 DEFAULT=250",
             "FANPWM HZ=500 MIN=250 MAX=2000",
             "FANPWM HZ=500 HZ=1000 MIN=250 MAX=2000 DEFAULT=250",

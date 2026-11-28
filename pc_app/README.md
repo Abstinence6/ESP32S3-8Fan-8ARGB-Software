@@ -139,8 +139,10 @@ Calibration: select one fan, click **Calibrate**, confirm temporary stop at low 
 ### PWM frequency
 
 The **Охолодження** page includes a global frequency setting for all fan
-channels: **250–2000 Hz**, in 1 Hz increments. The app reads the actual stored
-setting from the ESP32. Changing the editor does not send commands; use the
+channels, in 1 Hz increments. The app reads the current setting and the full
+hardware-derived frequency range from the ESP32. There is no fixed PC-side
+250–2000 Hz clamp; for example, 200 Hz and 25 kHz are supported by the
+current 40 MHz / 8-bit configuration. Changing the editor does not send commands; use the
 apply button to change the frequency and save it in ESP32 NVS. Success is
 shown only after the controller acknowledges the write and returns the same
 frequency. Reconnecting the app reads the controller again; Windows settings

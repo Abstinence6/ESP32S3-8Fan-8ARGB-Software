@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 
 try:
     from .device_config_protocol import (
-        FAN_PWM_MIN_HZ, FAN_PWM_MAX_HZ, FanPwmConfig, decode_value,
+        FAN_PWM_INT_MAX, FanPwmConfig, decode_value,
         fan_pwm_command, fields, mqtt_commands, mqtt_transaction_commands,
         parse_fan_pwm_config, wifi_command,
     )
@@ -25,7 +25,7 @@ try:
     from .cooling_assist_ui import CoolingAssistDialog
 except ImportError:
     from device_config_protocol import (
-        FAN_PWM_MIN_HZ, FAN_PWM_MAX_HZ, FanPwmConfig, decode_value,
+        FAN_PWM_INT_MAX, FanPwmConfig, decode_value,
         fan_pwm_command, fields, mqtt_commands, mqtt_transaction_commands,
         parse_fan_pwm_config, wifi_command,
     )
@@ -327,7 +327,8 @@ class DeviceSettingsPanel(QWidget):
         pwm_layout.setContentsMargins(13, 12, 13, 12)
         pwm_layout.setSpacing(8)
         pwm_note = QLabel(
-            "Одна частота для FAN 01–08: 250–2000 Гц. Зміна частоти скидає "
+            "Одна частота для FAN 01–08; доступний діапазон читається з ESP32. "
+            "Зміна частоти скидає "
             "RPM-калібрування та вимикає PID; температурні криві зберігаються. "
             "Під час калібрування зміну заблоковано."
         )
@@ -337,7 +338,7 @@ class DeviceSettingsPanel(QWidget):
         pwm_actions = QHBoxLayout()
         pwm_actions.addWidget(QLabel("Частота:"))
         self.fan_pwm_frequency = QSpinBox()
-        self.fan_pwm_frequency.setRange(FAN_PWM_MIN_HZ, FAN_PWM_MAX_HZ)
+        self.fan_pwm_frequency.setRange(1, FAN_PWM_INT_MAX)
         self.fan_pwm_frequency.setSuffix(" Гц")
         self.fan_pwm_frequency.setKeyboardTracking(False)
         self.fan_pwm_frequency.setAccessibleName("Частота PWM живлення всіх вентиляторів")
@@ -672,7 +673,9 @@ class DeviceSettingsPanel(QWidget):
             self._state_label("Частота не змінилась · повторний запис не потрібний",
                               group="fan_pwm")
             return
-        self._start([(fan_pwm_command(hz), "OK FANPWM")], "fan_pwm", {"hz": hz})
+        command = fan_pwm_command(
+            hz, min_hz=self._fan_pwm_saved.min_hz, max_hz=self._fan_pwm_saved.max_hz)
+        self._start([(command, "OK FANPWM")], "fan_pwm", {"hz": hz})
 
     def _on_fan_pwm_config(self, line: str) -> None:
         # Unsolicited, disconnected or pre-ACK replies cannot confirm a save.
@@ -689,20 +692,34 @@ class DeviceSettingsPanel(QWidget):
             return
         self._fan_pwm_saved = actual
         self._fan_pwm_known = True
-        if verifying or not self._fan_pwm_dirty:
-            self._loading = True
-            self.fan_pwm_frequency.setValue(actual.hz)
+        draft_hz = self.fan_pwm_frequency.value()
+        reset_draft = (self._fan_pwm_dirty and not verifying and
+                       not actual.min_hz <= draft_hz <= actual.max_hz)
+        self._loading = True
+        try:
+            self.fan_pwm_frequency.setRange(actual.min_hz, actual.max_hz)
+            if verifying or not self._fan_pwm_dirty or reset_draft:
+                self.fan_pwm_frequency.setValue(actual.hz)
+        finally:
             self._loading = False
         self._fan_pwm_dirty = self.fan_pwm_frequency.value() != actual.hz
         self.fan_pwm_current.setText(
-            f"У ESP32: {actual.hz} Гц · заводська частота цієї прошивки: "
+            f"Задано в ESP32: {actual.hz} Гц · діапазон: {actual.min_hz}–{actual.max_hz} Гц · "
+            f"заводська частота цієї прошивки: "
             f"{actual.default_hz} Гц"
         )
         self._complete(True)
+        read_status = "Частоту прочитано з ESP32" + (
+            " · незастосоване значення у формі збережено" if self._fan_pwm_dirty else "")
+        if reset_draft:
+            read_status = (
+                f"Чернетка {draft_hz} Гц поза новим діапазоном ESP32 "
+                f"{actual.min_hz}–{actual.max_hz} Гц; її не застосовано. "
+                f"У формі відновлено поточне значення {actual.hz} Гц."
+            )
         self._state_label(
             "✓ ESP32 підтвердив збереження частоти · RPM-калібрування та PID скинуто"
-            if verifying else "Частоту прочитано з ESP32" +
-            (" · незастосоване значення у формі збережено" if self._fan_pwm_dirty else ""),
+            if verifying else read_status,
             group="fan_pwm",
         )
         if verifying:
@@ -967,15 +984,17 @@ class DeviceSettingsPanel(QWidget):
         if line == "ERR FANPWM" or line.startswith("ERR FANPWM "):
             if self._verify in ("fan_pwm", "pending_fan_pwm", "reading_fan_pwm"):
                 calibration_busy = line == "ERR FANPWM calibration busy"
-                message = (
-                    "Триває калібрування: дочекайся завершення або скасуй його, "
-                    "потім перечитай частоту"
-                    if calibration_busy else
-                    f"Контролер відхилив зміну частоти: {line}; перечитай частоту"
-                )
-                # This explicit rejection happens before any state changes;
+                unsupported = line == "ERR FANPWM unsupported frequency"
+                if calibration_busy:
+                    message = ("Триває калібрування: дочекайся завершення або скасуй його, "
+                               "потім перечитай частоту")
+                elif unsupported:
+                    message = "Частота не підтримується апаратно; перечитай діапазон з ESP32"
+                else:
+                    message = f"Контролер відхилив зміну частоти: {line}; перечитай частоту"
+                # These explicit rejections happen before any state changes;
                 # preserve the running calibration and all prior RPM samples.
-                self._fail(message, refresh_fan_state=not calibration_busy)
+                self._fail(message, refresh_fan_state=not (calibration_busy or unsupported))
             return True
         if self.assist_dialog.handle_line(line):
             return True

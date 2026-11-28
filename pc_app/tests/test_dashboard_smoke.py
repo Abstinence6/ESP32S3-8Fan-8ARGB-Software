@@ -1985,7 +1985,7 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertIn("підтвердив", panel.result.text())
         self.assertEqual(panel.mqtt_password.text(), "")
 
-    def _connected_fan_pwm(self, hz=1000):
+    def _connected_fan_pwm(self, hz=1000, minimum=250, maximum=2000):
         sent = []
         self.window.send = lambda command: sent.append(command) or True
         self.window.dashboard.set_connected(True, "COM7")
@@ -1993,7 +1993,7 @@ class DashboardSmokeTests(unittest.TestCase):
             f"FW VERSION=13 SERIAL=8 DC_READY=1 PWM_HZ={hz} FAN_PWM_NVS=1")
         self.assertIn("FANPWM?", sent)
         self.window.handle_line(
-            f"FANPWM HZ={hz} MIN=250 MAX=2000 DEFAULT=1000")
+            f"FANPWM HZ={hz} MIN={minimum} MAX={maximum} DEFAULT=1000")
         sent.clear()
         return self.window.dashboard.device_settings, sent
 
@@ -2203,6 +2203,65 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertFalse(self.window.fan_pid_enabled[1])
         self.assertIn("CONFIG 1", sent)
         self.assertIn("CAL GET 1", sent)
+        self.assertFalse(panel.fan_pwm_save.isEnabled())
+
+    def test_fan_pwm_range_and_commands_follow_device_capability(self):
+        panel, sent = self._connected_fan_pwm(minimum=153, maximum=156555)
+        self.assertEqual((panel.fan_pwm_frequency.minimum(),
+                          panel.fan_pwm_frequency.maximum()), (153, 156555))
+        self.assertIn("153–156555", panel.fan_pwm_current.text())
+        for hz in (200, 25000, 156250, 156555):
+            with self.subTest(hz=hz):
+                sent.clear()
+                panel.fan_pwm_frequency.setValue(hz)
+                self.assertEqual(panel.fan_pwm_frequency.value(), hz)
+                self.assertEqual(sent, [])
+                panel.save_fan_pwm()
+                self.assertEqual(sent, [f"FANPWM {hz}"])
+                self.window.handle_line("OK FANPWM")
+                self.window.handle_line(
+                    f"FANPWM HZ={hz} MIN=153 MAX=156555 DEFAULT=1000")
+                self.assertIn("підтвердив", panel.fan_pwm_status.text())
+
+    def test_fan_pwm_changed_limits_preserve_valid_draft_and_explain_reset(self):
+        panel, sent = self._connected_fan_pwm(minimum=153, maximum=156555)
+        panel.fan_pwm_frequency.setValue(25000)
+        panel.refresh_fan_pwm()
+        self.window.handle_line("FANPWM HZ=1000 MIN=153 MAX=156555 DEFAULT=1000")
+        self.assertEqual(panel.fan_pwm_frequency.value(), 25000)
+        self.assertTrue(panel.fan_pwm_save.isEnabled())
+        panel.refresh_fan_pwm()
+        self.window.handle_line("FANPWM HZ=1000 MIN=250 MAX=2000 DEFAULT=1000")
+        self.assertEqual((panel.fan_pwm_frequency.minimum(),
+                          panel.fan_pwm_frequency.maximum()), (250, 2000))
+        self.assertEqual(panel.fan_pwm_frequency.value(), 1000)
+        self.assertFalse(panel.fan_pwm_save.isEnabled())
+        self.assertIn("25000", panel.fan_pwm_status.text())
+        self.assertIn("діапазон", panel.fan_pwm_status.text())
+        self.assertFalse(any(c.startswith("FANPWM ") for c in sent))
+
+    def test_fan_pwm_inconsistent_advertised_limits_leave_editor_disabled(self):
+        panel, sent = self._connected_fan_pwm(minimum=153, maximum=156555)
+        panel.refresh_fan_pwm()
+        self.window.handle_line("FANPWM HZ=1000 MIN=2000 MAX=250 DEFAULT=1000")
+        self.assertFalse(panel.fan_pwm_frequency.isEnabled())
+        self.assertFalse(panel.fan_pwm_save.isEnabled())
+        sent.clear()
+        panel.save_fan_pwm()
+        self.assertEqual(sent, [])
+
+    def test_fan_pwm_unsupported_frequency_preserves_calibration(self):
+        panel, sent = self._connected_fan_pwm(minimum=153, maximum=156555)
+        self.window.cal_points[1] = {50: 1200}
+        self.window.cal_progress.setValue(1)
+        self.window.fan_pid_enabled[1] = True
+        panel.fan_pwm_frequency.setValue(25000)
+        panel.save_fan_pwm()
+        self.window.handle_line("ERR FANPWM unsupported frequency")
+        self.assertEqual(self.window.cal_points[1], {50: 1200})
+        self.assertEqual(self.window.cal_progress.value(), 1)
+        self.assertTrue(self.window.fan_pid_enabled[1])
+        self.assertEqual(sent, ["FANPWM 25000"])
         self.assertFalse(panel.fan_pwm_save.isEnabled())
 
     def test_v7_atomic_mqtt_uses_one_commit_and_verified_readback(self):
