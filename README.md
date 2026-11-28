@@ -171,8 +171,10 @@ The no-key build retains `FAN_DC_PWM_VALIDATED=0` and the 3-pin default. Command
 
 **This section supersedes earlier 2/3/4-pin text in this README.** The firmware
 supports **only 2-pin and 3-pin fans**. Four-wire fan control has been removed.
-DC supply PWM uses a **250 Hz reference** instead of 25 kHz, with firmware
-interlock **OFF by default** (`FAN_DC_PWM_VALIDATED=0`): all fans are demanded
+DC supply PWM uses a **250 Hz baseline** instead of 25 kHz; the
+N16R8 DC-unlocked test build uses **1 kHz** to investigate audible motor noise.
+This increases driver switching losses and must be checked electrically.
+The firmware interlock is **OFF by default** (`FAN_DC_PWM_VALIDATED=0`): all fans are demanded
 at 100% pending electrical validation of the high-side power circuit and
 hardware fail-ON at MCU reset. `TYPE 4` is rejected; new v5 NVS migration keeps
 temperature curves and resets obsolete RPM calibration/PID state.

@@ -111,6 +111,7 @@ def generate_manifest(
         if environment in ("esp32s3_n16r8_native_usb_dc_validated",
                            "esp32s3_n16r8_native_usb_fan2_rerouted_dc_validated"):
             manifest["target"].update({
+                "fan_supply_pwm_hz": 1000,
                 "dc_pwm_unlocked": True,
                 "hardware_validation": "not performed; compile-time DC unlock only; "
                                        "required before powering any fans or LEDs",

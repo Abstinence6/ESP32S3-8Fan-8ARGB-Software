@@ -107,6 +107,7 @@ class ManifestTests(unittest.TestCase):
                 "merged_image": merged,
                 "merged_flash_offset": "0x0",
                 "nvs_reset_when_merged_flashing": True,
+                "fan_supply_pwm_hz": 1000,
                 "dc_pwm_unlocked": True,
             })
             self.assertEqual(set(manifest["files"]), set(names))
@@ -142,6 +143,8 @@ class ManifestTests(unittest.TestCase):
                                  {"pwm": 8, "tach": 11, "argb": 17})
                 self.assertTrue(target["physical_reroute_required"])
                 self.assertEqual(target.get("dc_pwm_unlocked", False), dc)
+                if dc:
+                    self.assertEqual(target["fan_supply_pwm_hz"], 1000)
                 self.assertEqual(target["merged_flash_offset"], "0x0")
                 self.assertTrue(target["nvs_reset_when_merged_flashing"])
 

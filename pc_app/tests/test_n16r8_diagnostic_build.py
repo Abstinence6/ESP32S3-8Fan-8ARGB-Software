@@ -54,6 +54,7 @@ class N16R8ValidatedDcBuildTests(unittest.TestCase):
         self.assertEqual(env["build_flags"].splitlines()[1:], [
             "${env:esp32s3_n16r8_native_usb.build_flags}",
             "-D FAN_DC_PWM_VALIDATED=1",
+            "-D FAN_SUPPLY_PWM_HZ=1000",
         ])
         dc_opt_in_environments = {
             name, "env:esp32s3_n16r8_native_usb_fan2_rerouted_dc_validated"
@@ -61,6 +62,12 @@ class N16R8ValidatedDcBuildTests(unittest.TestCase):
         for section in pio.sections():
             if section not in dc_opt_in_environments:
                 self.assertNotIn("FAN_DC_PWM_VALIDATED",
+                                 pio[section].get("build_flags", ""))
+        for name_dc in dc_opt_in_environments:
+            self.assertIn("FAN_SUPPLY_PWM_HZ=1000", pio[name_dc]["build_flags"])
+        for section in pio.sections():
+            if section not in dc_opt_in_environments:
+                self.assertNotIn("FAN_SUPPLY_PWM_HZ",
                                  pio[section].get("build_flags", ""))
         rerouted = pio["env:esp32s3_n16r8_native_usb_fan2_rerouted"]
         self.assertEqual(rerouted["extends"].strip(),
