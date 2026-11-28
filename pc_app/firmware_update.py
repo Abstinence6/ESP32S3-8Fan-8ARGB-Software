@@ -1,9 +1,8 @@
-"""ESP32-S3 application-firmware update helper.
+"""ESP32-S3 firmware flashing helper for app-only and N16R8 merged BINs.
 
-Never downloads or flashes automatically. User selects a local application
-image and explicitly clicks Flash; check chip, address, checksum, sha and
-block a known powered-on PC / USB agent proxy. When PC state is unknown,
-software cannot prove hardware fan/PWR_SW isolation; warn inline in the UI.
+Never downloads or flashes automatically. Explicit clicks select and flash a
+validated image with its correct 0x10000/0x0 address. Keep SHA, image checks,
+active-PC and proxy interlocks. A merged flash at 0x0 overwrites NVS.
 """
 from __future__ import annotations
 
@@ -22,7 +21,11 @@ def inspect_firmware(path: str) -> tuple[str, int]:
     file = Path(path)
     if file.suffix.lower() != ".bin" or not file.is_file():
         raise ValueError("Вибери файл firmware.bin")
-    data = file.read_bytes()
+    return _inspect_application_bytes(file.read_bytes())
+
+
+def _inspect_application_bytes(data: bytes) -> tuple[str, int]:
+    """Validate the complete ESP32-S3 *application* structure and digest."""
     size = len(data)
     if not 1024 <= size <= 4 * 1024 * 1024 or len(data) < 24:
         raise ValueError("Некоректний розмір прошивки")
@@ -74,13 +77,56 @@ def inspect_firmware(path: str) -> tuple[str, int]:
     digest = hashlib.sha256(data).hexdigest()
     return digest, size
 
+
+FULL_APP_OFFSET = 0x10000
+FULL_FLASH_LIMIT = 16 * 1024 * 1024
+
+
+def inspect_full_firmware(path: str) -> tuple[str, int]:
+    """Validate a merged ESP32-S3/N16R8 boot+partitions+app image for 0x0.
+
+    The known release manifest and SHA-256 are validated separately by the
+    updater. Structural checks prevent treating an app-only image as FULL.
+    """
+    file = Path(path)
+    if file.suffix.lower() != ".bin" or not file.is_file():
+        raise ValueError("Потрібен повний ESP32-S3 BIN")
+    data = file.read_bytes()
+    size = len(data)
+    if size < FULL_APP_OFFSET + 1024 or size > FULL_FLASH_LIMIT:
+        raise ValueError("Некоректний розмір повної прошивки N16R8")
+    for kind, start in (("bootloader", 0), ("application", FULL_APP_OFFSET)):
+        if data[start] != 0xE9 or not 1 <= data[start + 1] <= 16:
+            raise ValueError(f"Немає ESP image у {kind} (0x{start:X})")
+        if int.from_bytes(data[start + 12:start + 14], "little") != 9:
+            raise ValueError(f"{kind}: прошивка не для ESP32-S3")
+    if data[0x8000:0x8002] != b"\xAA\x50":
+        raise ValueError("Немає таблиці розділів за адресою 0x8000")
+    if data[0xE000:0xE100] == b"\xFF" * 0x100:
+        raise ValueError("Немає boot_app0 за адресою 0xE000")
+    if data[0x9000:0xE000] != b"\xFF" * (0xE000 - 0x9000):
+        raise ValueError("Повна прошивка містить неочікувані дані у NVS-області")
+    _inspect_application_bytes(data[FULL_APP_OFFSET:])
+    return hashlib.sha256(data).hexdigest(), size
+
+
+def inspect_flash_image(path: str) -> tuple[str, int, str]:
+    """Digest, byte size, flash offset; never infer the offset from filename."""
+    data = Path(path).read_bytes()
+    if len(data) > FULL_APP_OFFSET and data[0x8000:0x8002] == b"\xAA\x50":
+        digest, size = inspect_full_firmware(path)
+        return digest, size, "0x0"
+    digest, size = inspect_firmware(path)
+    return digest, size, "0x10000"
+
+
 def flash_command(port: str, path: str) -> list[str]:
     if not (re.fullmatch(r"COM[1-9][0-9]*", port, flags=re.IGNORECASE) or port.startswith("/dev/")):
         raise ValueError("Необхідно вибрати Serial порт ESP32-S3")
-    inspect_firmware(path)
+    _sha, _size, offset = inspect_flash_image(path)
     return [
         "--chip", "esp32s3", "--port", port, "--baud", "460800",
-        "write_flash", "0x10000", str(Path(path).resolve()),
+        "write_flash", offset, str(Path(path).resolve()),
     ]
 
 
@@ -97,7 +143,7 @@ def flash_preflight(pc_state: str, *, is_proxy: bool) -> None:
 
 
 def flash_firmware(port: str, path: str, expected_sha256: str | None = None) -> None:
-    digest, _size = inspect_firmware(path)
+    digest, _size, _offset = inspect_flash_image(path)
     if expected_sha256 is not None and digest != expected_sha256:
         raise ValueError("Файл прошивки змінився після вибору — запис скасовано")
     import esptool  # bundled dependency in Windows EXE
