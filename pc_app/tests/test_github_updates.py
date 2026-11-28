@@ -149,7 +149,9 @@ class GithubUpdateTests(unittest.TestCase):
             self.assertEqual((digest, size),
                              (hashlib.sha256(payload).hexdigest(), len(payload)))
             self.assertEqual(saved.read_bytes(), payload)
-            items["FanARGBControl.exe"] = payload + b"tampered"
+            altered = bytearray(payload)
+            altered[-1] ^= 1  # same file length; only the hash can detect this
+            items["FanARGBControl.exe"] = bytes(altered)
             corrupt = io.BytesIO()
             with zipfile.ZipFile(corrupt, "w", zipfile.ZIP_DEFLATED) as z:
                 for name, data in items.items():
