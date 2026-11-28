@@ -45,10 +45,44 @@ class SerialTransmitter:
             self.commands_sent += 1
             return count
 
+    @staticmethod
+    def _superseded_rgb_channels(command: str) -> tuple[int, ...]:
+        """Return zones whose queued external frames would undo a mode switch."""
+        words = command.upper().split()
+        if not words:
+            return ()
+        if words[0] in ("ALLLED", "ALLOFF"):
+            return tuple(range(1, 9))
+        if words[0] == "PROFILE" and len(words) >= 2 and words[1] in ("SELECT", "CLEAR"):
+            return tuple(range(1, 9))
+        token = None
+        if words[0] in ("LED", "OFF", "RAINBOW") and len(words) >= 2:
+            token = words[1]
+        elif (words[0] in ("FX", "RFX", "AUDIOCFG") and len(words) >= 3
+              and words[1] in ("SET", "START", "STOP")):
+            token = words[2]
+        if token is None:
+            return ()
+        try:
+            channel = int(token)
+        except ValueError:
+            return ()
+        return (channel,) if 1 <= channel <= 8 else ()
+
     def send_command(self, command: str) -> int:
         if not command or "\r" in command or "\n" in command or len(command) > 256:
             raise ValueError("Invalid Serial command")
-        return self.write((command + "\n").encode("ascii"))
+        packet = (command + "\n").encode("ascii")
+        with self._lock:
+            count = self._write(packet)
+            self.commands_sent += 1
+            # A pending external RGB frame sent after RAINBOW/FX/LED
+            # would silently switch the strip back to External mode.
+            # Invalidate only the affected zones, atomically with the command.
+            for channel in self._superseded_rgb_channels(command):
+                if self.pending_rgb.pop(channel, None) is not None:
+                    self.frames_dropped += 1
+            return count
 
     def queue_rgb(self, channel: int, packet: bytes) -> None:
         """The most recent RGB frame replaces an unsent older frame per channel."""

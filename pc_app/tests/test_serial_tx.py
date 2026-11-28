@@ -68,6 +68,54 @@ class SerialTxTests(unittest.TestCase):
         with self.assertRaises(OSError):
             tx.send_command("PING")
 
+    def test_mode_change_drops_stale_rgb_only_on_selected_zone(self):
+        commands = (
+            "RAINBOW 1", "FX SET 1 2 255 0 0 0 0 255 5 128 0",
+            "FX START 1", "RFX START 1", "AUDIOCFG START 1",
+            "LED 1 255 0 0", "OFF 1",
+        )
+        old = encode_rgb_frame(1, bytes([220, 0, 0]))
+        other = encode_rgb_frame(2, bytes([0, 220, 0]))
+        for command in commands:
+            with self.subTest(command=command):
+                port = FakePort()
+                tx = SerialTransmitter(port)
+                tx.queue_rgb(1, old)
+                tx.queue_rgb(2, other)
+                tx.send_command(command)
+                tx.flush_rgb(now=10, max_frames=8)
+                self.assertEqual(port.events, [(command + "\n").encode(), other])
+                self.assertEqual(tx.frames_dropped, 1)
+
+    def test_all_zone_mode_changes_discard_all_old_rgb(self):
+        for command in ("ALLLED 4 5 6", "ALLOFF", "PROFILE SELECT 1"):
+            with self.subTest(command=command):
+                port = FakePort()
+                tx = SerialTransmitter(port)
+                for channel in range(1, 9):
+                    tx.queue_rgb(channel, encode_rgb_frame(channel, b"\x01\x02\x03"))
+                tx.send_command(command)
+                self.assertEqual(tx.flush_rgb(now=10, max_frames=8), 0)
+                self.assertEqual(port.events, [(command + "\n").encode()])
+
+    def test_non_mode_commands_do_not_discard_rgb_and_failed_writes_keep_it(self):
+        frame = encode_rgb_frame(1, bytes([1, 2, 3]))
+        for command in ("PING", "TEMP 1 420", "BRIGHT 1 64", "FX SAVE"):
+            with self.subTest(command=command):
+                port = FakePort()
+                tx = SerialTransmitter(port)
+                tx.queue_rgb(1, frame)
+                tx.send_command(command)
+                tx.flush_rgb(now=10)
+                self.assertEqual(port.events[-1], frame)
+        port = FakePort()
+        port.partial = True
+        tx = SerialTransmitter(port)
+        tx.queue_rgb(1, frame)
+        with self.assertRaises(OSError):
+            tx.send_command("RAINBOW 1")
+        self.assertEqual(tx.pending_rgb[1], frame)
+
     def test_control_requires_atomic_line(self):
         tx = SerialTransmitter(FakePort())
         with self.assertRaises(ValueError):
