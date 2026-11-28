@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 import time
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QKeySequence, QPalette, QShortcut
 from settings_widgets import DesktopSettingsPanel
 from hardware_sensor_ui import FanTemperatureSourceDialog, HardwareSensorPanel
@@ -190,6 +190,30 @@ def _wrap_scroll(page: QWidget) -> QScrollArea:
     scroller.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     scroller.setWidget(page)
     return scroller
+
+
+class _ActiveTabPage(QWidget):
+    """Inactive editor pages must not inflate the height of the active page."""
+
+    def __init__(self):
+        super().__init__()
+        self._active_for_layout = True
+
+    def set_active_for_layout(self, active: bool) -> None:
+        self._active_for_layout = active
+        self.setSizePolicy(
+            QSizePolicy.Policy.Preferred,
+            QSizePolicy.Policy.Preferred if active else QSizePolicy.Policy.Ignored,
+        )
+        self.updateGeometry()
+
+    def sizeHint(self) -> QSize:
+        hint = super().sizeHint()
+        return hint if self._active_for_layout else QSize(hint.width(), 0)
+
+    def minimumSizeHint(self) -> QSize:
+        hint = super().minimumSizeHint()
+        return hint if self._active_for_layout else QSize(hint.width(), 0)
 
 
 class DashboardShell(QWidget):
@@ -1094,7 +1118,7 @@ class DashboardShell(QWidget):
         self._fan_hardware_slot.setSpacing(0)
         # A8: distinct control and hardware tabs, with the curve always visible.
         self.fan_control_tabs = QTabWidget()
-        controls_page = QWidget()
+        controls_page = _ActiveTabPage()
         controls_layout = QVBoxLayout(controls_page)
         controls_layout.setContentsMargins(4, 5, 4, 5)
         controls_layout.setSpacing(6)
@@ -1102,7 +1126,7 @@ class DashboardShell(QWidget):
             side.removeWidget(widget)
             controls_layout.addWidget(widget)
         controls_layout.addStretch(1)
-        hardware_page = QWidget()
+        hardware_page = _ActiveTabPage()
         hardware_page.setLayout(self._fan_hardware_slot)
         self._fan_hardware_slot.setContentsMargins(5, 6, 5, 6)
         self._fan_hardware_slot.setSpacing(8)
@@ -1112,6 +1136,15 @@ class DashboardShell(QWidget):
             self._fan_hardware_slot.addWidget(type_apply)
         self.fan_control_tabs.addTab(controls_page, "Керування")
         self.fan_control_tabs.addTab(hardware_page, "FAN / TACH")
+
+        def fit_active_fan_tab(index: int) -> None:
+            for i in range(self.fan_control_tabs.count()):
+                self.fan_control_tabs.widget(i).set_active_for_layout(i == index)
+            self.fan_control_tabs.updateGeometry()
+            self.fan_control_panel.updateGeometry()
+
+        self.fan_control_tabs.currentChanged.connect(fit_active_fan_tab)
+        fit_active_fan_tab(self.fan_control_tabs.currentIndex())
         side.addWidget(self.fan_control_tabs)
         tuning.setVisible(False)
         self.advanced_fan_toggle.toggled.connect(tuning.setVisible)
@@ -1145,9 +1178,11 @@ class DashboardShell(QWidget):
         split.addWidget(self.fan_control_panel, 0, 1)
         split.setColumnStretch(0, 7)
         split.setColumnStretch(1, 4)
-        curve_layout.addLayout(split)
+        # Channel-specific actions and the Windows temperature selector are
+        # always accessible, even when the taller FAN / TACH tab is selected.
         self.fan_selected_controls = selected_controls
         curve_layout.addWidget(selected_controls)
+        curve_layout.addLayout(split)
         layout.addWidget(self.fan_curve_editor)
 
         history_box.setMinimumHeight(390)
@@ -1353,6 +1388,8 @@ class DashboardShell(QWidget):
             "Підсвітка ARGB",
             "Кольори, автоматичні ефекти та синхронізація з OpenRGB.",
         )
+        layout.setContentsMargins(7, 10, 7, 12)
+        layout.setSpacing(8)
         layout.addWidget(_label("КОЛЬОРИ · ВИБІР ЗОНИ", "sectionLabel"))
 
         # The hidden QComboBox keeps the shared quick-command and scene target.
@@ -1398,8 +1435,8 @@ class DashboardShell(QWidget):
         select = QFrame()
         select.setObjectName("quietCard")
         control = QVBoxLayout(select)
-        control.setContentsMargins(17, 15, 17, 15)
-        control.setSpacing(9)
+        control.setContentsMargins(12, 8, 12, 8)
+        control.setSpacing(5)
         control.addWidget(_label("СЦЕНА", "sectionLabel"))
         self.zone_box = QComboBox(select)
         for ch in range(1, 9):
@@ -1422,8 +1459,11 @@ class DashboardShell(QWidget):
         self.scope_one = QRadioButton("Лише вибрана зона")
         self.scope_all = QRadioButton("Усі доступні зони")
         self.scope_one.setChecked(True)
-        control.addWidget(self.scope_one)
-        control.addWidget(self.scope_all)
+        scope_row = QHBoxLayout()
+        scope_row.addWidget(self.scope_one)
+        scope_row.addWidget(self.scope_all)
+        scope_row.addStretch(1)
+        control.addLayout(scope_row)
         self.argb_scene_target = _label("", "minor", True)
         self.argb_scene_target.setTextFormat(Qt.TextFormat.PlainText)
         control.addWidget(self.argb_scene_target)
@@ -1450,12 +1490,10 @@ class DashboardShell(QWidget):
         _move_controls(manual_row, quick_actions)
         quick_layout.addLayout(quick_actions)
         self.argb_quick_buttons = quick.findChildren(QPushButton)
-        layout.addWidget(quick)
         layout.addWidget(select)
         self._argb_hardware_slot = QVBoxLayout()
         self._argb_hardware_slot.setContentsMargins(0, 0, 0, 0)
         self._argb_hardware_slot.setSpacing(0)
-        layout.addLayout(self._argb_hardware_slot)
         self.native_effects = NativeEffectsPanel(self.controller)
         self.temperature_argb = TemperatureArgbPanel(self.controller)
         self.reactive_argb = ReactiveArgbPanel(self.controller)
@@ -1475,6 +1513,11 @@ class DashboardShell(QWidget):
             self.argb_effect_panels[key] = panel
             layout.addWidget(panel)
         self.scene_box.currentIndexChanged.connect(self._argb_effect_changed)
+
+        # Put the active effect immediately under its selector. Hardware
+        # setup and quick commands remain available further down the page.
+        layout.addWidget(quick)
+        layout.addLayout(self._argb_hardware_slot)
 
         layout.addWidget(_label(
             "Прев’ю ARGB на лопатях (Головна) моделює надіслані кольори, "
@@ -1986,6 +2029,10 @@ class DashboardShell(QWidget):
         if key is not None:
             self.controller.settings.setValue(f"argb/editor/{self.zone_box.currentData()}", key)
         self._show_argb_effect_panel()
+        # Changing an effect is an explicit navigation within the editor,
+        # so return to the selector and the newly visible panel.
+        if self.stack.currentIndex() == self.page_index.get("argb", -1):
+            self.stack.currentWidget().verticalScrollBar().setValue(0)
 
     def _show_argb_effect_panel(self) -> None:
         family = self.scene_box.currentData()
