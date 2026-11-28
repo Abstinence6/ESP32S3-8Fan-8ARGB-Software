@@ -23,7 +23,9 @@ class ManifestTests(unittest.TestCase):
                 digest = hashlib.sha256(("image " + name).encode()).hexdigest()
                 self.assertEqual(manifest["files"][name]["sha256"], digest)
             self.assertEqual(json.loads((root / "manifest.json").read_text()), manifest)
-            self.assertEqual(len((root / "SHA256SUMS").read_text().splitlines()), 4)
+            sums = (root / "SHA256SUMS").read_bytes()
+            self.assertEqual(len(sums.splitlines()), 4)
+            self.assertNotIn(b"\r\n", sums)
 
     def test_native_usb_manifest_identifies_the_correct_build(self):
         with tempfile.TemporaryDirectory() as temp:

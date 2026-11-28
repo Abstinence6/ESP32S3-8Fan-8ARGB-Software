@@ -1557,7 +1557,7 @@ class DashboardSmokeTests(unittest.TestCase):
         self.window.port_box.setCurrentIndex(self.window.port_box.findData("COM77"))
         shell.current_pc_state = "unknown"
         with (
-            patch("maintenance_ui.inspect_firmware", return_value=("test-sha", 2048)),
+            patch("maintenance_ui.inspect_flash_image", return_value=("test-sha", 2048, "0x10000")),
             patch("maintenance_ui.FlashWorker") as worker,
             patch.object(self.window, "disconnect") as disconnect,
             patch.object(QMessageBox, "warning") as warning,
@@ -1573,7 +1573,7 @@ class DashboardSmokeTests(unittest.TestCase):
         panel.worker = None
         shell.current_pc_state = "on"
         with (
-            patch("maintenance_ui.inspect_firmware", return_value=("test-sha", 2048)),
+            patch("maintenance_ui.inspect_flash_image", return_value=("test-sha", 2048, "0x10000")),
             patch("maintenance_ui.FlashWorker") as worker,
             patch.object(QMessageBox, "warning") as warning,
         ):
