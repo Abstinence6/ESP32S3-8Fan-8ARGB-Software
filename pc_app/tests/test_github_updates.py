@@ -89,6 +89,49 @@ class GithubUpdateTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 extract_verified_asset(archive, "windows", dest)
 
+    def test_n16r8_full_release_download_checks_merged_layout(self):
+        from pc_app.github_updates import FULL_FIRMWARE_IMAGE, FIRMWARE_FILES
+        from scripts.merge_flash_images import merge_images
+        from scripts.build_manifest import generate_manifest
+        from pc_app.firmware_update import inspect_flash_image
+        from pc_app.tests.esp_image_fixture import make_test_image
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "firmware.bin").write_bytes(make_test_image())
+            (root / "bootloader.bin").write_bytes(make_test_image())
+            (root / "partitions.bin").write_bytes(b"\xAA\x50" + bytes(62))
+            (root / "boot_app0.bin").write_bytes(b"OTA" * 32)
+            merge_images(root, root / FULL_FIRMWARE_IMAGE)
+            names = sorted(FIRMWARE_FILES | {FULL_FIRMWARE_IMAGE})
+            generate_manifest(
+                root, component="firmware",
+                environment="esp32s3_n16r8_native_usb_dc_validated",
+                commit="b" * 40, filenames=names,
+            )
+            stream = io.BytesIO()
+            with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as z:
+                for name in names + ["manifest.json", "SHA256SUMS"]:
+                    z.write(root / name, arcname=name)
+                z.writestr("FLASH.txt", "Write at 0x0; NVS reset")
+            output = root / "downloaded-full.bin"
+            digest, size = extract_verified_asset(stream.getvalue(), "firmware", output)
+            self.assertEqual((digest, size, "0x0"), inspect_flash_image(str(output)))
+            self.assertEqual(output.read_bytes(), (root / FULL_FIRMWARE_IMAGE).read_bytes())
+            output.unlink()
+            # Older esp32s3 generic packages should never be mislabeled
+            # as N16R8 DC 1 kHz full images.
+            manifest = json.loads((root / "manifest.json").read_text())
+            manifest["target"]["platformio_env"] = "esp32s3"
+            (root / "manifest.json").write_text(json.dumps(manifest))
+            stream = io.BytesIO()
+            with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as z:
+                for name in names + ["manifest.json", "SHA256SUMS"]:
+                    z.write(root / name, arcname=name)
+            with self.assertRaisesRegex(ValueError, "N16R8"):
+                extract_verified_asset(stream.getvalue(), "firmware", output)
+            self.assertFalse(output.exists())
+
     def test_hash_and_zip_traversal_rejected_before_writing(self):
         with tempfile.TemporaryDirectory() as folder:
             dest = Path(folder) / "app.exe"

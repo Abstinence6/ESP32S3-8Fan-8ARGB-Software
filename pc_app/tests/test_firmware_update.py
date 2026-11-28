@@ -2,7 +2,10 @@ import tempfile
 from pathlib import Path
 import unittest
 
-from pc_app.firmware_update import inspect_firmware, flash_command, flash_preflight
+from pc_app.firmware_update import (
+    inspect_firmware, inspect_flash_image, inspect_full_firmware,
+    flash_command, flash_preflight,
+)
 from pc_app.tests.esp_image_fixture import make_test_image
 
 
@@ -15,6 +18,34 @@ class FirmwareTests(unittest.TestCase):
                 flash_preflight(state, is_proxy=False)
         with self.assertRaisesRegex(ValueError, "фоновий агент"):
             flash_preflight("off", is_proxy=True)
+
+    def test_merged_n16r8_uses_zero_offset_and_rejects_corruption(self):
+        from scripts.merge_flash_images import merge_images
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            app = make_test_image()
+            (root / "firmware.bin").write_bytes(app)
+            (root / "bootloader.bin").write_bytes(make_test_image())
+            (root / "partitions.bin").write_bytes(b"\xAA\x50" + bytes(62))
+            (root / "boot_app0.bin").write_bytes(b"OTA" * 32)
+            full = root / "ESP32S3-N16R8-NativeUSB-DC-VALIDATED-FULL.bin"
+            merge_images(root, full)
+            digest, size = inspect_full_firmware(str(full))
+            self.assertEqual((digest, size, "0x0"), inspect_flash_image(str(full)))
+            self.assertEqual(flash_command("COM10", str(full))[-2], "0x0")
+            self.assertEqual(flash_command("COM10", str(root / "firmware.bin"))[-2],
+                             "0x10000")
+            self.assertEqual(inspect_flash_image(str(root / "firmware.bin"))[2],
+                             "0x10000")
+            data = bytearray(full.read_bytes())
+            for offset in (0x8000, 0x10000 + 55, 0xA000):
+                with self.subTest(offset=hex(offset)):
+                    bad = bytearray(data)
+                    bad[offset] ^= 1
+                    full.write_bytes(bad)
+                    with self.assertRaises(ValueError):
+                        inspect_full_firmware(str(full))
+            full.write_bytes(data)
 
     def test_valid_esp_image_only_and_fixed_address(self):
         with tempfile.TemporaryDirectory() as tmp:
