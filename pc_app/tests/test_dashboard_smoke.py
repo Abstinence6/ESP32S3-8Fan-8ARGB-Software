@@ -123,17 +123,20 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertTrue(panel.rgb_zone.isHidden())
         shell.fan_channel_buttons[4].click()
         self.assertEqual(panel.fan_zone.currentData(), 4)
-        shell.argb_channel_buttons[7].click()
-        self.assertEqual(panel.rgb_zone.currentData(), 7)
-        # Delayed readback on other channels must not overwrite selected editor.
+        # FAN and ARGB use the same currently selected channel in this app.
+        # Read FAN4 before selecting ARGB7 (which also selects FAN7).
         self.window.handle_line("CONFIG 1 TYPE=3 PPR=2 CRIT=90 STALL=0")
         self.window.handle_line("CONFIG 4 TYPE=3 PPR=4 CRIT=95 STALL=500")
         self.assertEqual((panel.fan_ppr.value(), panel.fan_critical.value(),
                           panel.fan_stall.value()), (4, 95, 500))
+        shell.argb_channel_buttons[7].click()
+        self.assertEqual(panel.rgb_zone.currentData(), 7)
         self.window.handle_line("STRIPCFG CH=1 LEDS=30 REVERSE=0 BRIGHT=64")
         self.window.handle_line("STRIPCFG CH=7 LEDS=66 REVERSE=1 BRIGHT=180")
         # Changing selection mid-write must not redirect verification to a
         # different fan / strip; transaction remains bound to its saved channel.
+        shell.fan_channel_buttons[4].click()
+        panel.on_fan_config("CONFIG 4 TYPE=3 PPR=4 CRIT=95 STALL=500")
         with patch.object(self.window, "send", return_value=True) as sent:
             panel._verify = "fan"
             panel._expected = {"channel": 4}
@@ -146,9 +149,12 @@ class DashboardSmokeTests(unittest.TestCase):
             panel._active = None
             panel._update_buttons()
             shell.fan_channel_buttons[4].click()
+        shell.argb_channel_buttons[7].click()
         self.assertEqual(panel.rgb_count.value(), 66)
         self.assertTrue(panel.rgb_reverse.isChecked())
         self.assertEqual(panel.rgb_brightness.value(), 180)
+        shell.fan_channel_buttons[4].click()
+        panel.on_fan_config("CONFIG 4 TYPE=3 PPR=4 CRIT=95 STALL=500")
         with patch.object(self.window, "send", return_value=True) as send:
             panel.version = 13
             panel.serial_version = 8
@@ -1744,7 +1750,7 @@ class DashboardSmokeTests(unittest.TestCase):
         shell = self.window.dashboard
         panel = shell.device_settings
         self.window.show()
-        self.assertEqual(panel.action_stack.count(), 4)
+        self.assertEqual(panel.action_stack.count(), 2)
         for width, height in ((1510, 930), (1080, 760)):
             with self.subTest(width=width):
                 shell.show_page("overview")
@@ -1765,7 +1771,6 @@ class DashboardSmokeTests(unittest.TestCase):
                 ])
                 for tab_name, button in (
                     ("wifi", panel.wifi_save), ("mqtt", panel.mqtt_save),
-                    ("argb", panel.rgb_save), ("fan", panel.fan_save),
                 ):
                     with self.subTest(tab=tab_name):
                         self.assertTrue(panel.select_tab(tab_name))
@@ -1853,7 +1858,7 @@ class DashboardSmokeTests(unittest.TestCase):
 
     def test_esp32_tabs_preserve_safe_readback_and_password_masking(self):
         panel = self.window.dashboard.device_settings
-        self.assertEqual(panel.tabs.count(), 4)
+        self.assertEqual(panel.tabs.count(), 2)
         self.assertFalse(panel.tabs.tabBar().drawBase())
         self.assertTrue(panel.select_tab("mqtt"))
         self.assertFalse(panel.select_tab("unsupported"))
