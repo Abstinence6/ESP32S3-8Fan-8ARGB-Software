@@ -138,7 +138,7 @@ Calibration: select one fan, click **Calibrate**, confirm temporary stop at low 
 
 ### PWM frequency
 
-The **Охолодження** page includes a global frequency setting for all fan
+The **Охолодження → FAN / TACH** tab includes a global frequency setting for all fan
 channels, in 1 Hz increments. The app reads the current setting and the full
 hardware-derived frequency range from the ESP32. There is no fixed PC-side
 250–2000 Hz clamp; for example, 200 Hz and 25 kHz are supported by the

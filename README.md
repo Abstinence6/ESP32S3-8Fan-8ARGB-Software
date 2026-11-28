@@ -27,7 +27,7 @@ Firmware for **8 independent 2/3-pin PC fans (3-pin default)** and **8 independe
 
 ### Fan PWM frequency from Windows
 
-On **Охолодження**, use the global PWM frequency control for **all fans**.
+On **Охолодження → FAN / TACH**, use the global PWM frequency control for **all fans**.
 Enter a frequency in Hz and apply the setting. The available range is read
 from the controller and calculated from its LEDC clock, divider and 8-bit resolution;
 there is no experimental 250–2000 Hz restriction. The app reads the current frequency

@@ -9,7 +9,7 @@ from collections.abc import Iterable
 import time
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtGui import QColor, QKeySequence, QPalette, QShortcut
 from settings_widgets import DesktopSettingsPanel
 from hardware_sensor_ui import FanTemperatureSourceDialog, HardwareSensorPanel
 from argb_studio_ui import ArgbStudioPanel
@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QComboBox, QFrame, QGridLayout, QGroupBox, QHBoxLayout,
     QLabel, QLayout, QPushButton, QProgressBar, QRadioButton, QScrollArea, QSplitter,
     QStackedWidget, QVBoxLayout, QWidget, QDialog, QLineEdit, QListWidget,
-    QListWidgetItem, QSizePolicy, QTabWidget, QToolButton, QStyle,
+    QListWidgetItem, QSizePolicy, QTabWidget, QToolButton, QStyle, QApplication,
 )
 
 
@@ -53,16 +53,16 @@ PAGES = (
 )
 ADVANCED_PAGES = frozenset(("pc", "esp32", "service", "logs"))
 
-# Native Windows/Qt theme: platform controls keep their OS appearance.
-# Only dashboard panels and status indicators have scoped decoration.
+# Modern Dashboard A8: a coherent palette with native Qt input behavior.
+# Theme changes are presentation-only and never write to the controller.
 STYLE = """
-QFrame#sidebar { background-color: palette(window); border-right: 1px solid palette(mid); }
-QFrame#topbar { background-color: palette(window); border-bottom: 1px solid palette(mid); }
+QFrame#sidebar { background-color: palette(base); border-right: 1px solid palette(mid); }
+QFrame#topbar { background-color: palette(base); border-bottom: 1px solid palette(mid); }
 QFrame#metricsStrip, QFrame#fanCard, QFrame#quietCard,
 QFrame#nativeQuickStart, QFrame#nativeActions {
     background-color: palette(base); border: 1px solid palette(mid); border-radius: 8px;
 }
-QFrame#metricSlot { border: none; background: transparent; }
+QFrame#metricSlot { border: 1px solid palette(mid); background: palette(base); border-radius: 8px; }
 QFrame#systemBanner {
     background: transparent; border: none; border-right: 1px solid palette(mid);
     border-radius: 0px;
@@ -83,7 +83,7 @@ QLabel[role="brand"] { font-size: 17pt; font-weight: 700; }
 QLabel[role="pageTitle"] { font-size: 18pt; font-weight: 650; }
 QLabel[role="bannerTitle"] { font-size: 15pt; font-weight: 650; }
 QLabel[role="bigNumber"] { font-size: 19pt; font-weight: 650; }
-QLabel[role="metricValue"] { font-size: 12pt; font-weight: 600; }
+QLabel[role="metricValue"] { font-size: 14pt; font-weight: 650; }
 QLabel[role="labelTitle"] { font-weight: 600; }
 QLabel[role="sectionLabel"] { font-size: 9pt; font-weight: 600; }
 QLabel[role="minor"] { font-size: 9pt; }
@@ -92,7 +92,7 @@ QLabel[role="caution"] { color: #bb863f; font-weight: 600; }
 QLabel[role="negative"] { color: #cd6571; font-weight: 600; }
 QPushButton[role="nav"] { text-align: left; border: none; padding: 8px 10px; }
 QPushButton[role="nav"]:hover { background-color: palette(midlight); }
-QPushButton[role="nav"]:checked { border-left: 3px solid palette(highlight); background-color: palette(midlight); font-weight: 600; }
+QPushButton[role="nav"]:checked { border: 1px solid palette(highlight); border-radius: 7px; background-color: palette(midlight); color: palette(highlight); font-weight: 600; }
 QPushButton[role="ghost"] { color: palette(highlight); background: transparent; border: none; text-align: left; padding: 3px 1px; }
 QPushButton[role="ghost"]:hover { text-decoration: underline; }
 QPushButton[role="filter"]:checked { border: 1px solid palette(highlight); }
@@ -119,7 +119,35 @@ QPushButton#coolingChannel:focus, QPushButton#coolingChannel:hover:enabled:!chec
 QPushButton#coolingChannel:checked:focus { border-color: palette(highlighted-text); }
 QPushButton[role="danger"] { border: 1px solid #bb5561; }
 QProgressBar#fanDuty { border: 0; background-color: palette(midlight); min-height: 7px; max-height: 7px; }
-QProgressBar#fanDuty::chunk { background-color: palette(highlight); }
+QProgressBar#fanDuty::chunk { background-color: palette(highlight); border-radius: 3px; }
+QPushButton, QToolButton {
+    background: palette(button); color: palette(button-text);
+    border: 1px solid palette(mid); border-radius: 7px; padding: 6px 10px;
+}
+QPushButton:hover:enabled, QToolButton:hover:enabled { border-color: palette(highlight); }
+QPushButton:focus, QToolButton:focus { border: 1px solid palette(highlight); }
+QPushButton:disabled, QToolButton:disabled { color: palette(mid); }
+QPushButton[role="primary"]:enabled {
+    background: palette(highlight); color: palette(highlighted-text); font-weight: 600;
+}
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {
+    background: palette(button); color: palette(text);
+    border: 1px solid palette(mid); border-radius: 6px; padding: 5px;
+}
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {
+    border-color: palette(highlight);
+}
+QGroupBox {
+    border: 1px solid palette(mid); border-radius: 9px;
+    background: palette(base); margin-top: 12px; padding: 12px 8px 8px;
+}
+QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 5px; }
+QTabWidget::pane { border: 1px solid palette(mid); border-radius: 8px; background: palette(base); }
+QTabBar::tab { background: palette(button); border: 1px solid palette(mid); padding: 8px 12px; margin-right: 3px; border-radius: 6px; }
+QTabBar::tab:selected { color: palette(highlight); border-color: palette(highlight); background: palette(midlight); font-weight: 600; }
+QHeaderView::section { background: palette(button); border: 0; border-bottom: 1px solid palette(mid); padding: 7px; font-weight: 600; }
+QScrollArea { border: 0; }
+QLabel[role="minor"], QLabel[role="sectionLabel"] { color: palette(placeholder-text); }
 QProgressBar#fanDuty[state="warning"]::chunk { background-color: #b68745; }
 QProgressBar#fanDuty[state="critical"]::chunk { background-color: #bb5561; }
 """
@@ -252,7 +280,9 @@ class DashboardShell(QWidget):
         self._rotor_timer.timeout.connect(self._advance_fan_rotors)
         self.show_page("overview")
         self.set_connected(False)
-        self.controller.setStyleSheet(STYLE)
+        self.apply_dashboard_theme(
+            str(self.controller.settings.value("dashboardThemeA8", "dark")), persist=False
+        )
         self._shortcuts: list[QShortcut] = []
         for index, (key, _caption, _title, _hint) in enumerate(PAGES, 1):
             shortcut = QShortcut(QKeySequence(f"Ctrl+{index}"), self)
@@ -348,6 +378,7 @@ class DashboardShell(QWidget):
             if key == "argb":
                 self.argb_hardware_toggle.setChecked(True)
             else:
+                self.fan_control_tabs.setCurrentIndex(1)
                 self.fan_hardware_toggle.setChecked(True)
             return
         self.show_page("esp32")
@@ -406,7 +437,7 @@ class DashboardShell(QWidget):
         layout.addWidget(self.advanced_toggle)
         layout.addWidget(self.advanced_container)
         self.advanced_toggle.setChecked(
-            str(self.controller.settings.value("showAdvancedNavigation", "false")).lower()
+            str(self.controller.settings.value("showAdvancedNavigation", "true")).lower()
             in ("true", "1")
         )
         self._toggle_advanced(self.advanced_toggle.isChecked())
@@ -415,6 +446,41 @@ class DashboardShell(QWidget):
         self.sidebar_connection_hint = _label("ESP32 не підключено", "minor", True)
         layout.addWidget(self.sidebar_connection_hint)
         return panel
+
+    def apply_dashboard_theme(self, theme: str, *, persist: bool = True) -> None:
+        """Use one semantic palette across pages, dialogs and native controls."""
+        dark = theme != "light"
+        self.dashboard_theme = "dark" if dark else "light"
+        colors = (
+            ("#0e1118", "#171c26", "#1d2430", "#2a3342", "#edf2f9", "#8e9db0", "#7ab8ff", "#223044", "#0e1118")
+            if dark else
+            ("#eef2f7", "#ffffff", "#f2f5fa", "#cbd6e4", "#19273b", "#66778d", "#286abf", "#e2ecfa", "#ffffff")
+        )
+        bg, panel, control, line, fg, muted, accent, selected, on_accent = colors
+        palette = QPalette()
+        roles = QPalette.ColorRole
+        for role, color in (
+            (roles.Window, bg), (roles.Base, panel), (roles.AlternateBase, control),
+            (roles.Button, control), (roles.Mid, line), (roles.Midlight, selected),
+            (roles.WindowText, fg), (roles.Text, fg), (roles.ButtonText, fg),
+            (roles.PlaceholderText, muted), (roles.Highlight, accent),
+            (roles.HighlightedText, on_accent), (roles.ToolTipBase, panel),
+            (roles.ToolTipText, fg), (roles.Link, accent),
+        ):
+            palette.setColor(role, QColor(color))
+        for role in (roles.WindowText, roles.Text, roles.ButtonText):
+            palette.setColor(QPalette.ColorGroup.Disabled, role, QColor(muted))
+        app = QApplication.instance()
+        if app is not None:
+            app.setPalette(palette)
+        self.controller.setPalette(palette)
+        self.controller.setStyleSheet(STYLE)
+        self.theme_button.setText("Світла тема" if dark else "Темна тема")
+        if persist:
+            self.controller.settings.setValue("dashboardThemeA8", self.dashboard_theme)
+
+    def _toggle_dashboard_theme(self) -> None:
+        self.apply_dashboard_theme("light" if self.dashboard_theme == "dark" else "dark")
 
     def _toggle_advanced(self, visible: bool) -> None:
         self.advanced_container.setVisible(visible)
@@ -443,6 +509,10 @@ class DashboardShell(QWidget):
         layout.addWidget(refresh_ports)
         self.controller.connect_button.setProperty("role", "primary")
         layout.addWidget(self.controller.connect_button)
+        self.theme_button = QPushButton("Тема")
+        self.theme_button.setToolTip("Перемкнути світлу / темну тему")
+        self.theme_button.clicked.connect(self._toggle_dashboard_theme)
+        layout.addWidget(self.theme_button)
         return panel
 
     def _add_page(self, key: str, widget: QWidget) -> None:
@@ -526,23 +596,16 @@ class DashboardShell(QWidget):
             "Головна",
             "Стан ESP32 і керування вентиляторами.",
         )
-        # One single status strip: ESP32 + sensors + ARGB + MQTT + PC power.
-        # No second banner and no action buttons competing with the fan cards.
-        header = layout.itemAt(0).widget()
-        if header is not None:
-            header.hide()
-            layout.removeWidget(header)
-            header.setParent(None)
-            header.deleteLater()
-        layout.setContentsMargins(7, 10, 7, 12)
-        layout.setSpacing(9)
+        # Keep the page heading and a compact, live controller status strip.
+        layout.setContentsMargins(7, 18, 7, 18)
+        layout.setSpacing(12)
         telemetry = QFrame()
         telemetry.setObjectName("metricsStrip")
         strip_layout = QVBoxLayout(telemetry)
         strip_layout.setContentsMargins(7, 7, 7, 7)
         self._summary_grid = QGridLayout()
-        self._summary_grid.setHorizontalSpacing(0)
-        self._summary_grid.setVerticalSpacing(0)
+        self._summary_grid.setHorizontalSpacing(8)
+        self._summary_grid.setVerticalSpacing(8)
         self._summary_grid_columns = 5
         self._summary_cards: list[QWidget] = []
 
@@ -999,14 +1062,10 @@ class DashboardShell(QWidget):
         ))
         _move_controls(regulation_actions, tuning_layout)
         tuning_layout.addWidget(self.controller.secondary_checkbox)
-        tuning_layout.addWidget(_label("Тип підключення вентилятора", "labelTitle"))
-        tuning_layout.addWidget(self.controller.type_box)
         type_apply = next(
             (button for button in toolbar.findChildren(QPushButton)
              if button.text() == "Встановити тип"), None
         )
-        if type_apply is not None:
-            tuning_layout.addWidget(type_apply)
         pid_actions = original_layout.takeAt(1)
         if pid_actions is not None and pid_actions.layout() is not None:
             _move_controls(pid_actions.layout(), tuning_layout)
@@ -1026,14 +1085,34 @@ class DashboardShell(QWidget):
             Qt.ToolButtonStyle.ToolButtonTextOnly
         )
         self.advanced_fan_toggle.setToolTip(
-            "PID, два датчики температури, RPM і тип підключення"
+            "PID, два датчики температури та RPM"
         )
         side.addWidget(self.advanced_fan_toggle)
         side.addWidget(tuning)
         self._fan_hardware_slot = QVBoxLayout()
         self._fan_hardware_slot.setContentsMargins(0, 0, 0, 0)
         self._fan_hardware_slot.setSpacing(0)
-        side.addLayout(self._fan_hardware_slot)
+        # A8: distinct control and hardware tabs, with the curve always visible.
+        self.fan_control_tabs = QTabWidget()
+        controls_page = QWidget()
+        controls_layout = QVBoxLayout(controls_page)
+        controls_layout.setContentsMargins(4, 5, 4, 5)
+        controls_layout.setSpacing(6)
+        for widget in (editor, self.advanced_fan_toggle, tuning):
+            side.removeWidget(widget)
+            controls_layout.addWidget(widget)
+        controls_layout.addStretch(1)
+        hardware_page = QWidget()
+        hardware_page.setLayout(self._fan_hardware_slot)
+        self._fan_hardware_slot.setContentsMargins(5, 6, 5, 6)
+        self._fan_hardware_slot.setSpacing(8)
+        self._fan_hardware_slot.addWidget(_label("Тип підключення вибраного FAN", "labelTitle", True))
+        self._fan_hardware_slot.addWidget(self.controller.type_box)
+        if type_apply is not None:
+            self._fan_hardware_slot.addWidget(type_apply)
+        self.fan_control_tabs.addTab(controls_page, "Керування")
+        self.fan_control_tabs.addTab(hardware_page, "FAN / TACH")
+        side.addWidget(self.fan_control_tabs)
         tuning.setVisible(False)
         self.advanced_fan_toggle.toggled.connect(tuning.setVisible)
         self.advanced_fan_toggle.toggled.connect(
@@ -1070,12 +1149,6 @@ class DashboardShell(QWidget):
         self.fan_selected_controls = selected_controls
         curve_layout.addWidget(selected_controls)
         layout.addWidget(self.fan_curve_editor)
-
-        # Shared supply frequency is separate from the selected channel editor.
-        self._fan_pwm_slot = QVBoxLayout()
-        self._fan_pwm_slot.setContentsMargins(0, 0, 0, 0)
-        self._fan_pwm_slot.setSpacing(0)
-        layout.addLayout(self._fan_pwm_slot)
 
         history_box.setMinimumHeight(390)
         history_box.setMaximumHeight(440)
@@ -1756,12 +1829,14 @@ class DashboardShell(QWidget):
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum
         )
         layout.addWidget(self.device_settings)
-        self._fan_pwm_slot.addWidget(self.device_settings.fan_pwm_box)
+        # Shared hardware frequency belongs in FAN / TACH, not the curve tab.
+        # It remains a controller-wide setting, independent of FAN selection.
+        self._fan_hardware_slot.addWidget(self.device_settings.fan_pwm_box)
         # Mount the existing NVS-backed editors in their operational pages
         # instead of duplicating widgets or retaining two channel selectors.
         self.fan_hardware_toggle = self._expandable_panel(
-            self._fan_hardware_slot, "TACH і пороги · вибраний FAN",
-            self.device_settings.fan_box
+            self._fan_hardware_slot, "Параметри FAN / TACH",
+            self.device_settings.fan_box, expanded=True
         )
         self.argb_hardware_toggle = self._expandable_panel(
             self._argb_hardware_slot, "Параметри стрічки · вибрана ARGB-зона",

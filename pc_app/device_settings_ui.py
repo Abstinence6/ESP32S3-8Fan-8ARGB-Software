@@ -321,7 +321,7 @@ class DeviceSettingsPanel(QWidget):
         safety_note.setProperty("role", "minor")
         fan_form.addRow(safety_note)
 
-        # A global setting, mounted on Cooling separately from the selected FAN.
+        # A global setting displayed in Cooling / FAN / TACH; not per-channel.
         self.fan_pwm_box = QGroupBox("Частота PWM живлення · усі вентилятори")
         pwm_layout = QVBoxLayout(self.fan_pwm_box)
         pwm_layout.setContentsMargins(13, 12, 13, 12)
@@ -347,12 +347,11 @@ class DeviceSettingsPanel(QWidget):
         self.fan_pwm_save = QPushButton("Застосувати й зберегти в ESP32")
         self.fan_pwm_save.setProperty("role", "primary")
         self.fan_pwm_save.clicked.connect(self.save_fan_pwm)
-        pwm_actions.addWidget(self.fan_pwm_save)
+        pwm_layout.addLayout(pwm_actions)
+        pwm_layout.addWidget(self.fan_pwm_save)
         self.fan_pwm_refresh = QPushButton("Прочитати частоту")
         self.fan_pwm_refresh.clicked.connect(self.refresh_fan_pwm)
-        pwm_actions.addWidget(self.fan_pwm_refresh)
-        pwm_actions.addStretch(1)
-        pwm_layout.addLayout(pwm_actions)
+        pwm_layout.addWidget(self.fan_pwm_refresh)
         self.fan_pwm_current = QLabel("Поточну частоту ще не прочитано")
         self.fan_pwm_current.setWordWrap(True)
         pwm_layout.addWidget(self.fan_pwm_current)

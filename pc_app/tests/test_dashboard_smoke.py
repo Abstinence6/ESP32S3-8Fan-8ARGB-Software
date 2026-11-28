@@ -347,7 +347,7 @@ class DashboardSmokeTests(unittest.TestCase):
             button.text() == "Усі канали"
             for button in shell.stack.widget(shell.page_index["overview"]).findChildren(QPushButton)
         ))
-        self.assertFalse(any(
+        self.assertTrue(any(
             label.text() == "Головна"
             for label in shell.stack.widget(shell.page_index["overview"]).findChildren(QLabel)
         ))
@@ -2002,7 +2002,12 @@ class DashboardSmokeTests(unittest.TestCase):
         panel = shell.device_settings
         self.assertTrue(shell.stack.widget(shell.page_index["fans"])
                         .isAncestorOf(panel.fan_pwm_box))
-        self.assertFalse(shell.fan_control_panel.isAncestorOf(panel.fan_pwm_box))
+        self.assertTrue(shell.fan_control_panel.isAncestorOf(panel.fan_pwm_box))
+        self.assertEqual(shell.fan_control_tabs.tabText(1), "FAN / TACH")
+        self.assertTrue(shell.fan_control_tabs.widget(1).isAncestorOf(panel.fan_pwm_box))
+        self.assertFalse(shell.fan_control_tabs.widget(0).isAncestorOf(panel.fan_pwm_box))
+        self.assertTrue(shell.fan_control_tabs.widget(1).isAncestorOf(panel.fan_ppr))
+        self.assertTrue(shell.fan_control_tabs.widget(1).isAncestorOf(self.window.type_box))
         self.assertIn("усі вентилятори", panel.fan_pwm_box.title().lower())
         self.assertEqual(panel.tabs.count(), 2)
         sent = []
