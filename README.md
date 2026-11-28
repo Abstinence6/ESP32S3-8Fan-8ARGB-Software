@@ -18,12 +18,28 @@ Firmware for **8 independent 2/3-pin PC fans (3-pin default)** and **8 independe
 
 ## Features
 
-- 8 independent **250 Hz / 8-bit supply PWM** channels via LEDC. Duty below 100% is disabled until the 12 V high-side driver is qualified.
+- 8 independent **8-bit supply PWM** duty channels via LEDC, with a shared **250–2000 Hz** frequency configurable from the Windows app. Defaults: 250 Hz in standard builds, 1000 Hz in N16R8 DC builds. Duty below 100% is disabled until the 12 V high-side driver is qualified.
 - 8 TACH inputs, **RPM** measured using falling-edge interrupts (default 2 pulses/revolution).
 - 8 independent WS2812B / SK6812-RGB (3-channel) LED data outputs with OpenRGB E1.31 pixel streaming (via Windows companion).
 - Independent static colors / brightness / rainbow animation, plus off.
 - Non-blocking ASCII command + binary ARGB parsing over Serial at **921600 baud**.
 - Modular C++ code, host-side smoke tests and a GitHub Actions PlatformIO build.
+
+### Fan PWM frequency from Windows
+
+On **Охолодження**, use the global PWM frequency control for **all fans**.
+Choose 250–2000 Hz and apply the setting. The app reads the current frequency
+from the ESP32, waits for acknowledgement and verifies it by reading it back.
+The setting takes effect without reflashing and survives controller restarts
+in ESP32 NVS. Editing the field alone does not change the output.
+
+Install both the updated app and firmware for this feature; older firmware
+does not advertise `FAN_PWM_NVS=1` and cannot accept runtime frequency changes.
+A frequency change invalidates RPM calibration and PID for every channel,
+while preserving temperature curves, fan types and protection thresholds.
+Recalibrate before using PID or fixed-RPM control again. The first boot after
+upgrading also invalidates legacy calibration whose frequency was not stored.
+See [PWM frequency protocol](docs/PROTOCOL.md#runtime-fan-pwm-frequency).
 
 ## Quick start
 

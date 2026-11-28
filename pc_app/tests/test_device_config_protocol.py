@@ -1,11 +1,40 @@
 import unittest
 
 from pc_app.device_config_protocol import (
-    decode_value, encode_value, fields, mqtt_commands, mqtt_transaction_commands, wifi_command,
+    decode_value, encode_value, fan_pwm_command, fields, mqtt_commands,
+    mqtt_transaction_commands, parse_fan_pwm_config, wifi_command,
 )
 
 
 class DeviceConfigurationTests(unittest.TestCase):
+    def test_fan_supply_pwm_accepts_integer_range_and_build_default(self):
+        for hz in (250, 1000, 2000):
+            self.assertEqual(fan_pwm_command(hz), f"FANPWM {hz}")
+            actual = parse_fan_pwm_config(
+                f"FANPWM HZ={hz} MIN=250 MAX=2000 DEFAULT=1000")
+            self.assertEqual(actual.hz, hz)
+            self.assertEqual(actual.default_hz, 1000)
+
+    def test_fan_supply_pwm_rejects_non_integer_or_out_of_range_commands(self):
+        for value in (249, 2001, -1, 1000.0, "1000", True, None):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                fan_pwm_command(value)
+
+    def test_fan_supply_pwm_rejects_malformed_or_unsupported_readback(self):
+        for line in (
+            "FANPWM HZ=249 MIN=250 MAX=2000 DEFAULT=250",
+            "FANPWM HZ=2001 MIN=250 MAX=2000 DEFAULT=250",
+            "FANPWM HZ=500 MIN=250 MAX=2000 DEFAULT=3000",
+            "FANPWM HZ=500 MIN=1 MAX=25000 DEFAULT=250",
+            "FANPWM HZ=500.0 MIN=250 MAX=2000 DEFAULT=250",
+            "FANPWM HZ=500 MIN=250 MAX=2000",
+            "FANPWM HZ=500 HZ=1000 MIN=250 MAX=2000 DEFAULT=250",
+            "FANPWM HZ=500 MIN=250 MAX=2000 DEFAULT=250 extra",
+            "OTHER HZ=500 MIN=250 MAX=2000 DEFAULT=250",
+        ):
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                parse_fan_pwm_config(line)
+
     def test_utf8_space_wifi_and_password_transport(self):
         command = wifi_command("Мій Wi-Fi 5G", "секретний ключ 123")
         parts = command.split()

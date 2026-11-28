@@ -6,8 +6,11 @@ active-PC and proxy interlocks. A merged flash at 0x0 overwrites NVS.
 """
 from __future__ import annotations
 
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 import hashlib
+import os
 import re
+import sys
 from pathlib import Path
 
 
@@ -146,6 +149,15 @@ def flash_firmware(port: str, path: str, expected_sha256: str | None = None) -> 
     digest, _size, _offset = inspect_flash_image(path)
     if expected_sha256 is not None and digest != expected_sha256:
         raise ValueError("Файл прошивки змінився після вибору — запис скасовано")
-    import esptool  # bundled dependency in Windows EXE
     args = flash_command(port, path)
-    esptool.main(args)
+    # Windows --windowed builds have no stdout/stderr. esptool 4.x flushes
+    # stdout during connection and writes progress directly to these streams.
+    # Supply only missing streams, without capturing other threads' output or
+    # retaining diagnostics; restore them even when esptool raises SystemExit.
+    with ExitStack() as stack:
+        for name, redirect in (("stdout", redirect_stdout), ("stderr", redirect_stderr)):
+            if getattr(sys, name) is None:
+                output = stack.enter_context(open(os.devnull, "w", encoding="utf-8"))
+                stack.enter_context(redirect(output))
+        import esptool  # bundled dependency in Windows EXE
+        esptool.main(args)

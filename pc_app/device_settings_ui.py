@@ -16,11 +16,19 @@ from PySide6.QtWidgets import (
 )
 
 try:
-    from .device_config_protocol import decode_value, fields, wifi_command, mqtt_commands, mqtt_transaction_commands
+    from .device_config_protocol import (
+        FAN_PWM_MIN_HZ, FAN_PWM_MAX_HZ, FanPwmConfig, decode_value,
+        fan_pwm_command, fields, mqtt_commands, mqtt_transaction_commands,
+        parse_fan_pwm_config, wifi_command,
+    )
     from .gpio_settings_ui import GpioSettingsDialog
     from .cooling_assist_ui import CoolingAssistDialog
 except ImportError:
-    from device_config_protocol import decode_value, fields, wifi_command, mqtt_commands, mqtt_transaction_commands
+    from device_config_protocol import (
+        FAN_PWM_MIN_HZ, FAN_PWM_MAX_HZ, FanPwmConfig, decode_value,
+        fan_pwm_command, fields, mqtt_commands, mqtt_transaction_commands,
+        parse_fan_pwm_config, wifi_command,
+    )
     from gpio_settings_ui import GpioSettingsDialog
     from cooling_assist_ui import CoolingAssistDialog
 
@@ -41,6 +49,10 @@ class DeviceSettingsPanel(QWidget):
         self._mqtt_known = False
         self._rgb_known = False
         self._fan_known = False
+        self._fan_pwm_supported = False
+        self._fan_pwm_known = False
+        self._fan_pwm_dirty = False
+        self._fan_pwm_saved: FanPwmConfig | None = None
         self._argb_verified: set[str] = set()
         self._strip_snapshot: dict[int, dict[str, object]] = {}
         self._fan_snapshot: dict[int, dict[str, int]] = {}
@@ -309,6 +321,45 @@ class DeviceSettingsPanel(QWidget):
         safety_note.setProperty("role", "minor")
         fan_form.addRow(safety_note)
 
+        # A global setting, mounted on Cooling separately from the selected FAN.
+        self.fan_pwm_box = QGroupBox("Частота PWM живлення · усі вентилятори")
+        pwm_layout = QVBoxLayout(self.fan_pwm_box)
+        pwm_layout.setContentsMargins(13, 12, 13, 12)
+        pwm_layout.setSpacing(8)
+        pwm_note = QLabel(
+            "Одна частота для FAN 01–08: 250–2000 Гц. Зміна частоти скидає "
+            "RPM-калібрування та вимикає PID; температурні криві зберігаються. "
+            "Під час калібрування зміну заблоковано."
+        )
+        pwm_note.setWordWrap(True)
+        pwm_note.setProperty("role", "minor")
+        pwm_layout.addWidget(pwm_note)
+        pwm_actions = QHBoxLayout()
+        pwm_actions.addWidget(QLabel("Частота:"))
+        self.fan_pwm_frequency = QSpinBox()
+        self.fan_pwm_frequency.setRange(FAN_PWM_MIN_HZ, FAN_PWM_MAX_HZ)
+        self.fan_pwm_frequency.setSuffix(" Гц")
+        self.fan_pwm_frequency.setKeyboardTracking(False)
+        self.fan_pwm_frequency.setAccessibleName("Частота PWM живлення всіх вентиляторів")
+        self.fan_pwm_frequency.valueChanged.connect(self._mark_fan_pwm_dirty)
+        pwm_actions.addWidget(self.fan_pwm_frequency)
+        self.fan_pwm_save = QPushButton("Застосувати й зберегти в ESP32")
+        self.fan_pwm_save.setProperty("role", "primary")
+        self.fan_pwm_save.clicked.connect(self.save_fan_pwm)
+        pwm_actions.addWidget(self.fan_pwm_save)
+        self.fan_pwm_refresh = QPushButton("Прочитати частоту")
+        self.fan_pwm_refresh.clicked.connect(self.refresh_fan_pwm)
+        pwm_actions.addWidget(self.fan_pwm_refresh)
+        pwm_actions.addStretch(1)
+        pwm_layout.addLayout(pwm_actions)
+        self.fan_pwm_current = QLabel("Поточну частоту ще не прочитано")
+        self.fan_pwm_current.setWordWrap(True)
+        pwm_layout.addWidget(self.fan_pwm_current)
+        self.fan_pwm_status = QLabel("")
+        self.fan_pwm_status.setWordWrap(True)
+        self.fan_pwm_status.setProperty("role", "minor")
+        pwm_layout.addWidget(self.fan_pwm_status)
+
         self.gpio_dialog = GpioSettingsDialog(self.controller, self)
         self.assist_dialog = CoolingAssistDialog(self.controller, self)
         links = QHBoxLayout()
@@ -376,6 +427,7 @@ class DeviceSettingsPanel(QWidget):
         self._action_buttons = (
             self.refresh_button, self.wifi_save, self.wifi_disable,
             self.mqtt_save, self.mqtt_reset, self.rgb_save, self.fan_save,
+            self.fan_pwm_save, self.fan_pwm_refresh,
         )
         self._editors = {
             "wifi": (self.wifi_ssid, self.wifi_password, self.wifi_reveal, self.wifi_open),
@@ -384,6 +436,7 @@ class DeviceSettingsPanel(QWidget):
                      self.mqtt_discovery, self.mqtt_temperature),
             "argb": (self.rgb_count, self.rgb_reverse, self.rgb_brightness, self.rgb_budget),
             "fan": (self.fan_ppr, self.fan_critical, self.fan_stall),
+            "fan_pwm": (self.fan_pwm_frequency,),
         }
         previous_tab = str(controller.settings.value("esp32SettingsTab", "wifi"))
         self.select_tab(previous_tab)
@@ -448,7 +501,9 @@ class DeviceSettingsPanel(QWidget):
         if target.startswith("pending_"):
             target = target.removeprefix("pending_")
         widget = {"fan": self.fan_action_status,
-                  "argb": self.rgb_action_status}.get(target)
+                  "argb": self.rgb_action_status,
+                  "fan_pwm": self.fan_pwm_status,
+                  "reading_fan_pwm": self.fan_pwm_status}.get(target)
         for label in (self.result, widget):
             if label is None:
                 continue
@@ -479,6 +534,13 @@ class DeviceSettingsPanel(QWidget):
             self._mqtt_dirty = False
             self._wifi_known = self._mqtt_known = False
             self._rgb_known = self._fan_known = False
+            self._fan_pwm_supported = self._fan_pwm_known = False
+            self._fan_pwm_dirty = False
+            self._fan_pwm_saved = None
+            self._expected = {}
+            self.fan_pwm_frequency.clear()
+            self.fan_pwm_current.setText("Поточну частоту ще не прочитано")
+            self.fan_pwm_status.setText("Підключи ESP32 для налаштування частоти")
             self.wifi_password.clear()
             self.mqtt_password.clear()
             self._loading = True
@@ -519,7 +581,8 @@ class DeviceSettingsPanel(QWidget):
                    self._verify is not None)
         self.tabs.setEnabled(not working)
         known = {"wifi": self._wifi_known, "mqtt": self._mqtt_known,
-                 "argb": self._rgb_known, "fan": self._fan_known}
+                 "argb": self._rgb_known, "fan": self._fan_known,
+                 "fan_pwm": self._fan_pwm_supported and self._fan_pwm_known}
         for group, editors in self._editors.items():
             for editor in editors:
                 editor.setEnabled(ready and known[group] and not working)
@@ -538,9 +601,15 @@ class DeviceSettingsPanel(QWidget):
             (self.fan_save, self._fan_known),
         ):
             button.setEnabled(ready and not working and known)
+        self.fan_pwm_refresh.setEnabled(ready and self._fan_pwm_supported and not working)
+        self.fan_pwm_save.setEnabled(
+            ready and self._fan_pwm_supported and self._fan_pwm_known
+            and self._fan_pwm_dirty and not working
+        )
 
     def refresh_all(self) -> None:
-        if not self.connected or self.version < 8:
+        if (not self.connected or self.version < 8 or
+                self._active is not None or self._verify is not None):
             return
         for cmd in (
             "WIFI CONFIG?", "MQTT CONFIG?", "ARGBSTATUS",
@@ -548,6 +617,96 @@ class DeviceSettingsPanel(QWidget):
             f"CONFIG {self.fan_zone.currentData()}",
         ):
             self.controller.send(cmd)
+        self.refresh_fan_pwm()
+
+    def set_fan_pwm_supported(self, supported: bool) -> None:
+        self._fan_pwm_supported = bool(supported) and self.connected
+        if not self._fan_pwm_supported:
+            if self._verify in ("fan_pwm", "pending_fan_pwm", "reading_fan_pwm"):
+                self._fail("Підтримка зміни частоти PWM більше недоступна")
+            self._fan_pwm_known = False
+            self._fan_pwm_saved = None
+            self.fan_pwm_status.setText(
+                "Онови прошивку ESP32 для зміни частоти PWM з програми"
+                if self.connected else "Підключи ESP32 для налаштування частоти"
+            )
+        elif not self._fan_pwm_known:
+            self.refresh_fan_pwm()
+        self._update_buttons()
+
+    def _mark_fan_pwm_dirty(self, *_args) -> None:
+        if self._loading:
+            return
+        self._fan_pwm_dirty = (
+            self._fan_pwm_saved is None or
+            self.fan_pwm_frequency.value() != self._fan_pwm_saved.hz
+        )
+        if self._fan_pwm_known and self._fan_pwm_dirty:
+            self._state_label("Частоту змінено лише у формі · натисни «Застосувати»",
+                              group="fan_pwm")
+        elif self._fan_pwm_known:
+            self._state_label("Частота відповідає збереженій в ESP32", group="fan_pwm")
+        self._update_buttons()
+
+    def refresh_fan_pwm(self) -> None:
+        if (not self.connected or self.version < 8 or not self._fan_pwm_supported or
+                self._active is not None or self._verify is not None):
+            return
+        self._fan_pwm_known = False
+        self._verify = "reading_fan_pwm"
+        self._expected = {}
+        self._state_label("Читаємо частоту PWM з ESP32…")
+        self._update_buttons()
+        if not self.controller.send("FANPWM?"):
+            self._fail("Не вдалося прочитати частоту через USB; перечитай налаштування")
+        elif self._verify == "reading_fan_pwm":
+            self.ack_timer.start(5000)
+
+    def save_fan_pwm(self) -> None:
+        if (not self.connected or not self._fan_pwm_supported or
+                not self._fan_pwm_known or self._fan_pwm_saved is None or
+                self._active is not None or self._verify is not None):
+            return
+        hz = self.fan_pwm_frequency.value()
+        if hz == self._fan_pwm_saved.hz:
+            self._state_label("Частота не змінилась · повторний запис не потрібний",
+                              group="fan_pwm")
+            return
+        self._start([(fan_pwm_command(hz), "OK FANPWM")], "fan_pwm", {"hz": hz})
+
+    def _on_fan_pwm_config(self, line: str) -> None:
+        # Unsolicited, disconnected or pre-ACK replies cannot confirm a save.
+        if (not self.connected or not self._fan_pwm_supported or
+                self._verify not in ("reading_fan_pwm", "pending_fan_pwm")):
+            return
+        verifying = self._verify == "pending_fan_pwm"
+        try:
+            actual = parse_fan_pwm_config(line)
+            if verifying and actual.hz != self._expected.get("hz"):
+                raise ValueError("ESP32 повернув іншу частоту після запису")
+        except ValueError as exc:
+            self._fail(str(exc) + "; перечитай частоту перед повтором")
+            return
+        self._fan_pwm_saved = actual
+        self._fan_pwm_known = True
+        if verifying or not self._fan_pwm_dirty:
+            self._loading = True
+            self.fan_pwm_frequency.setValue(actual.hz)
+            self._loading = False
+        self._fan_pwm_dirty = self.fan_pwm_frequency.value() != actual.hz
+        self.fan_pwm_current.setText(
+            f"У ESP32: {actual.hz} Гц · заводська частота цієї прошивки: "
+            f"{actual.default_hz} Гц"
+        )
+        self._complete(True)
+        self._state_label(
+            "✓ ESP32 підтвердив збереження частоти · RPM-калібрування та PID скинуто"
+            if verifying else "Частоту прочитано з ESP32" +
+            (" · незастосоване значення у формі збережено" if self._fan_pwm_dirty else ""),
+            group="fan_pwm",
+        )
+        if verifying:
+            self.controller.refresh_after_fan_pwm_change()
 
     def refresh_online(self) -> None:
         if not self.connected or self.version < 8:
@@ -600,6 +759,16 @@ class DeviceSettingsPanel(QWidget):
         if not self._operations:
             kind = self._verify
             self._state_label("ESP32 підтвердив запис · перевіряю налаштування…")
+            if kind == "fan_pwm":
+                # Arm verification before requesting it, including synchronous
+                # serial test doubles and failures reported during send().
+                self._verify = "pending_fan_pwm"
+                self._update_buttons()
+                if not self.controller.send("FANPWM?"):
+                    self._fail("USB-запит перевірки не вдався; перечитай частоту")
+                elif self._verify == "pending_fan_pwm":
+                    self.ack_timer.start(5000)
+                return
             if kind == "wifi":
                 self.controller.send("WIFI CONFIG?")
             elif kind == "mqtt":
@@ -624,7 +793,7 @@ class DeviceSettingsPanel(QWidget):
     def _timeout(self) -> None:
         self._fail("ESP32 не відповів на запис. Перевір COM-порт і перечитай налаштування.")
 
-    def _fail(self, message: str) -> None:
+    def _fail(self, message: str, *, refresh_fan_state: bool = True) -> None:
         group = self._verify
         if self._verify == "mqtt" and self.serial_version >= 7 and self.connected:
             self.controller.send("MQTT TX CANCEL")
@@ -632,8 +801,18 @@ class DeviceSettingsPanel(QWidget):
         self._active = None
         self._operations.clear()
         self._verify = None
+        if group in ("fan_pwm", "pending_fan_pwm", "reading_fan_pwm"):
+            self._fan_pwm_known = False
+            self._fan_pwm_saved = None
+            self._expected = {}
+            self.fan_pwm_current.setText("Поточна частота невідома · перечитай з ESP32")
         self._state_label("⚠ " + message, group=group)
         self._update_buttons()
+        if (group in ("fan_pwm", "pending_fan_pwm") and self.connected
+                and refresh_fan_state):
+            # The ESP may have invalidated calibration before a later NVS or
+            # hardware step failed. Never retain calibration from old frequency.
+            self.controller.refresh_after_fan_pwm_change()
 
     def _complete(self, success: bool) -> None:
         group = self._verify
@@ -777,6 +956,27 @@ class DeviceSettingsPanel(QWidget):
                     {"channel": ch, "ppr": ppr, "crit": critical, "stall": stall})
 
     def handle_line(self, line: str) -> bool:
+        if line == "ERR calibration missing":
+            # CAL GET can still be returning the expected empty calibration
+            # after a frequency change. It belongs to the calibration view,
+            # never to this panel's current acknowledged settings write.
+            return False
+        if line == "FANPWM" or line.startswith("FANPWM "):
+            self._on_fan_pwm_config(line)
+            return True
+        if line == "ERR FANPWM" or line.startswith("ERR FANPWM "):
+            if self._verify in ("fan_pwm", "pending_fan_pwm", "reading_fan_pwm"):
+                calibration_busy = line == "ERR FANPWM calibration busy"
+                message = (
+                    "Триває калібрування: дочекайся завершення або скасуй його, "
+                    "потім перечитай частоту"
+                    if calibration_busy else
+                    f"Контролер відхилив зміну частоти: {line}; перечитай частоту"
+                )
+                # This explicit rejection happens before any state changes;
+                # preserve the running calibration and all prior RPM samples.
+                self._fail(message, refresh_fan_state=not calibration_busy)
+            return True
         if self.assist_dialog.handle_line(line):
             return True
         if self.gpio_dialog.handle_line(line):

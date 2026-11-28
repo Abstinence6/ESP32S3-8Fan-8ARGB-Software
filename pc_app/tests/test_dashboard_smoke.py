@@ -1985,6 +1985,226 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertIn("підтвердив", panel.result.text())
         self.assertEqual(panel.mqtt_password.text(), "")
 
+    def _connected_fan_pwm(self, hz=1000):
+        sent = []
+        self.window.send = lambda command: sent.append(command) or True
+        self.window.dashboard.set_connected(True, "COM7")
+        self.window.handle_line(
+            f"FW VERSION=13 SERIAL=8 DC_READY=1 PWM_HZ={hz} FAN_PWM_NVS=1")
+        self.assertIn("FANPWM?", sent)
+        self.window.handle_line(
+            f"FANPWM HZ={hz} MIN=250 MAX=2000 DEFAULT=1000")
+        sent.clear()
+        return self.window.dashboard.device_settings, sent
+
+    def test_global_fan_pwm_is_on_cooling_page_and_requires_capability(self):
+        shell = self.window.dashboard
+        panel = shell.device_settings
+        self.assertTrue(shell.stack.widget(shell.page_index["fans"])
+                        .isAncestorOf(panel.fan_pwm_box))
+        self.assertFalse(shell.fan_control_panel.isAncestorOf(panel.fan_pwm_box))
+        self.assertIn("усі вентилятори", panel.fan_pwm_box.title().lower())
+        self.assertEqual(panel.tabs.count(), 2)
+        sent = []
+        self.window.send = lambda command: sent.append(command) or True
+        shell.set_connected(True, "COM7")
+        self.window.handle_line("FW VERSION=13 SERIAL=8 DC_READY=1 PWM_HZ=1000")
+        self.assertNotIn("FANPWM?", sent)
+        self.assertFalse(panel.fan_pwm_frequency.isEnabled())
+        self.assertFalse(panel.fan_pwm_save.isEnabled())
+        self.assertIn("онов", panel.fan_pwm_status.text().lower())
+        panel.fan_pwm_frequency.setValue(750)
+        panel.save_fan_pwm()
+        self.assertFalse(any(c.startswith("FANPWM ") for c in sent))
+
+    def test_fan_pwm_edits_are_local_and_success_needs_ack_then_readback(self):
+        from copy import deepcopy
+        from unittest.mock import patch
+        panel, sent = self._connected_fan_pwm()
+        self.assertEqual(panel.fan_pwm_frequency.value(), 1000)
+        self.assertEqual((panel.fan_pwm_frequency.minimum(),
+                          panel.fan_pwm_frequency.maximum()), (250, 2000))
+        self.assertIn("1000", panel.fan_pwm_current.text())
+        curves = deepcopy(self.window.curves)
+        for ch in range(1, 9):
+            self.window.cal_points[ch] = {50: 1200}
+            self.window.fan_pid_enabled[ch] = True
+        with patch.object(self.window.settings, "setValue") as persisted:
+            panel.fan_pwm_frequency.setValue(750)
+            self.assertEqual(sent, [])
+            panel.save_fan_pwm()
+            self.assertEqual(sent, ["FANPWM 750"])
+            self.assertFalse(panel.fan_pwm_save.isEnabled())
+            self.assertFalse(panel.fan_pwm_frequency.isEnabled())
+            # An old/unsolicited readback must not satisfy the write before ACK.
+            self.window.handle_line("FANPWM HZ=750 MIN=250 MAX=2000 DEFAULT=1000")
+            self.assertEqual(panel._verify, "fan_pwm")
+            self.assertTrue(self.window.cal_points[1])
+            self.window.handle_line("OK FANPWM")
+            self.assertEqual(sent[-1], "FANPWM?")
+            self.assertEqual(panel._verify, "pending_fan_pwm")
+            self.assertNotIn("збережено", panel.fan_pwm_status.text().lower())
+            self.window.handle_line("FANPWM HZ=750 MIN=250 MAX=2000 DEFAULT=1000")
+            self.assertIn("підтвердив", panel.fan_pwm_status.text())
+            self.assertIsNone(panel._verify)
+            self.assertTrue(panel.fan_pwm_frequency.isEnabled())
+            persisted.assert_not_called()
+        for ch in range(1, 9):
+            self.assertEqual(self.window.cal_points[ch], {})
+            self.assertFalse(self.window.fan_pid_enabled[ch])
+            self.assertIn(f"CAL GET {ch}", sent)
+            self.assertIn(f"CONFIG {ch}", sent)
+        self.assertEqual(self.window.curves, curves)
+        sent.clear()
+        panel.save_fan_pwm()
+        self.assertEqual(sent, [])
+
+    def test_fan_pwm_readback_preserves_draft_and_channel_selection(self):
+        panel, sent = self._connected_fan_pwm()
+        panel.fan_pwm_frequency.setValue(1500)
+        self.window.dashboard.fan_channel_buttons[4].click()
+        self.assertEqual(panel.fan_pwm_frequency.value(), 1500)
+        panel.refresh_all()
+        self.assertIn("FANPWM?", sent)
+        self.window.handle_line("FANPWM HZ=1000 MIN=250 MAX=2000 DEFAULT=1000")
+        self.window.handle_line("CONFIG 4 TYPE=3 PPR=2 CRIT=90 STALL=0 PID=0")
+        self.assertEqual(panel.fan_pwm_frequency.value(), 1500)
+        self.assertTrue(panel.fan_pwm_save.isEnabled())
+        self.window.handle_line("FANPWM HZ=2000 MIN=250 MAX=2000 DEFAULT=1000")
+        self.assertEqual(panel.fan_pwm_frequency.value(), 1500)
+        self.assertIn("1000", panel.fan_pwm_current.text())
+
+    def test_fan_pwm_errors_require_readback_before_retry(self):
+        panel, sent = self._connected_fan_pwm()
+        for failure in ("ERR FANPWM calibration busy", "timeout", "mismatch", "malformed"):
+            with self.subTest(failure=failure):
+                panel.fan_pwm_frequency.setValue(750)
+                panel.save_fan_pwm()
+                if failure.startswith("ERR"):
+                    self.window.handle_line(failure)
+                    self.assertIn("калібрування", panel.fan_pwm_status.text().lower())
+                elif failure == "timeout":
+                    panel._timeout()
+                else:
+                    self.window.handle_line("OK FANPWM")
+                    self.window.handle_line(
+                        "FANPWM HZ=1000 MIN=250 MAX=2000 DEFAULT=1000"
+                        if failure == "mismatch" else
+                        "FANPWM HZ=wrong MIN=250 MAX=2000 DEFAULT=1000")
+                self.assertFalse(panel.fan_pwm_save.isEnabled())
+                self.assertFalse(panel.fan_pwm_frequency.isEnabled())
+                sent.clear()
+                panel.save_fan_pwm()
+                self.assertEqual(sent, [])
+                # Late replies cannot convert a failed transaction to success.
+                self.window.handle_line("OK FANPWM")
+                self.window.handle_line("FANPWM HZ=750 MIN=250 MAX=2000 DEFAULT=1000")
+                self.assertFalse(panel.fan_pwm_save.isEnabled())
+                panel.refresh_fan_pwm()
+                self.assertEqual(sent, ["FANPWM?"])
+                self.window.handle_line("FANPWM HZ=1000 MIN=250 MAX=2000 DEFAULT=1000")
+                self.assertTrue(panel.fan_pwm_save.isEnabled())
+                sent.clear()
+
+    def test_fan_pwm_failed_writes_and_readback_requests_require_refresh(self):
+        panel, sent = self._connected_fan_pwm()
+        panel.fan_pwm_frequency.setValue(500)
+        self.window.send = lambda _command: False
+        panel.save_fan_pwm()
+        self.assertFalse(panel.fan_pwm_save.isEnabled())
+        self.assertFalse(panel.fan_pwm_frequency.isEnabled())
+        self.window.send = lambda command: sent.append(command) or True
+        panel.refresh_fan_pwm()
+        self.window.handle_line("FANPWM HZ=1000 MIN=250 MAX=2000 DEFAULT=1000")
+        panel.save_fan_pwm()
+        self.window.send = lambda _command: False
+        self.window.handle_line("OK FANPWM")
+        self.assertFalse(panel.fan_pwm_save.isEnabled())
+        self.assertIsNone(panel._verify)
+
+    def test_fan_pwm_disconnect_discards_pending_confirmation_and_reloads_device(self):
+        panel, sent = self._connected_fan_pwm()
+        panel.fan_pwm_frequency.setValue(500)
+        panel.save_fan_pwm()
+        self.window.handle_line("OK FANPWM")
+        self.window.dashboard.set_connected(False)
+        self.window.handle_line("FANPWM HZ=500 MIN=250 MAX=2000 DEFAULT=1000")
+        self.window.handle_line("OK FANPWM")
+        self.assertFalse(panel.fan_pwm_frequency.isEnabled())
+        self.assertFalse(panel.fan_pwm_save.isEnabled())
+        self.assertFalse(panel.ack_timer.isActive())
+        sent.clear()
+        self.window.dashboard.set_connected(True, "COM7")
+        self.window.handle_line("FANPWM HZ=500 MIN=250 MAX=2000 DEFAULT=1000")
+        self.assertFalse(panel.fan_pwm_frequency.isEnabled())
+        self.window.handle_line("FW VERSION=13 SERIAL=8 FAN_PWM_NVS=1 PWM_HZ=1250")
+        self.assertIn("FANPWM?", sent)
+        self.window.handle_line("FANPWM HZ=1250 MIN=250 MAX=2000 DEFAULT=1000")
+        self.assertEqual(panel.fan_pwm_frequency.value(), 1250)
+        self.assertFalse(panel.fan_pwm_save.isEnabled())
+
+    def test_fan_pwm_unavailable_hardware_and_initial_timeout_stay_read_only(self):
+        panel, sent = self._connected_fan_pwm(250)
+        self.assertEqual(panel.fan_pwm_frequency.value(), 250)
+        self.assertIn("250", panel.fan_pwm_frequency.text())
+        panel.refresh_fan_pwm()
+        self.window.handle_line("ERR FANPWM hardware unavailable")
+        self.assertFalse(panel.fan_pwm_frequency.isEnabled())
+        self.assertFalse(panel.fan_pwm_save.isEnabled())
+        self.assertTrue(panel.fan_pwm_refresh.isEnabled())
+        sent.clear()
+        panel.refresh_fan_pwm()
+        panel._timeout()
+        self.window.handle_line("FANPWM HZ=1000 MIN=250 MAX=2000 DEFAULT=1000")
+        self.assertFalse(panel.fan_pwm_frequency.isEnabled())
+        self.assertEqual(sent, ["FANPWM?"])
+
+    def test_fan_pwm_calibration_errors_cannot_fail_the_next_settings_write(self):
+        panel, sent = self._connected_fan_pwm()
+        panel.fan_pwm_frequency.setValue(500)
+        panel.save_fan_pwm()
+        self.window.handle_line("OK FANPWM")
+        self.window.handle_line("FANPWM HZ=500 MIN=250 MAX=2000 DEFAULT=1000")
+        self.assertIn("CAL GET 1", sent)
+        panel.fan_pwm_frequency.setValue(750)
+        panel.save_fan_pwm()
+        # CAL GET is asynchronous and missing calibration is expected after
+        # changing frequency. It is unrelated to this new FANPWM transaction.
+        self.window.handle_line("ERR calibration missing")
+        self.assertEqual(panel._verify, "fan_pwm")
+        self.window.handle_line("OK FANPWM")
+        self.window.handle_line("FANPWM HZ=750 MIN=250 MAX=2000 DEFAULT=1000")
+        self.assertIn("підтвердив", panel.fan_pwm_status.text())
+
+    def test_fan_pwm_busy_rejection_preserves_running_calibration(self):
+        panel, sent = self._connected_fan_pwm()
+        self.window.cal_points[1] = {0: 0, 5: 500}
+        self.window.cal_progress.setValue(2)
+        self.window.fan_pid_enabled[2] = True
+        panel.fan_pwm_frequency.setValue(750)
+        panel.save_fan_pwm()
+        self.window.handle_line("ERR FANPWM calibration busy")
+        self.assertEqual(self.window.cal_points[1], {0: 0, 5: 500})
+        self.assertEqual(self.window.cal_progress.value(), 2)
+        self.assertTrue(self.window.fan_pid_enabled[2])
+        self.assertEqual(sent, ["FANPWM 750"])
+        self.assertFalse(panel.fan_pwm_save.isEnabled())
+        self.window.handle_line("CAL_POINT 1 10 700")
+        self.assertEqual(self.window.cal_progress.value(), 3)
+
+    def test_fan_pwm_nvs_failure_invalidates_possible_obsolete_calibration(self):
+        panel, sent = self._connected_fan_pwm()
+        self.window.cal_points[1] = {50: 1200}
+        self.window.fan_pid_enabled[1] = True
+        panel.fan_pwm_frequency.setValue(750)
+        panel.save_fan_pwm()
+        self.window.handle_line("ERR FANPWM hardware or NVS write failed; read settings")
+        self.assertEqual(self.window.cal_points[1], {})
+        self.assertFalse(self.window.fan_pid_enabled[1])
+        self.assertIn("CONFIG 1", sent)
+        self.assertIn("CAL GET 1", sent)
+        self.assertFalse(panel.fan_pwm_save.isEnabled())
+
     def test_v7_atomic_mqtt_uses_one_commit_and_verified_readback(self):
         panel = self.window.dashboard.device_settings
         sent = []

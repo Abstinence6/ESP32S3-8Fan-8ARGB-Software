@@ -7,9 +7,43 @@ port is a trusted local provisioning link, NOT an encrypted connection.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 
 _HEX = re.compile(r"^(?:[0-9A-Fa-f]{2})+$")
 _BROKER = re.compile(r"^[A-Za-z0-9._:-]+$")
+FAN_PWM_MIN_HZ = 250
+FAN_PWM_MAX_HZ = 2000
+
+
+@dataclass(frozen=True)
+class FanPwmConfig:
+    hz: int
+    default_hz: int
+
+
+def fan_pwm_command(hz: int) -> str:
+    """One shared supply frequency, persisted by ESP32 on explicit apply."""
+    if type(hz) is not int or not FAN_PWM_MIN_HZ <= hz <= FAN_PWM_MAX_HZ:
+        raise ValueError("Частота PWM має бути цілим числом від 250 до 2000 Гц")
+    return f"FANPWM {hz}"
+
+
+def parse_fan_pwm_config(line: str) -> FanPwmConfig:
+    parts = line.split()
+    if len(parts) != 5 or parts[0] != "FANPWM":
+        raise ValueError("Некоректна відповідь частоти PWM від ESP32")
+    values: dict[str, int] = {}
+    for part in parts[1:]:
+        match = re.fullmatch(r"(HZ|MIN|MAX|DEFAULT)=([0-9]+)", part)
+        if match is None or match[1] in values:
+            raise ValueError("Некоректні параметри частоти PWM від ESP32")
+        values[match[1]] = int(match[2])
+    if values.keys() != {"HZ", "MIN", "MAX", "DEFAULT"} or (
+            values["MIN"] != FAN_PWM_MIN_HZ or values["MAX"] != FAN_PWM_MAX_HZ):
+        raise ValueError("Непідтримуваний діапазон частоти PWM від ESP32")
+    fan_pwm_command(values["HZ"])
+    fan_pwm_command(values["DEFAULT"])
+    return FanPwmConfig(values["HZ"], values["DEFAULT"])
 
 
 def encode_value(value: str, max_bytes: int, *, empty: bool = False) -> str:

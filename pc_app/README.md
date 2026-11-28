@@ -136,6 +136,29 @@ Connect the **COM port** of the ESP32-S3 at **921600 baud**. The GUI reads all e
 
 Calibration: select one fan, click **Calibrate**, confirm temporary stop at low PWM, then watch 21 steps of PWM and measured RPM. On success the calibration is saved in NVS independently for each fan. **No calibration is saved when all RPM samples are zero** (missing TACH). Calibration/curve writes are not continuous, preventing unnecessary flash wear.
 
+### PWM frequency
+
+The **Охолодження** page includes a global frequency setting for all fan
+channels: **250–2000 Hz**, in 1 Hz increments. The app reads the actual stored
+setting from the ESP32. Changing the editor does not send commands; use the
+apply button to change the frequency and save it in ESP32 NVS. Success is
+shown only after the controller acknowledges the write and returns the same
+frequency. Reconnecting the app reads the controller again; Windows settings
+and backups do not override this value.
+
+Both the app and firmware must include this feature (`FAN_PWM_NVS=1` in
+`VERSION?`). Older firmware displays an update-required state. Standard builds
+start at 250 Hz and N16R8 DC builds at 1000 Hz until a different value is saved.
+The frequency is shared by all fans, independent of the selected FAN button.
+
+A changed frequency clears RPM calibration, learned minimum duty and PID for
+all fans; fixed-RPM channels return to automatic control. Temperature curves,
+TACH PPR and protection thresholds are retained. Recalibrate at the new
+frequency before enabling PID or fixed RPM. Frequency changes are rejected
+while calibration is running. Failed writes require a fresh read before
+retrying; calibration may already have been invalidated to keep it consistent
+with the hardware. Existing DC-output and thermal protections still apply.
+
 ## Safety and persistence
 
 - PC temperatures are streamed over USB every ~2 seconds; the **curve and calibration are stored on the ESP**. Sensor selection is stored locally in Windows QSettings because the PC sensor IDs belong to the host machine.

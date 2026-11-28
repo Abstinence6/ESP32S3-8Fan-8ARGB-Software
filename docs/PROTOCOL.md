@@ -41,9 +41,57 @@ All regular commands and responses are single-line ASCII, except for multiple-li
 | `ALLAUTO` | `ALLAUTO` | Automatic mode on all 8 fans |
 | `FAN <fan> <percent>` | `FAN 3 60` | Manual PWM override (ignores temp watchdog) |
 | `ALLFAN <percent>` | `ALLFAN 100` | Manual override on all channels |
+| `FANPWM?` | `FANPWM?` | Read the global fan supply PWM frequency, limits and build default |
+| `FANPWM <Hz>` | `FANPWM 1000` | Apply and save a shared 250–2000 Hz frequency for all fan channels |
 | `LED`, `ALLLED`, `OFF`, `ALLOFF`, `RAINBOW`, `BRIGHT` | `LED 3 255 0 0` | ARGB commands (unchanged) |
 
-Temperatures must be integers from 0 to 1250 (0.0–125.0 °C). Each curve has five temperature points in 0–125 °C, strictly ascending, and PWM 0–100%, nondecreasing. NVS is written only on successful `CURVE` or completed calibration, never by streaming temperatures or `STATUS`.
+Temperatures must be integers from 0 to 1250 (0.0–125.0 °C). Each curve has five temperature points in 0–125 °C, strictly ascending, and PWM 0–100%, nondecreasing. NVS is written for explicit configuration changes or completed calibration, never by streaming temperatures or `STATUS`.
+
+## Runtime fan PWM frequency
+
+`VERSION?` advertises `FAN_PWM_NVS=1` when these commands are supported and
+reports the applied frequency as `PWM_HZ=<Hz>`. Clients must check the
+capability before sending frequency commands; older clients may ignore it.
+
+```text
+FANPWM?
+FANPWM HZ=1000 MIN=250 MAX=2000 DEFAULT=1000
+FANPWM 500
+OK FANPWM
+FANPWM?
+FANPWM HZ=500 MIN=250 MAX=2000 DEFAULT=1000
+```
+
+The range is inclusive and accepts decimal integer Hz only. There is one
+frequency for all enabled fan channels; each channel retains independent duty
+control. `DEFAULT` is the compiled default (250 Hz in standard builds,
+1000 Hz in N16R8 DC builds), not a second active setting. `FANPWM?` never
+writes NVS. Reapplying the current frequency also avoids flash writes.
+During a frequency change, outputs briefly demand 100% while timers are
+reconfigured, then restore their safe duties. Reported Hz is the nominal
+configuration, not an oscilloscope measurement.
+
+A changed frequency is applied immediately and saved in the `cooling-v1`
+NVS namespace. The saved frequency is restored at boot without a PC. The
+controller rejects changes during calibration with
+`ERR FANPWM calibration busy`. Out-of-range/malformed commands return
+`ERR arguments ...` without changing the frequency.
+
+Before changing frequency, firmware durably clears every channel's RPM
+calibration, learned minimum starting/running duty and enabled PID. Fixed-RPM
+channels return to Auto. Saved temperature curves, fan types, PPR and thermal
+or stall thresholds are preserved. On first upgrade, a missing frequency
+record invalidates legacy calibration before establishing the build default;
+corrupt records use the same conservative recovery. Recalibration is required
+before PID/fixed-RPM operation.
+
+`ERR FANPWM ...` indicates the write did not complete. Frequency rollback is
+attempted after hardware/storage failure, but already invalidated calibration
+is not revived. If hardware rollback cannot restore a consistent frequency,
+outputs remain at full duty and `FANPWM?` reports hardware unavailable until
+recovery. Clients must re-read configuration after errors and report success
+only after `OK FANPWM` followed by matching readback. The existing DC hardware
+interlock, temperature watchdog and fault handling remain in force.
 
 ## Replies
 

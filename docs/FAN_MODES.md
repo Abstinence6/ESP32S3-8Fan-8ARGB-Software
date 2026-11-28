@@ -36,6 +36,13 @@ P-MOSFET with a gate pull-up typically **turns fan power OFF at MCU reset**:
 that wiring is NOT fail-safe by itself. A separate, validated hardware
 power-ON-at-reset arrangement is mandatory for critical cooling.
 
+The Windows app can now apply and persist a shared **250–2000 Hz** frequency
+for all fan outputs on firmware advertising `FAN_PWM_NVS=1`. Standard builds
+default to 250 Hz; N16R8 DC builds default to 1000 Hz. This setting does not
+unlock a DC-locked build. Changing frequency invalidates RPM calibration and
+PID; recalibrate at the chosen frequency. See the
+[runtime frequency protocol](PROTOCOL.md#runtime-fan-pwm-frequency).
+
 ## Feedback rules
 
 - `2-pin`: RPM is always unavailable (reported as zero). No RPM-based PID,

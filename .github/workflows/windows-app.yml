@@ -22,7 +22,7 @@ jobs:
         run: |
           $env:QT_QPA_PLATFORM = "offscreen"
           $env:SAVE_DASHBOARD_PREVIEW = "1"
-          python -m unittest pc_app.tests.test_dashboard_smoke -v
+          python -m unittest pc_app.tests.test_dashboard_smoke pc_app.tests.test_firmware_update -v
       - uses: actions/upload-artifact@v4
         with:
           name: FanARGBControl-UI-preview

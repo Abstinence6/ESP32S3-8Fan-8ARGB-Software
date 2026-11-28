@@ -948,6 +948,9 @@ class FanArgbWindow(QMainWindow):
                     self.dashboard.set_channel_mask(int(channel_mask))
                 serial_version = int(fields.get("SERIAL", 5))
                 self.dashboard.device_settings.set_version(version, serial_version)
+                self.dashboard.device_settings.set_fan_pwm_supported(
+                    fields.get("FAN_PWM_NVS") == "1"
+                )
                 self.dashboard.temperature_argb.set_version(serial_version)
                 self.dashboard.temperature_argb.set_palette_supported(fields.get("TPAL_NVS") == "1")
                 self.dashboard.device_settings.gpio_dialog.set_supported(
@@ -2158,6 +2161,27 @@ class FanArgbWindow(QMainWindow):
             self.cal_progress.setValue(0)
             self._update_rpm_plot()
             self.send(f"CAL SMART {self.current_fan}")
+
+    def refresh_after_fan_pwm_change(self) -> None:
+        """Drop obsolete RPM/PID data and read ESP state after a frequency write.
+
+        A failed frequency transaction can still have invalidated calibration
+        before its NVS/hardware failure, so callers use this on either outcome.
+        Temperature curves and their local drafts remain untouched.
+        """
+        for ch in range(1, 9):
+            self.cal_points[ch].clear()
+            self.fan_pid_enabled[ch] = False
+        self.cal_progress.setValue(0)
+        self._update_rpm_plot()
+        self._sync_mode_controls()
+        self.dashboard._refresh_curve_operating_point()
+        self.dashboard.device_settings._fan_snapshot.clear()
+        self.dashboard.device_settings._fan_known = False
+        self.dashboard.device_settings._update_buttons()
+        for ch in range(1, 9):
+            self.send(f"CONFIG {ch}")
+            self.send(f"CAL GET {ch}")
 
     def _update_rpm_plot(self) -> None:
         samples = sorted(self.cal_points[self.current_fan].items())

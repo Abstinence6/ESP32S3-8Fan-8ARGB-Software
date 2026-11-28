@@ -105,7 +105,7 @@ jobs:
         shell: pwsh
         run: |
           $env:QT_QPA_PLATFORM = "offscreen"
-          python -m unittest pc_app.tests.test_dashboard_smoke -v
+          python -m unittest pc_app.tests.test_dashboard_smoke pc_app.tests.test_firmware_update -v
       - name: Prepare verified NWinfo
         shell: pwsh
         run: ./pc_app/prepare_nwinfo.ps1 -OutputDirectory dist/nwinfo

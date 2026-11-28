@@ -1071,6 +1071,12 @@ class DashboardShell(QWidget):
         curve_layout.addWidget(selected_controls)
         layout.addWidget(self.fan_curve_editor)
 
+        # Shared supply frequency is separate from the selected channel editor.
+        self._fan_pwm_slot = QVBoxLayout()
+        self._fan_pwm_slot.setContentsMargins(0, 0, 0, 0)
+        self._fan_pwm_slot.setSpacing(0)
+        layout.addLayout(self._fan_pwm_slot)
+
         history_box.setMinimumHeight(390)
         history_box.setMaximumHeight(440)
         self.fan_history_panel = history_box
@@ -1750,6 +1756,7 @@ class DashboardShell(QWidget):
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum
         )
         layout.addWidget(self.device_settings)
+        self._fan_pwm_slot.addWidget(self.device_settings.fan_pwm_box)
         # Mount the existing NVS-backed editors in their operational pages
         # instead of duplicating widgets or retaining two channel selectors.
         self.fan_hardware_toggle = self._expandable_panel(
