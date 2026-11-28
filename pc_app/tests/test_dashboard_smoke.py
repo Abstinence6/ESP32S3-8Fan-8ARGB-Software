@@ -132,6 +132,20 @@ class DashboardSmokeTests(unittest.TestCase):
                           panel.fan_stall.value()), (4, 95, 500))
         self.window.handle_line("STRIPCFG CH=1 LEDS=30 REVERSE=0 BRIGHT=64")
         self.window.handle_line("STRIPCFG CH=7 LEDS=66 REVERSE=1 BRIGHT=180")
+        # Changing selection mid-write must not redirect verification to a
+        # different fan / strip; transaction remains bound to its saved channel.
+        with patch.object(self.window, "send", return_value=True) as sent:
+            panel._verify = "fan"
+            panel._expected = {"channel": 4}
+            panel._operations.clear()
+            shell.fan_channel_buttons[5].click()
+            panel._send_next()
+            sent.assert_any_call("CONFIG 4")
+            panel._verify = None
+            panel.ack_timer.stop()
+            panel._active = None
+            panel._update_buttons()
+            shell.fan_channel_buttons[4].click()
         self.assertEqual(panel.rgb_count.value(), 66)
         self.assertTrue(panel.rgb_reverse.isChecked())
         self.assertEqual(panel.rgb_brightness.value(), 180)

@@ -246,6 +246,10 @@ class DeviceSettingsPanel(QWidget):
         rgb_actions.addWidget(self.rgb_save)
         rgb_actions.addStretch(1)
         rgb_form.addRow(rgb_actions)
+        self.rgb_action_status = QLabel("")
+        self.rgb_action_status.setWordWrap(True)
+        self.rgb_action_status.setProperty("role", "minor")
+        rgb_form.addRow(self.rgb_action_status)
         # The save button follows its per-channel form in the ARGB page.
         rgb_note = QLabel("Кількість LED, напрямок і бюджет зберігаються в NVS. "
                           "Яскравість активна до перезапуску ESP32. "
@@ -293,6 +297,10 @@ class DeviceSettingsPanel(QWidget):
         fan_actions.addWidget(self.fan_save)
         fan_actions.addStretch(1)
         fan_form.addRow(fan_actions)
+        self.fan_action_status = QLabel("")
+        self.fan_action_status.setWordWrap(True)
+        self.fan_action_status.setProperty("role", "minor")
+        fan_form.addRow(self.fan_action_status)
         safety_note = QLabel(
             "Це пороги безпеки саме вибраного FAN. Неправильний PPR "
             "спотворює RPM, а критичний поріг впливає на захист."
@@ -431,14 +439,23 @@ class DeviceSettingsPanel(QWidget):
                 self.result.text().startswith("ESP32 підключено ·")):
             self._state_label("✓ Конфігурацію ESP32 зчитано")
 
-    def _state_label(self, message: str) -> None:
+    def _state_label(self, message: str, group: str | None = None) -> None:
         self.result.setText(message)
         role = "negative" if message.startswith("⚠") else (
             "positive" if message.startswith("✓") else "minor"
         )
-        self.result.setProperty("role", role)
-        self.result.style().unpolish(self.result)
-        self.result.style().polish(self.result)
+        target = group or self._verify or ""
+        if target.startswith("pending_"):
+            target = target.removeprefix("pending_")
+        widget = {"fan": self.fan_action_status,
+                  "argb": self.rgb_action_status}.get(target)
+        for label in (self.result, widget):
+            if label is None:
+                continue
+            label.setText(message)
+            label.setProperty("role", role)
+            label.style().unpolish(label)
+            label.style().polish(label)
 
     def set_connected(self, connected: bool) -> None:
         self.connected = bool(connected)
@@ -478,6 +495,8 @@ class DeviceSettingsPanel(QWidget):
             self._loading = False
             self._refresh_dirty_tabs()
             self._state_label("ESP32 не підключено · зміни недоступні")
+            self.fan_action_status.setText("Підключи ESP32 для зміни порогів")
+            self.rgb_action_status.setText("Підключи ESP32 для зміни параметрів")
             self.wifi_status.setText("ESP32 не підключено")
             self.mqtt_status.setText("ESP32 не підключено")
         self._update_buttons()
@@ -538,12 +557,14 @@ class DeviceSettingsPanel(QWidget):
 
     def request_strip(self, *_args) -> None:
         self._rgb_known = False
+        self.rgb_action_status.setText("Читаємо параметри вибраної ARGB-зони…")
         self._update_buttons()
         if self.connected and self.version >= 8:
             self.controller.send(f"STRIPCFG? {self.rgb_zone.currentData()}")
 
     def request_fan(self, *_args) -> None:
         self._fan_known = False
+        self.fan_action_status.setText("Читаємо параметри вибраного FAN…")
         self._update_buttons()
         if self.connected and self.version >= 8:
             self.controller.send(f"CONFIG {self.fan_zone.currentData()}")
@@ -583,10 +604,10 @@ class DeviceSettingsPanel(QWidget):
             elif kind == "mqtt":
                 self.controller.send("MQTT CONFIG?")
             elif kind == "argb":
-                self.controller.send(f"STRIPCFG? {self.rgb_zone.currentData()}")
+                self.controller.send(f"STRIPCFG? {self._expected['channel']}")
                 self.controller.send("ARGBSTATUS")
             elif kind == "fan":
-                self.controller.send(f"CONFIG {self.fan_zone.currentData()}")
+                self.controller.send(f"CONFIG {self._expected['channel']}")
             self._verify = "pending_" + str(kind)
             self.ack_timer.start(5000)
             self._update_buttons()
@@ -603,16 +624,18 @@ class DeviceSettingsPanel(QWidget):
         self._fail("ESP32 не відповів на запис. Перевір COM-порт і перечитай налаштування.")
 
     def _fail(self, message: str) -> None:
+        group = self._verify
         if self._verify == "mqtt" and self.serial_version >= 7 and self.connected:
             self.controller.send("MQTT TX CANCEL")
         self.ack_timer.stop()
         self._active = None
         self._operations.clear()
         self._verify = None
-        self._state_label("⚠ " + message)
+        self._state_label("⚠ " + message, group=group)
         self._update_buttons()
 
     def _complete(self, success: bool) -> None:
+        group = self._verify
         self.ack_timer.stop()
         self._active = None
         self._operations.clear()
@@ -621,7 +644,8 @@ class DeviceSettingsPanel(QWidget):
         self._state_label(
             "✓ ESP32 підтвердив і повернув збережені параметри"
             if success else
-            "⚠ Параметри ESP32 відрізняються — перечитай стан перед повтором"
+            "⚠ Параметри ESP32 відрізняються — перечитай стан перед повтором",
+            group=group,
         )
         self._update_buttons()
 
