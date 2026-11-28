@@ -583,7 +583,8 @@ class DeviceSettingsPanel(QWidget):
             elif verify == "mqtt":
                 self._mqtt_dirty = False
             self._refresh_dirty_tabs()
-            self._state_label("Зміни не потрібні · зчитую поточний стан")
+            self._state_label("Зміни не потрібні · зчитую поточний стан",
+                              group=verify)
             self.refresh_all()
             return
         self._verify = verify
@@ -885,6 +886,8 @@ class DeviceSettingsPanel(QWidget):
             self.rgb_count.setValue(pixels)
             self.rgb_reverse.setChecked(reverse)
             self.rgb_brightness.setValue(brightness)
+            if self._verify != "pending_argb":
+                self.rgb_action_status.setText(f"ARGB {ch:02d} · параметри прочитано")
         if self._verify == "pending_argb" and ch == self._expected.get("channel"):
             if (pixels != self._expected.get("leds") or
                     reverse != self._expected.get("reverse") or
@@ -940,6 +943,8 @@ class DeviceSettingsPanel(QWidget):
                 data.get("START", "?") + "% · мін. хід " +
                 data.get("RUN", "?") + "% · PID " + data.get("PID", "?")
             )
+            if self._verify != "pending_fan":
+                self.fan_action_status.setText(f"FAN {ch:02d} · параметри прочитано")
         if self._verify == "pending_fan" and ch == self._expected.get("channel"):
             self._complete(
                 ppr == self._expected.get("ppr") and
