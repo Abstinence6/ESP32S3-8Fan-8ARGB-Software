@@ -10,19 +10,19 @@ from pc_app.tray_monitor import FaultNotificationGate
 
 
 class SafetyUpgrades(unittest.TestCase):
-    def test_unknown_or_disabled_pc_must_confirm_isolated_bench(self):
+    def test_unknown_or_disabled_pc_needs_no_stand_text_dialog(self):
+        # Unknown state cannot verify physical isolation. The UI shows an
+        # inline caution and flashing still requires an explicit button click.
         for state in ("unknown", "disabled", "invalid", ""):
             with self.subTest(state=state):
-                with self.assertRaises(ValueError):
-                    flash_preflight(state, isolated_bench=False, is_proxy=False)
-                flash_preflight(state, isolated_bench=True, is_proxy=False)
+                flash_preflight(state, is_proxy=False)
 
-    def test_known_power_on_cannot_flash_even_if_bench_selected(self):
-        with self.assertRaises(ValueError):
-            flash_preflight("on", isolated_bench=True, is_proxy=False)
-        flash_preflight("off", isolated_bench=False, is_proxy=False)
-        with self.assertRaises(ValueError):
-            flash_preflight("off", isolated_bench=True, is_proxy=True)
+    def test_known_power_on_and_serial_proxy_still_block_flash(self):
+        with self.assertRaisesRegex(ValueError, "ПК увімкнений"):
+            flash_preflight("on", is_proxy=False)
+        flash_preflight("off", is_proxy=False)
+        with self.assertRaisesRegex(ValueError, "фоновий агент"):
+            flash_preflight("off", is_proxy=True)
 
     def test_changed_firmware_image_does_not_match_selected_digest(self):
         with tempfile.TemporaryDirectory() as temp:
