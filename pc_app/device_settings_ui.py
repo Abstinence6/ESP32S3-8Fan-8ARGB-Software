@@ -71,7 +71,7 @@ class DeviceSettingsPanel(QWidget):
         root.addLayout(refresh_row)
 
         # One settings category at a time, without the long dense scrolling form.
-        self._tab_keys = ("wifi", "mqtt", "argb", "fan")
+        self._tab_keys = ("wifi", "mqtt")
         self.tabs = QTabWidget(self)
         self.tabs.setObjectName("esp32ConfigTabs")
         self.tabs.setDocumentMode(True)
@@ -206,6 +206,7 @@ class DeviceSettingsPanel(QWidget):
 
         # Per-zone ARGB hardware settings, fetched from the actual controller.
         rgb_box = QWidget()
+        self.rgb_box = rgb_box  # embedded under ARGB's selected channel
         rgb_form = QFormLayout(rgb_box)
         rgb_form.setContentsMargins(19, 18, 19, 17)
         rgb_form.setSpacing(11)
@@ -218,11 +219,11 @@ class DeviceSettingsPanel(QWidget):
         )
         self.argb_status = QLabel("Немає даних")
         rgb_form.addRow("Ліміт струму:", self.argb_status)
-        self.rgb_zone = QComboBox()
+        self.rgb_zone = QComboBox(rgb_box)
         for ch in range(1, 9):
             self.rgb_zone.addItem(f"ARGB {ch}", ch)
         self.rgb_zone.currentIndexChanged.connect(self.request_strip)
-        rgb_form.addRow("Канал:", self.rgb_zone)
+        self.rgb_zone.hide()  # selection comes from ARGB 01-08 buttons
         self.rgb_count = QSpinBox()
         self.rgb_count.setRange(1, 170)
         self.rgb_count.setValue(30)
@@ -237,13 +238,15 @@ class DeviceSettingsPanel(QWidget):
         self.rgb_budget.setRange(100, 20000)
         self.rgb_budget.setSingleStep(100)
         self.rgb_budget.setValue(2000)
-        rgb_form.addRow("Бюджет 5 В, мА:", self.rgb_budget)
+        rgb_form.addRow("Бюджет 5 В, мА (усі зони):", self.rgb_budget)
         rgb_actions = QHBoxLayout()
         self.rgb_save = QPushButton("Зберегти ARGB")
         self.rgb_save.setProperty("role", "primary")
         self.rgb_save.clicked.connect(self.save_argb)
         rgb_actions.addWidget(self.rgb_save)
-        # Actions live in one consistent footer, not inside each form.
+        rgb_actions.addStretch(1)
+        rgb_form.addRow(rgb_actions)
+        # The save button follows its per-channel form in the ARGB page.
         rgb_note = QLabel("Кількість LED, напрямок і бюджет зберігаються в NVS. "
                           "Яскравість активна до перезапуску ESP32. "
                           "Бюджет струму — програмна оцінка, не заміна запобіжника.")
@@ -251,9 +254,8 @@ class DeviceSettingsPanel(QWidget):
         rgb_note.setMinimumWidth(0)
         rgb_note.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         rgb_form.addRow(rgb_note)
-        self.tabs.addTab(rgb_box, "ARGB")
-
         fan_box = QWidget()
+        self.fan_box = fan_box  # embedded under cooling's selected FAN
         fan_form = QFormLayout(fan_box)
         fan_form.setContentsMargins(19, 18, 19, 17)
         fan_form.setSpacing(11)
@@ -264,11 +266,11 @@ class DeviceSettingsPanel(QWidget):
         fan_form.setFieldGrowthPolicy(
             QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow
         )
-        self.fan_zone = QComboBox()
+        self.fan_zone = QComboBox(fan_box)
         for ch in range(1, 9):
             self.fan_zone.addItem(f"Fan {ch}", ch)
         self.fan_zone.currentIndexChanged.connect(self.request_fan)
-        fan_form.addRow("Канал:", self.fan_zone)
+        self.fan_zone.hide()  # selection comes from FAN 01-08 buttons
         self.fan_ppr = QSpinBox()
         self.fan_ppr.setRange(1, 12)
         self.fan_ppr.setValue(2)
@@ -289,11 +291,15 @@ class DeviceSettingsPanel(QWidget):
         self.fan_save.setProperty("role", "primary")
         self.fan_save.clicked.connect(self.save_fan)
         fan_actions.addWidget(self.fan_save)
-        fans_page = QPushButton("Криві, PID та калібрування…")
-        fans_page.clicked.connect(lambda: self.controller.dashboard.show_page("fans"))
-        fan_actions.addWidget(fans_page)
-        # Actions live in one consistent footer, not inside each form.
-        self.tabs.addTab(fan_box, "TACH / пороги")
+        fan_actions.addStretch(1)
+        fan_form.addRow(fan_actions)
+        safety_note = QLabel(
+            "Це пороги безпеки саме вибраного FAN. Неправильний PPR "
+            "спотворює RPM, а критичний поріг впливає на захист."
+        )
+        safety_note.setWordWrap(True)
+        safety_note.setProperty("role", "minor")
+        fan_form.addRow(safety_note)
 
         self.gpio_dialog = GpioSettingsDialog(self.controller, self)
         self.assist_dialog = CoolingAssistDialog(self.controller, self)
@@ -339,7 +345,7 @@ class DeviceSettingsPanel(QWidget):
         self.action_stack.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum
         )
-        for action_layout in (wifi_actions, mqtt_actions, rgb_actions, fan_actions):
+        for action_layout in (wifi_actions, mqtt_actions):
             pane = QWidget()
             pane_layout = QHBoxLayout(pane)
             pane_layout.setContentsMargins(0, 0, 0, 0)
@@ -722,14 +728,8 @@ class DeviceSettingsPanel(QWidget):
 
     def save_fan(self) -> None:
         ch = self.fan_zone.currentData()
-        if QMessageBox.question(
-            self, "Зберегти пороги вентилятора",
-            "Змінити апаратні пороги й імпульси TACH у NVS? "
-            "Неправильний PPR призведе до хибних RPM. "
-            "Керування живленням залишається під апаратними захистами.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-        ) != QMessageBox.StandardButton.Yes:
-            return
+        # Explicit "Зберегти пороги" is the confirmation. Keep warnings inline,
+        # not as a recurring modal dialog for every edit.
         ppr = self.fan_ppr.value()
         critical = self.fan_critical.value()
         stall = self.fan_stall.value()

@@ -110,6 +110,49 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertTrue(shell.fan_channel_buttons[2].isEnabled())
         self.assertTrue(shell.argb_channel_buttons[2].isEnabled())
 
+    def test_controller_settings_are_scoped_to_operational_channel_buttons(self):
+        from unittest.mock import patch
+        shell = self.window.dashboard
+        panel = shell.device_settings
+        self.assertEqual([panel.tabs.tabText(i) for i in range(panel.tabs.count())],
+                         ["Wi-Fi", "MQTT / HA"])
+        self.assertTrue(shell.fan_control_panel.isAncestorOf(panel.fan_ppr))
+        self.assertTrue(shell.stack.widget(shell.page_index["argb"])
+                        .isAncestorOf(panel.rgb_count))
+        self.assertTrue(panel.fan_zone.isHidden())
+        self.assertTrue(panel.rgb_zone.isHidden())
+        shell.fan_channel_buttons[4].click()
+        self.assertEqual(panel.fan_zone.currentData(), 4)
+        shell.argb_channel_buttons[7].click()
+        self.assertEqual(panel.rgb_zone.currentData(), 7)
+        # Delayed readback on other channels must not overwrite selected editor.
+        self.window.handle_line("CONFIG 1 TYPE=3 PPR=2 CRIT=90 STALL=0")
+        self.window.handle_line("CONFIG 4 TYPE=3 PPR=4 CRIT=95 STALL=500")
+        self.assertEqual((panel.fan_ppr.value(), panel.fan_critical.value(),
+                          panel.fan_stall.value()), (4, 95, 500))
+        self.window.handle_line("STRIPCFG CH=1 LEDS=30 REVERSE=0 BRIGHT=64")
+        self.window.handle_line("STRIPCFG CH=7 LEDS=66 REVERSE=1 BRIGHT=180")
+        self.assertEqual(panel.rgb_count.value(), 66)
+        self.assertTrue(panel.rgb_reverse.isChecked())
+        self.assertEqual(panel.rgb_brightness.value(), 180)
+        with patch.object(self.window, "send", return_value=True) as send:
+            panel.version = 13
+            panel.serial_version = 8
+            panel.connected = True
+            panel._update_buttons()
+            panel.fan_ppr.setValue(5)
+            panel.save_fan()
+            send.assert_any_call("FANCFG 4 5 95 500")
+
+    def test_tray_faults_are_logged_without_windows_balloons(self):
+        from unittest.mock import patch
+        shell = self.window.dashboard
+        self.assertFalse(hasattr(shell.settings_panel, "notify_faults"))
+        self.assertNotIn("showMessage(", __import__("inspect").getsource(
+            self.window.handle_line
+        ))
+        self.assertTrue(hasattr(self.window, "fault_gate"))
+
     def test_one_fan_quick_presets_only_write_selected_channel(self):
         from unittest.mock import patch
         from PySide6.QtWidgets import QMessageBox
@@ -917,7 +960,7 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertGreater(target.stat().st_size, 10_000)
         panel = self.window.dashboard.device_settings
         self.window.dashboard.show_page("esp32")
-        for tab_key in ("wifi", "mqtt", "argb", "fan"):
+        for tab_key in ("wifi", "mqtt"):
             self.assertTrue(panel.select_tab(tab_key))
             self.app.processEvents()
             target = output / f"esp32-{tab_key}.png"

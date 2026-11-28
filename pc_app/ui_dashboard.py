@@ -343,6 +343,13 @@ class DashboardShell(QWidget):
         palette.exec()
 
     def _open_device_tab(self, key: str) -> None:
+        if key in ("argb", "fan"):
+            self.show_page("argb" if key == "argb" else "fans")
+            if key == "argb":
+                self.argb_hardware_toggle.setChecked(True)
+            else:
+                self.fan_hardware_toggle.setChecked(True)
+            return
         self.show_page("esp32")
         self.device_settings.select_tab(key)
 
@@ -1023,6 +1030,10 @@ class DashboardShell(QWidget):
         )
         side.addWidget(self.advanced_fan_toggle)
         side.addWidget(tuning)
+        self._fan_hardware_slot = QVBoxLayout()
+        self._fan_hardware_slot.setContentsMargins(0, 0, 0, 0)
+        self._fan_hardware_slot.setSpacing(0)
+        side.addLayout(self._fan_hardware_slot)
         tuning.setVisible(False)
         self.advanced_fan_toggle.toggled.connect(tuning.setVisible)
         self.advanced_fan_toggle.toggled.connect(
@@ -1362,6 +1373,10 @@ class DashboardShell(QWidget):
         self.argb_quick_buttons = quick.findChildren(QPushButton)
         layout.addWidget(quick)
         layout.addWidget(select)
+        self._argb_hardware_slot = QVBoxLayout()
+        self._argb_hardware_slot.setContentsMargins(0, 0, 0, 0)
+        self._argb_hardware_slot.setSpacing(0)
+        layout.addLayout(self._argb_hardware_slot)
         self.native_effects = NativeEffectsPanel(self.controller)
         self.temperature_argb = TemperatureArgbPanel(self.controller)
         self.reactive_argb = ReactiveArgbPanel(self.controller)
@@ -1735,6 +1750,28 @@ class DashboardShell(QWidget):
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum
         )
         layout.addWidget(self.device_settings)
+        # Mount the existing NVS-backed editors in their operational pages
+        # instead of duplicating widgets or retaining two channel selectors.
+        self.fan_hardware_toggle = self._expandable_panel(
+            self._fan_hardware_slot, "TACH і пороги · вибраний FAN",
+            self.device_settings.fan_box
+        )
+        self.argb_hardware_toggle = self._expandable_panel(
+            self._argb_hardware_slot, "Параметри стрічки · вибрана ARGB-зона",
+            self.device_settings.rgb_box
+        )
+        self.controller.fan_box.currentIndexChanged.connect(
+            self.device_settings.fan_zone.setCurrentIndex
+        )
+        self.zone_box.currentIndexChanged.connect(
+            self.device_settings.rgb_zone.setCurrentIndex
+        )
+        self.device_settings.fan_zone.setCurrentIndex(
+            self.controller.fan_box.currentIndex()
+        )
+        self.device_settings.rgb_zone.setCurrentIndex(
+            self.zone_box.currentIndex()
+        )
         layout.addStretch(1)
         self._add_page("esp32", page)
 
@@ -1853,6 +1890,8 @@ class DashboardShell(QWidget):
             self.zone_box.blockSignals(True)
             self.zone_box.setCurrentIndex(index)
             self.zone_box.blockSignals(False)
+            if hasattr(self, "device_settings"):
+                self.device_settings.rgb_zone.setCurrentIndex(index)
             self._refresh_argb_zone_tiles()
 
     def _zone_changed(self, index: int) -> None:

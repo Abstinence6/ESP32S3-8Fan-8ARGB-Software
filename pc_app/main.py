@@ -905,12 +905,9 @@ class FanArgbWindow(QMainWindow):
                 status.channel, fault=status.fault,
                 fresh=status.fresh, now=time.monotonic(),
             )
-            if (alert and self.tray_icon is not None and
-                    self.dashboard.settings_panel.notify_faults.isChecked()):
-                self.tray_icon.showMessage(
-                    "FanARGB · стан охолодження", alert,
-                    QSystemTrayIcon.MessageIcon.Warning, 6500,
-                )
+            if alert:
+                self.log("Охолодження: " + alert)
+                self.telemetry.record_alert("FAN", alert)
             self._update_tray_tooltip()
 
             self.history[status.channel].append((time.time(), status.pwm, status.rpm,
@@ -930,12 +927,7 @@ class FanArgbWindow(QMainWindow):
             if tach_warning:
                 self.log("TACH: " + tach_warning)
                 self.telemetry.record_alert("TACH", tach_warning)
-                if (self.tray_icon is not None and
-                        self.dashboard.settings_panel.notify_faults.isChecked()):
-                    self.tray_icon.showMessage(
-                        "FanARGB · діагностика TACH", tach_warning,
-                        QSystemTrayIcon.MessageIcon.Warning, 6500,
-                    )
+                # No Windows notification balloons; diagnosis stays in the journal.
             if status.channel == self.current_fan:
                 self._refresh_history()
             return
