@@ -17,9 +17,9 @@ from urllib.request import Request, urlopen
 import zipfile
 
 try:
-    from .firmware_update import inspect_firmware
+    from .firmware_update import inspect_full_firmware
 except ImportError:
-    from firmware_update import inspect_firmware
+    from firmware_update import inspect_full_firmware
 
 try:
     # A concrete import makes PyInstaller include this module in the EXE.
@@ -35,8 +35,9 @@ API_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
 RELEASE_BASE = f"https://github.com/{REPO}/releases/download/"
 WINDOWS_ZIP = "FanARGBControl-Windows.zip"
 FIRMWARE_ZIP = "ESP32S3-8Fan-8ARGB-firmware.zip"
+FULL_FIRMWARE_IMAGE = "ESP32S3-N16R8-NativeUSB-DC-VALIDATED-FULL.bin"
 PACKAGES = {"windows": (WINDOWS_ZIP, "FanARGBControl.exe"),
-            "firmware": (FIRMWARE_ZIP, "firmware.bin")}
+            "firmware": (FIRMWARE_ZIP, FULL_FIRMWARE_IMAGE)}
 MAX_ARCHIVE_SIZE = {"windows": 220 * 1024 * 1024,
                     "firmware": 32 * 1024 * 1024}
 MAX_EXTRACT_SIZE = {"windows": 180 * 1024 * 1024,
@@ -144,7 +145,8 @@ def _validate_manifest(raw: bytes, *, component: str) -> dict:
         if not isinstance(commit, str) or not COMMIT_PATTERN.fullmatch(commit):
             raise ValueError("Невідома ревізія вихідного коду")
         files = manifest["files"]
-        expected = FIRMWARE_FILES if component == "firmware" else {"FanARGBControl.exe"}
+        expected = (FIRMWARE_FILES | {FULL_FIRMWARE_IMAGE}
+                    if component == "firmware" else {"FanARGBControl.exe"})
         if not isinstance(files, dict) or set(files) != expected:
             raise ValueError("Реліз не містить очікуваних файлів")
         for name, item in files.items():
@@ -153,10 +155,27 @@ def _validate_manifest(raw: bytes, *, component: str) -> dict:
                 raise ValueError(f"Некоректний SHA-256 або розмір {name}")
         if component == "firmware":
             target = manifest["target"]
-            if target["board"] != "esp32-s3-devkitc-1" or \
-               target["platformio_env"] != "esp32s3" or \
-               target["flash_offsets"] != FLASH_OFFSETS:
-                raise ValueError("Пакет прошивки несумісний із конфігурацією ESP32-S3")
+            if (not isinstance(target, dict)
+                or target.get("board") != "esp32-s3-devkitc-1"
+                or target.get("platformio_env") != "esp32s3_n16r8_native_usb_dc_validated"
+                or target.get("module") != "ESP32-S3-WROOM-1-N16R8"
+                or target.get("flash_size") != "16MB"
+                or target.get("psram") != "8MB octal (OPI)"
+                or target.get("flash_offsets") != FLASH_OFFSETS
+                or target.get("merged_image") != FULL_FIRMWARE_IMAGE
+                or target.get("merged_flash_offset") != "0x0"
+                or target.get("nvs_reset_when_merged_flashing") is not True
+                or target.get("diagnostic_only") is not False
+                or target.get("channel_mask") != 255
+                or target.get("disabled_channels") != []
+                or target.get("fan2_gpio_reroute") != {"pwm": 8, "tach": 11, "argb": 17}
+                or target.get("physical_reroute_required") is not True
+                or target.get("fan_supply_pwm_hz") != 1000
+                or target.get("dc_pwm_unlocked") is not True):
+                raise ValueError(
+                    "GitHub Release не містить повної прошивки N16R8 "
+                    "DC 1 кГц із CHMASK=255. Старий firmware.bin не підходить."
+                )
     except (KeyError, TypeError, json.JSONDecodeError) as exc:
         raise ValueError("Пошкоджений маніфест GitHub Release") from exc
     return manifest
@@ -178,7 +197,7 @@ def extract_verified_asset(archive: bytes, component: str, destination: str | Pa
         with zipfile.ZipFile(__import__("io").BytesIO(archive)) as bundle:
             items = bundle.infolist()
             names = [i.filename for i in items]
-            allowed = (FIRMWARE_FILES | {"manifest.json", "SHA256SUMS", "FLASH.txt"}
+            allowed = (FIRMWARE_FILES | {FULL_FIRMWARE_IMAGE, "manifest.json", "SHA256SUMS", "FLASH.txt"}
                        if component == "firmware" else
                        {"FanARGBControl.exe", "manifest.json", "SHA256SUMS"})
             if len(names) != len(set(names)) or set(names) - allowed or \
@@ -196,7 +215,10 @@ def extract_verified_asset(archive: bytes, component: str, destination: str | Pa
                 f"{info['sha256']}  {name}\n"
                 for name, info in sorted(manifest["files"].items())
             )
-            if bundle.read("SHA256SUMS") != checksum_lines.encode("ascii"):
+            # Legacy Windows releases may use CRLF line endings, unlike Linux.
+            # Only line-ending differences are accepted; each binary is still
+            # verified byte-for-byte against its manifest SHA-256 and size.
+            if bundle.read("SHA256SUMS").replace(b"\r\n", b"\n") != checksum_lines.encode("ascii"):
                 raise ValueError("Файл SHA256SUMS не відповідає маніфесту")
             with tempfile.TemporaryDirectory(prefix=".fanargb-", dir=output.parent) as temp_dir:
                 staging = Path(temp_dir) / requested
@@ -219,7 +241,7 @@ def extract_verified_asset(archive: bytes, component: str, destination: str | Pa
                     if count != info["bytes"] or digest.hexdigest() != info["sha256"]:
                         raise ValueError(f"Контрольна сума {name} не збігається")
                 if component == "firmware":
-                    actual, size = inspect_firmware(str(staging))
+                    actual, size = inspect_full_firmware(str(staging))
                     if actual != manifest["files"][requested]["sha256"] or \
                        size != manifest["files"][requested]["bytes"]:
                         raise ValueError("Файл ESP32-S3 не пройшов перевірку образу")
