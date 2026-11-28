@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QFileDialog, QGroupBox, QHBoxLayout, QInputDialog, QLabel,
+    QFileDialog, QGroupBox, QHBoxLayout, QLabel,
     QMessageBox, QProgressBar, QPushButton, QVBoxLayout,
 )
 
@@ -75,7 +75,7 @@ class MaintenancePanel(QGroupBox):
         self.status.setMinimumWidth(0)
         flash_row.addWidget(self.status, 1)
         layout.addLayout(flash_row)
-        self.flash_button = QPushButton("Прошити ESP32 через USB…")
+        self.flash_button = QPushButton("Прошити ESP32 через USB")
         self.flash_button.clicked.connect(self.flash)
         layout.addWidget(self.flash_button)
         self.progress = QProgressBar()
@@ -84,26 +84,17 @@ class MaintenancePanel(QGroupBox):
         self.github_updates = GitHubUpdatePanel(self)
         layout.addWidget(self.github_updates)
         info = QLabel(
-            "Прошивання на COM перепідключає ESP і може перервати живлення "
-            "вентиляторів, якщо апаратний ключ не має перевіреного fail-ON. "
-            "Дозволено лише на безпечно відключеному стенді/ПК. "
-            "Для цієї збірки адреса firmware.bin — 0x10000."
+            "Прошити — запуск запису без додаткових діалогів. Під час перезапуску "
+            "ESP32 керування вентиляторами й телеметрія можуть припинитися. "
+            "Спочатку зупини ПК або забезпеч незалежне живлення вентиляторів, "
+            "ізолюй PWR_SW. Якщо датчик підтверджує, що ПК увімкнено, "
+            "запис блокується. Якщо стан ПК невідомий — фізична перевірка "
+            "залишається відповідальністю користувача. "
+            "Для цієї форми дозволено лише application firmware.bin (0x10000), "
+            "не повний FULL.bin для адреси 0x0."
         )
         info.setWordWrap(True)
         layout.addWidget(info)
-        self.isolated_bench = QCheckBox("Підтверджую незалежний стенд для прошивання")
-        self.isolated_bench.setToolTip(
-            "Використовуй лише коли датчик стану ПК недоступний. "
-            "Позначка не замінює фізичної перевірки живлення."
-        )
-        layout.addWidget(self.isolated_bench)
-        bench_details = QLabel(
-            "Перед підтвердженням: ПК вимкнено, вентилятори живляться незалежно "
-            "від ESP32, кабель PWR_SW фізично ізольовано."
-        )
-        bench_details.setWordWrap(True)
-        bench_details.setMinimumWidth(0)
-        layout.addWidget(bench_details)
 
     def export_settings(self) -> None:
         path, _ = QFileDialog.getSaveFileName(
@@ -155,7 +146,8 @@ class MaintenancePanel(QGroupBox):
         try:
             digest, length = inspect_firmware(path)
         except (OSError, ValueError) as exc:
-            QMessageBox.warning(self, "Прошивка", str(exc))
+            self.status.setText("Помилка файлу: " + str(exc))
+            self.controller.log("Прошивка: " + str(exc))
             return
         self.firmware_path = path
         self.selected_sha256 = digest
@@ -163,8 +155,10 @@ class MaintenancePanel(QGroupBox):
         self.status.setToolTip(digest)
 
     def flash(self) -> None:
+        if self.worker is not None and self.worker.isRunning():
+            return
         if not self.firmware_path or not self.controller.port:
-            QMessageBox.warning(self, "Прошивання", "Вибери firmware.bin і підключи ESP32")
+            self.status.setText("Вибери firmware.bin і підключи ESP32")
             return
         proxy = isinstance(self.controller.port, SerialProxyClient)
         dashboard = self.controller.dashboard
@@ -173,41 +167,27 @@ class MaintenancePanel(QGroupBox):
         # A stale "off" is not evidence that the machine is still off.
         if state == "off" and time.monotonic() - last_seen > 15:
             state = "unknown"
-        isolated = self.isolated_bench.isChecked()
         try:
-            flash_preflight(state, isolated_bench=isolated, is_proxy=proxy)
+            flash_preflight(state, is_proxy=proxy)
             actual_digest, _size = inspect_firmware(self.firmware_path)
             if actual_digest != self.selected_sha256:
                 raise ValueError("Файл прошивки змінився після вибору. Вибери його ще раз.")
         except (OSError, ValueError) as exc:
-            QMessageBox.warning(self, "Прошивання заблоковано", str(exc))
-            return
-
-        if state != "off":
-            phrase, accepted = QInputDialog.getText(
-                self, "Незалежний стенд — додаткова перевірка",
-                "Датчик живлення ПК не підтверджує OFF. "
-                "Прошивання дозволено лише на перевіреному ізольованому стенді. "
-                "Введи СТЕНД для підтвердження:",
-            )
-            if not accepted or phrase.strip().upper() != "СТЕНД":
-                return
-
-        if QMessageBox.warning(
-            self, "НЕБЕЗПЕКА: ESP32 перезавантажиться",
-            "Фізично перевір: вентилятори не залежать від ESP32, "
-            "комп'ютер вимкнено, а firmware.bin відповідає ESP32-S3 "
-            "та app-розділу 0x10000. "
-            "Запис перериває живлення/температурну телеметрію.\n\n"
-            "Почати запис? Стирання всього чипа не виконується.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-        ) != QMessageBox.StandardButton.Yes:
+            self.status.setText("Прошивання заблоковано: " + str(exc))
+            self.controller.log("Прошивання: " + str(exc))
             return
 
         port = str(self.controller.port_box.currentData())
         if not port or port == "None":
-            QMessageBox.warning(self, "Прошивання", "Не визначено COM-порт")
+            self.status.setText("Не визначено COM-порт")
             return
+        # "Прошити" is the sole explicit action; no modal STEND, checkbox
+        # or second confirmation after image/hash/preflight validation.
+        if state != "off":
+            self.controller.log(
+                "Прошивання: стан ПК не підтверджено OFF; "
+                "перед записом потрібна фізична ізоляція вентиляторів/PWR_SW"
+            )
         self.controller.disconnect(manual=True)
         self.flash_button.setEnabled(False)
         self.progress.setRange(0, 0)
@@ -221,7 +201,8 @@ class MaintenancePanel(QGroupBox):
         self.progress.setVisible(False)
         self.flash_button.setEnabled(True)
         self.status.setText(message)
+        self.controller.log(
+            ("ESP32-S3: " if success else "Помилка ESP32-S3: ") + message
+        )
         if success:
-            QMessageBox.information(self, "ESP32-S3", message + ". Підключися до COM повторно.")
-        else:
-            QMessageBox.warning(self, "ESP32-S3", message)
+            self.status.setText(message + " · підключися до COM повторно")

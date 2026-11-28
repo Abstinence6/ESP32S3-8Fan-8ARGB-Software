@@ -1542,6 +1542,47 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertEqual(panel._expected["TACH"][1], 11)
         self.assertEqual(panel._expected["ARGB"][1], 17)
 
+    def test_flash_only_needs_explicit_button_not_bench_popup(self):
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QMessageBox
+        shell = self.window.dashboard
+        panel = shell.maintenance_panel
+        self.assertFalse(hasattr(panel, "isolated_bench"))
+        self.assertIn("Прошити", panel.flash_button.text())
+        self.assertNotIn("СТЕНД", panel.status.text())
+        panel.firmware_path = "verified-firmware.bin"
+        panel.selected_sha256 = "test-sha"
+        self.window.port = object()
+        self.window.port_box.addItem("COM77", "COM77")
+        self.window.port_box.setCurrentIndex(self.window.port_box.findData("COM77"))
+        shell.current_pc_state = "unknown"
+        with (
+            patch("maintenance_ui.inspect_firmware", return_value=("test-sha", 2048)),
+            patch("maintenance_ui.FlashWorker") as worker,
+            patch.object(self.window, "disconnect") as disconnect,
+            patch.object(QMessageBox, "warning") as warning,
+            patch.object(QMessageBox, "question") as question,
+        ):
+            panel.flash()
+            worker.assert_called_once()
+            worker.return_value.start.assert_called_once()
+            disconnect.assert_called_once_with(manual=True)
+            warning.assert_not_called()
+            question.assert_not_called()
+        # A verified running PC still blocks the write without a popup.
+        panel.worker = None
+        shell.current_pc_state = "on"
+        with (
+            patch("maintenance_ui.inspect_firmware", return_value=("test-sha", 2048)),
+            patch("maintenance_ui.FlashWorker") as worker,
+            patch.object(QMessageBox, "warning") as warning,
+        ):
+            panel.flash()
+            worker.assert_not_called()
+            warning.assert_not_called()
+        self.assertIn("заблоковано", panel.status.text())
+        self.window.port = None
+
     def test_github_update_panel_does_not_auto_flash(self):
         from github_updates import APP_VERSION
         shell = self.window.dashboard

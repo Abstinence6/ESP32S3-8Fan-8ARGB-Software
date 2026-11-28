@@ -1,8 +1,9 @@
-"""Guarded ESP32-S3 firmware-only update helper.
+"""ESP32-S3 application-firmware update helper.
 
-Never downloads or flashes an arbitrary image automatically. The user chooses
-a local .bin, verifies target board/partition layout, and confirms that the
-PC fans will remain electrically ON while ESP32 reboots.
+Never downloads or flashes automatically. User selects a local application
+image and explicitly clicks Flash; check chip, address, checksum, sha and
+block a known powered-on PC / USB agent proxy. When PC state is unknown,
+software cannot prove hardware fan/PWR_SW isolation; warn inline in the UI.
 """
 from __future__ import annotations
 
@@ -83,22 +84,16 @@ def flash_command(port: str, path: str) -> list[str]:
     ]
 
 
-def flash_preflight(
-    pc_state: str, *, isolated_bench: bool, is_proxy: bool,
-) -> None:
-    """Fail closed if PC is on; unknown/disabled state needs explicit bench check.
+def flash_preflight(pc_state: str, *, is_proxy: bool) -> None:
+    """Block active PC power and a USB proxy; no self-asserted STEND override.
 
-    Physical isolation can never be inferred from an unavailable status sensor.
+    An unknown power sensor cannot verify electrical isolation. The UI displays
+    an inline hardware caution; writing requires a separate explicit click.
     """
     if is_proxy:
         raise ValueError("Вимкни фоновий агент: він володіє USB COM-портом")
     if str(pc_state).lower() == "on":
         raise ValueError("ПК увімкнений: перепрошивання заборонено")
-    if str(pc_state).lower() != "off" and not isolated_bench:
-        raise ValueError(
-            "Немає підтвердження, що ПК вимкнений. Потрібен незалежний "
-            "стенд і явне підтвердження його ізоляції."
-        )
 
 
 def flash_firmware(port: str, path: str, expected_sha256: str | None = None) -> None:

@@ -2,11 +2,20 @@ import tempfile
 from pathlib import Path
 import unittest
 
-from pc_app.firmware_update import inspect_firmware, flash_command
+from pc_app.firmware_update import inspect_firmware, flash_command, flash_preflight
 from pc_app.tests.esp_image_fixture import make_test_image
 
 
 class FirmwareTests(unittest.TestCase):
+    def test_preflight_requires_direct_connection_and_blocks_known_powered_pc(self):
+        with self.assertRaisesRegex(ValueError, "ПК увімкнений"):
+            flash_preflight("on", is_proxy=False)
+        for state in ("off", "unknown", "disabled"):
+            with self.subTest(state=state):
+                flash_preflight(state, is_proxy=False)
+        with self.assertRaisesRegex(ValueError, "фоновий агент"):
+            flash_preflight("off", is_proxy=True)
+
     def test_valid_esp_image_only_and_fixed_address(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "firmware.bin"
