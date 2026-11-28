@@ -34,35 +34,46 @@ jobs:
           python -m compileall -q pc_app
       - name: Install PlatformIO
         run: python -m pip install --upgrade platformio
-      - name: Build and verify ESP32-S3 firmware
+      - name: Build and inspect full N16R8 DC PWM 1 kHz firmware
         run: |
-          pio run -e esp32s3
-          python -c "from pc_app.firmware_update import inspect_firmware; print(inspect_firmware('.pio/build/esp32s3/firmware.bin'))"
-      - name: Assemble firmware release package
+          pio run -e esp32s3_n16r8_native_usb_dc_validated
+          python -c "from pc_app.firmware_update import inspect_firmware; print(inspect_firmware('.pio/build/esp32s3_n16r8_native_usb_dc_validated/firmware.bin'))"
+      - name: Assemble complete 0x0 N16R8 firmware release package
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p dist/esp32s3
-          cp .pio/build/esp32s3/firmware.bin dist/esp32s3/
-          cp .pio/build/esp32s3/bootloader.bin dist/esp32s3/
-          cp .pio/build/esp32s3/partitions.bin dist/esp32s3/
+          envdir=".pio/build/esp32s3_n16r8_native_usb_dc_validated"
+          distdir="dist/esp32s3_n16r8_native_usb_dc_validated"
+          mkdir -p "$distdir"
+          cp "$envdir/firmware.bin" "$envdir/bootloader.bin" "$envdir/partitions.bin" "$distdir/"
           BOOT_APP0="$(find "$HOME/.platformio/packages/framework-arduinoespressif32" -name boot_app0.bin -print -quit)"
           test -n "$BOOT_APP0"
-          cp "$BOOT_APP0" dist/esp32s3/boot_app0.bin
-          cat > dist/esp32s3/FLASH.txt <<'EOF'
-          ESP32-S3 / PlatformIO env esp32s3.
-          Check physical GPIO wiring, flash and partition layout before use.
-          To update firmware only on an already compatible device:
-          python -m esptool --chip esp32s3 --port COMx write_flash 0x10000 firmware.bin
-          WARNING: Only flash with PC safely off / hardware fail-ON verified.
+          cp "$BOOT_APP0" "$distdir/boot_app0.bin"
+          python scripts/merge_flash_images.py --directory "$distdir" \
+            --output "$distdir/ESP32S3-N16R8-NativeUSB-DC-VALIDATED-FULL.bin"
+          cat > "$distdir/FLASH.txt" <<'EOF'
+          Target: ESP32-S3-WROOM-1-N16R8 (16MB flash, 8MB Octal PSRAM).
+          Native USB; all 8 channels active (FAN2 GPIO8/11; ARGB2 GPIO17).
+          DC supply PWM unlocked at 1000 Hz (NOT electrically bench-validated).
+          Check actual PCB routing, fan power stage, MOSFET heating and fail-ON.
+          If the computer is powered on, do NOT flash.
+          FULL.bin contains bootloader/partitions/boot_app0/application and must
+          be flashed at offset 0x0, NEVER 0x10000.
+          Flashing FULL.bin at 0x0 overwrites NVS and stored device settings:
+          back up your settings before flashing.
+          python -m esptool --chip esp32s3 --port COMx write_flash 0x0 ESP32S3-N16R8-NativeUSB-DC-VALIDATED-FULL.bin
           EOF
-          python scripts/build_manifest.py --component firmware --directory dist/esp32s3 \
-            --commit "$GITHUB_SHA" \
-            --file bootloader.bin --file partitions.bin --file boot_app0.bin --file firmware.bin
+          python scripts/build_manifest.py --component firmware \
+            --environment esp32s3_n16r8_native_usb_dc_validated \
+            --directory "$distdir" --commit "$GITHUB_SHA" \
+            --file bootloader.bin --file partitions.bin --file boot_app0.bin \
+            --file firmware.bin --file ESP32S3-N16R8-NativeUSB-DC-VALIDATED-FULL.bin
+          python -c "from pc_app.firmware_update import inspect_full_firmware; print(inspect_full_firmware('$distdir/ESP32S3-N16R8-NativeUSB-DC-VALIDATED-FULL.bin'))"
           (
-            cd dist/esp32s3
+            cd "$distdir"
             zip -q ../ESP32S3-8Fan-8ARGB-firmware.zip \
               firmware.bin bootloader.bin partitions.bin boot_app0.bin \
+              ESP32S3-N16R8-NativeUSB-DC-VALIDATED-FULL.bin \
               manifest.json SHA256SUMS FLASH.txt
           )
       - uses: actions/upload-artifact@v4
@@ -168,4 +179,4 @@ jobs:
             release/FanARGBControl-Windows.zip \
             release/ESP32S3-8Fan-8ARGB-firmware.zip \
             "${options[@]}" \
-            --notes "Paired ESP32-S3 firmware and Windows EXE from commit $GITHUB_SHA. Both ZIPs contain SHA256SUMS and manifest.json. Install Windows updates manually; ESP32 flashing requires validated board and physical fan fail-ON. Checksums are not digital signatures."
+            --notes "Paired Windows EXE and full ESP32-S3-WROOM-1-N16R8 Native USB DC 1000 Hz firmware from commit $GITHUB_SHA. 8 channels, CHMASK 255. Firmware ZIP includes verified full merged BIN at 0x0 (NVS RESET!) and standalone components. SHA256SUMS and manifest.json are included. Install Windows EXE or flash firmware only on explicit action, after hardware/power-stage validation. SHA-256 is not a code signature."
