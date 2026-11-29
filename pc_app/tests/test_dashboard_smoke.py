@@ -989,9 +989,15 @@ class DashboardSmokeTests(unittest.TestCase):
         self.app.processEvents()
         output = Path("dist/ui-preview")
         output.mkdir(parents=True, exist_ok=True)
-        for key in ("overview", "fans", "sensors", "argb", "pc", "esp32", "service", "logs"):
+        case = self.window.dashboard.case_layout
+        case.data["groups"][0].update(channels=[1,3,4,5,6], mode=7, bright=180)
+        case._load()
+        case.select_fan(3)
+        for key in ("overview", "fans", "sensors", "argb", "pc", "esp32", "service", "logs", "case"):
             self.window.dashboard.show_page(key)
             self.app.processEvents()
+            if key == "case":
+                case._preview()
             target = output / f"{key}.png"
             self.assertTrue(self.window.grab().save(str(target), "PNG"))
             self.assertGreater(target.stat().st_size, 10_000)
@@ -1007,9 +1013,11 @@ class DashboardSmokeTests(unittest.TestCase):
         for width, height in ((1080, 760), (1510, 930)):
             self.window.resize(width, height)
             self.app.processEvents()
-            for key in ("overview", "fans", "argb", "esp32", "service"):
+            for key in ("overview", "fans", "argb", "esp32", "service", "case"):
                 self.window.dashboard.show_page(key)
                 self.app.processEvents()
+                if key == "case":
+                    case._preview()
                 file = output / f"{key}-{width}.png"
                 self.assertTrue(self.window.grab().save(str(file), "PNG"))
                 self.assertGreater(file.stat().st_size, 10_000)
@@ -1035,7 +1043,7 @@ class DashboardSmokeTests(unittest.TestCase):
             else:
                 self.assertEqual(shell._fan_grid_columns, 4)
                 self.assertEqual(shell._summary_grid_columns, 5)
-            for key in ("overview", "fans", "sensors", "argb", "esp32", "service"):
+            for key in ("overview", "fans", "sensors", "argb", "esp32", "service", "case"):
                 shell.show_page(key)
                 self.app.processEvents()
                 scroll = shell.stack.widget(shell.page_index[key])
@@ -1611,6 +1619,53 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertFalse(panel.page_button.isEnabled())
         self.assertFalse(panel.ota_download.isEnabled())
         self.assertFalse(shell.maintenance_panel.firmware_path)
+
+    def test_installed_channels_hide_and_restore_without_mutating_hardware(self):
+        from unittest.mock import patch
+        from pc_app.case_layout import INSTALLED_KEY
+        shell = self.window.dashboard
+        panel = shell.case_layout
+        shell.show_page("case")
+        panel.select_fan(2)
+        panel.angle.setValue(137)
+        panel.fans[2].setPos(390, 210)
+        panel._toggle_member()
+        panel.select_fan(1)
+        panel._toggle_member()
+        shell.open_fan(2)
+        with patch.object(self.window, "send", return_value=True) as send:
+            shell.set_installed_mask(253)
+            self.assertTrue(shell._fan_frames[2].isHidden())
+            self.assertNotIn(2, shell._fan_grid_visible)
+            self.assertTrue(shell.fan_channel_buttons[2].isHidden())
+            self.assertTrue(shell.argb_zone_tiles[2][0].isHidden())
+            self.assertFalse(panel.fans[2].isVisible())
+            self.assertTrue(panel.selection.view().isRowHidden(1))
+            self.assertNotEqual(self.window.current_fan, 2)
+            self.assertEqual(panel._visible_channels(), [1])
+            self.assertEqual(panel._channels(), [2, 1])
+            self.assertEqual(panel._effective_group()["channels"], [1])
+            self.assertTrue(shell.diagnostics.table.isRowHidden(1))
+            self.assertEqual(int(self.window.settings.value(INSTALLED_KEY)), 253)
+            self.assertEqual(shell.hardware_channel_mask, 255)
+            shell.set_channel_mask(0b11111011)
+            self.assertEqual(shell.available_channel_mask, 249)
+            shell.set_connected(False)
+            self.assertEqual(shell.available_channel_mask, 253)
+            self.assertTrue(shell._fan_frames[2].isHidden())
+            shell.set_installed_mask(0)
+            self.assertEqual(shell._fan_grid_visible, ())
+            self.assertTrue(shell.fan_curve_editor.isHidden())
+            self.assertTrue(shell.argb_scene_editor.isHidden())
+            self.assertFalse(panel.selection.isEnabled())
+            shell.set_installed_mask(255)
+            self.assertFalse(shell._fan_frames[2].isHidden())
+            self.assertFalse(shell.fan_channel_buttons[2].isHidden())
+            self.assertTrue(panel.fans[2].isVisible())
+            self.assertEqual(panel.data["positions"][1], [390, 210, 137])
+            self.assertEqual(panel._visible_channels(), [2, 1])
+            self.assertFalse(shell.diagnostics.table.isRowHidden(1))
+            send.assert_not_called()
 
     def test_case_layout_drag_rotation_and_group_draft_do_not_write(self):
         from unittest.mock import patch

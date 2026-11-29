@@ -31,7 +31,7 @@ class ArgbStudioPanel(QGroupBox):
         self.mode.addItems(MODES)
         row.addWidget(QLabel("Ефект:"))
         row.addWidget(self.mode)
-        self.scope_all = QCheckBox("Усі 8 зон")
+        self.scope_all = QCheckBox("Усі встановлені зони")
         row.addWidget(self.scope_all)
         self.color_a = QPushButton("Колір A…")
         self.color_b = QPushButton("Колір B…")
@@ -110,9 +110,13 @@ class ArgbStudioPanel(QGroupBox):
         if self.controller.bridge_checkbox.isChecked():  # external OpenRGB owns LEDs
             self.stop()
             return
-        channel = self.next_zone if self.scope_all.isChecked() else self.controller.current_fan
+        channels = self.controller.dashboard.argb_targets(self.scope_all.isChecked())
+        if not channels:
+            self.stop()
+            return
+        channel = next((ch for ch in channels if ch >= self.next_zone), channels[0]) if self.scope_all.isChecked() else channels[0]
         if self.scope_all.isChecked():
-            self.next_zone = self.next_zone % 8 + 1
+            self.next_zone = channel % 8 + 1
         count = min(170, self.controller.led_counts[channel - 1])
         try:
             frame = render_effect(

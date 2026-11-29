@@ -19,6 +19,7 @@ class FanGroupsDialog(QDialog):
         self.settings = settings
         self.send = send
         self.manual_changed = manual_changed
+        self.installed_mask = getattr(getattr(parent, "dashboard", None), "installed_channel_mask", 255)
         try:
             self.groups = list(loads(str(settings.value("fanGroupsV1", ""))))
         except ValueError:
@@ -39,6 +40,7 @@ class FanGroupsDialog(QDialog):
             box = QCheckBox(str(ch))
             self.boxes.append(box)
             check_row.addWidget(box)
+            box.setVisible(bool(self.installed_mask & (1 << (ch-1))))
         layout.addLayout(check_row)
         edit = QHBoxLayout()
         for title, callback in (("Зберегти групу", self._save), ("Видалити", self._delete)):
@@ -59,7 +61,8 @@ class FanGroupsDialog(QDialog):
         self.items.blockSignals(True)
         self.items.clear()
         for group in self.groups:
-            self.items.addItem(group.name + " · FAN " + ", ".join(map(str, group.channels)))
+            visible = [ch for ch in group.channels if self.installed_mask & (1 << (ch-1))]
+            self.items.addItem(group.name + (" · FAN " + ", ".join(map(str, visible)) if visible else " · немає встановлених FAN"))
         self.items.blockSignals(False)
         self.items.setCurrentRow(index)
         self._selected(index)
@@ -103,7 +106,12 @@ class FanGroupsDialog(QDialog):
         if not 0 <= index < len(self.groups):
             QMessageBox.warning(self, "Групи", "Вибери збережену групу.")
             return None
-        return self.groups[index]
+        group = self.groups[index]
+        visible = tuple(ch for ch in group.channels if self.installed_mask & (1 << (ch-1)))
+        if not visible:
+            QMessageBox.warning(self, "Групи", "У групі немає встановлених вентиляторів.")
+            return None
+        return FanGroup(group.name, visible)
 
     def _send(self, group, action, duty=None):
         if not self.send(command(group, action, duty)):

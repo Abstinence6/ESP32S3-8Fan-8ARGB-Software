@@ -38,6 +38,15 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(restore_settings(dst, backup), 7)
         self.assertEqual(dst.data["source1"], src.data["source1"])
 
+    def test_installed_channel_mask_backup(self):
+        source = Settings({"installedChannelMaskV1": 37})
+        destination = Settings()
+        self.assertEqual(restore_settings(destination, export_settings(source)), 1)
+        self.assertEqual(destination.data["installedChannelMaskV1"], "37")
+        for invalid in ("256", "-1", "true", ""):
+            with self.assertRaises(ValueError):
+                validate_backup(export_settings(Settings({"installedChannelMaskV1": invalid})))
+
     def test_malformed_key_rejected_before_writes(self):
         destination = Settings({"autoProfiles": "false"})
         backup = {"schema": 1, "application": "FanARGBControl",

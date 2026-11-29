@@ -48,3 +48,17 @@ Ordinary desktop scene changes and offline RGB profile changes use a 1200 ms
 crossfade with the new firmware. Explicit Off remains immediate outside a
 profile transition. Fan cooling retains existing asymmetric PWM ramps and
 thermal safety overrides. Group slots allow custom transition durations.
+
+## Installed fans (desktop visibility)
+The illustrated PC editor has a channel-management dialog and a Hide FAN button.
+Use the same Channels dialog on the main, cooling, and ARGB pages or Service →
+Windows to restore hidden slots. The 8-bit installedChannelMaskV1 setting is
+portable and persistent. Fixed GPIO/channel IDs, calibration, curves and case
+positions are preserved. Hidden channels are omitted from dashboard cards,
+ordinary selectors, group preview/apply and studio targets. Local hiding sends
+no fan stop, deletes no firmware data, and does not stop an already running
+firmware group; explicitly apply its edited scene if desired. The full hardware
+telemetry, logging and safeguards remain intact. The diagnostic service can
+show all physical channels on demand, including hidden ones. Firmware-wide
+operations and external Home Assistant/OpenRGB clients retain their existing
+physical eight-channel protocol. Layout changes are a desktop-only update.
