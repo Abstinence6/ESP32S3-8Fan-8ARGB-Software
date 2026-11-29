@@ -372,3 +372,10 @@ The standard `esp32s3_n16r8_native_usb` image runs all eight logical fan and ARG
 bootloader, partitions, OTA boot_app0 and application. **Important: merged
 flashing will erase NVS settings inside the padded flash gap.**
 See [N16R8 operating image instructions](docs/N16R8_NATIVE_USB_WORKING.md).
+
+## Optional local Wi-Fi OTA (N16R8)
+
+Known N16R8 Native USB operational builds support explicitly paired, authenticated
+application-only OTA on the local network. Pair once over USB; updates preserve
+NVS and the current slot until the new image is verified. See [LAN OTA](docs/LAN_OTA.md)
+for supported targets, manual rollback and hardware safety limits.

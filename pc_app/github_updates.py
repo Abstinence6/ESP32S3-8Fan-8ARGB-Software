@@ -17,9 +17,9 @@ from urllib.request import Request, urlopen
 import zipfile
 
 try:
-    from .firmware_update import inspect_full_firmware
+    from .firmware_update import inspect_full_firmware, inspect_firmware
 except ImportError:
-    from firmware_update import inspect_full_firmware
+    from firmware_update import inspect_full_firmware, inspect_firmware
 
 try:
     # A concrete import makes PyInstaller include this module in the EXE.
@@ -181,12 +181,12 @@ def _validate_manifest(raw: bytes, *, component: str) -> dict:
     return manifest
 
 
-def extract_verified_asset(archive: bytes, component: str, destination: str | Path) -> tuple[str, int]:
+def extract_verified_asset(archive: bytes, component: str, destination: str | Path, *, application: bool = False) -> tuple[str, int]:
     """Validate the entire paired package; atomically place only one requested file."""
     if component not in PACKAGES or len(archive) > MAX_ARCHIVE_SIZE[component]:
         raise ValueError("Невірний компонент або розмір архіву")
     output = Path(destination)
-    requested = PACKAGES[component][1]
+    requested = "firmware.bin" if component == "firmware" and application else PACKAGES[component][1]
     if output.suffix.lower() != Path(requested).suffix:
         raise ValueError("Невірний тип файла для збереження")
     if not output.parent.is_dir():
@@ -241,7 +241,7 @@ def extract_verified_asset(archive: bytes, component: str, destination: str | Pa
                     if count != info["bytes"] or digest.hexdigest() != info["sha256"]:
                         raise ValueError(f"Контрольна сума {name} не збігається")
                 if component == "firmware":
-                    actual, size = inspect_full_firmware(str(staging))
+                    actual, size = (inspect_firmware(str(staging)) if application else inspect_full_firmware(str(staging)))
                     if actual != manifest["files"][requested]["sha256"] or \
                        size != manifest["files"][requested]["bytes"]:
                         raise ValueError("Файл ESP32-S3 не пройшов перевірку образу")
@@ -251,10 +251,10 @@ def extract_verified_asset(archive: bytes, component: str, destination: str | Pa
         raise ValueError(f"Пошкоджений пакет GitHub Release: {exc}") from exc
 
 
-def download_release(release: Release, component: str, destination: str | Path, fetch=None) -> tuple[str, int]:
+def download_release(release: Release, component: str, destination: str | Path, fetch=None, *, application: bool = False) -> tuple[str, int]:
     asset = release.package(component)
     get = fetch or _download_bytes
     blob = get(asset.url, MAX_ARCHIVE_SIZE[component])
     if len(blob) != asset.size:
         raise ValueError("Завантаження GitHub Release неповне або змінене")
-    return extract_verified_asset(blob, component, destination)
+    return extract_verified_asset(blob, component, destination, application=application)

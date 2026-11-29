@@ -43,7 +43,8 @@ class ReleaseDownloadWorker(QThread):
     def run(self) -> None:
         try:
             digest, size = download_release(
-                self.release, self.component, self.destination
+                self.release, "firmware" if self.component == "ota" else self.component, self.destination,
+                application=self.component == "ota"
             )
         except (OSError, ValueError, TypeError, KeyError) as exc:
             self.outcome.emit(self.component, str(exc), "", 0)
@@ -83,6 +84,9 @@ class GitHubUpdatePanel(QGroupBox):
         self.page_button.clicked.connect(self.open_release_page)
         buttons.addWidget(self.page_button)
         layout.addLayout(buttons)
+        self.ota_download = QPushButton("Завантажити application BIN для OTA…")
+        self.ota_download.clicked.connect(lambda: self.download("ota"))
+        layout.addWidget(self.ota_download)
         self._update_buttons()
 
     def _update_buttons(self) -> None:
@@ -91,6 +95,7 @@ class GitHubUpdatePanel(QGroupBox):
         ready = idle and self.release is not None
         self.windows_button.setEnabled(ready)
         self.firmware_button.setEnabled(ready)
+        self.ota_download.setEnabled(ready)
         self.page_button.setEnabled(ready)
 
     def check(self) -> None:
@@ -122,13 +127,17 @@ class GitHubUpdatePanel(QGroupBox):
     def download(self, component: str) -> None:
         if self.release is None or self.worker is not None and self.worker.isRunning():
             return
-        name, filename = PACKAGES[component]
+        package = "firmware" if component == "ota" else component
+        name, filename = PACKAGES[package]
+        if component == "ota":
+            filename = "firmware.bin"
         try:
-            asset = self.release.package(component)
+            asset = self.release.package(package)
         except ValueError as exc:
             self.status.setText(str(exc))
             return
         title = ("Windows-програма" if component == "windows"
+                 else "Application BIN для OTA" if component == "ota"
                  else "Повна прошивка ESP32-S3 N16R8 (0x0)")
         # Explicit download click and save-file chooser are sufficient;
         # no extra question/OK dialog, no implicit execution or flashing.
@@ -155,7 +164,12 @@ class GitHubUpdatePanel(QGroupBox):
         self.status.setText(
             f"Перевірено: {name} · {size // 1024} КБ · SHA-256 {sha[:12]}…"
         )
-        if component == "firmware":
+        if component == "ota":
+            self.maintenance.firmware_path = self._last_destination
+            self.maintenance.selected_sha256 = sha
+            self.maintenance.status.setText("Перевірено application BIN · SHA256 " + sha[:12] + "…")
+            self.status.setText("Application BIN перевірено; OTA запускається окремою кнопкою.")
+        elif component == "firmware":
             self.maintenance.firmware_path = self._last_destination
             self.maintenance.selected_sha256 = sha
             self.maintenance.status.setText(

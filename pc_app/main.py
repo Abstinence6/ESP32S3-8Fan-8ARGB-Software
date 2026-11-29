@@ -850,7 +850,7 @@ class FanArgbWindow(QMainWindow):
         raw = self.raw_input.text().strip()
         if raw and self.send(raw):
             secret_command = raw.upper().startswith((
-                "WIFI SET", "MQTT AUTH", "MQTT AUTHHEX", "MQTT TX AUTHHEX",
+                "WIFI SET", "MQTT AUTH", "MQTT AUTHHEX", "MQTT TX AUTHHEX", "OTA KEY",
             ))
             self.log("> [приховано налаштування доступу]" if secret_command else "> " + raw)
             self.raw_input.clear()
@@ -894,6 +894,10 @@ class FanArgbWindow(QMainWindow):
         if self.offline_dialog and self.offline_dialog.handle_line(line):
             return
         if self.airflow_dialog and self.airflow_dialog.handle_line(line):
+            return
+        if line.startswith("OTA ") or line.startswith("ERR OTA") or line == "OK OTA_KEY":
+            panel = self.dashboard.maintenance_panel
+            panel.handle_ota_line(line)
             return
         if self.dashboard.hardware_sensor.handle_ntc_line(line):
             return
@@ -2341,7 +2345,7 @@ class FanArgbWindow(QMainWindow):
         if worker is not None and worker.isRunning():
             QMessageBox.warning(
                 self, "ESP32-S3",
-                "Прошивання триває. Не закривай програму та не відключай USB.",
+                "Прошивання триває. Не закривай програму та не переривай зв’язок.",
             )
             event.ignore()
             return

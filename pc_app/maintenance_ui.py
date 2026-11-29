@@ -15,11 +15,13 @@ try:
     from .firmware_update import inspect_flash_image, flash_firmware, flash_preflight
     from .serial_owner import SerialProxyClient
     from .github_update_ui import GitHubUpdatePanel
+    from .lan_ota_ui import OtaDialog
 except ImportError:
     from config_backup import to_json, from_json, restore_settings
     from firmware_update import inspect_flash_image, flash_firmware, flash_preflight
     from serial_owner import SerialProxyClient
     from github_update_ui import GitHubUpdatePanel
+    from lan_ota_ui import OtaDialog
 
 
 class FlashWorker(QThread):
@@ -81,6 +83,10 @@ class MaintenancePanel(QGroupBox):
         self.progress = QProgressBar()
         self.progress.setVisible(False)
         layout.addWidget(self.progress)
+        self.ota_dialog = None
+        self.ota_button = QPushButton("OTA через Wi-Fi…")
+        self.ota_button.clicked.connect(self.open_ota)
+        layout.addWidget(self.ota_button)
         self.github_updates = GitHubUpdatePanel(self)
         layout.addWidget(self.github_updates)
         info = QLabel(
@@ -96,6 +102,23 @@ class MaintenancePanel(QGroupBox):
         )
         info.setWordWrap(True)
         layout.addWidget(info)
+
+    def open_ota(self) -> None:
+        if self.ota_dialog is None:
+            self.ota_dialog = OtaDialog(self)
+        else:
+            self.ota_dialog.choose_current()
+        self.ota_dialog.open()
+        if self.controller.port:
+            self.controller.send("OTA?")
+
+    def handle_ota_line(self, line: str) -> None:
+        if self.ota_dialog is not None:
+            self.ota_dialog.status.setText(line)
+            if line.startswith("OTA "):
+                fields = dict(x.split("=", 1) for x in line.split() if "=" in x)
+                if fields.get("IP") not in (None, "-"):
+                    self.ota_dialog.ip.setText(fields["IP"])
 
     def export_settings(self) -> None:
         path, _ = QFileDialog.getSaveFileName(

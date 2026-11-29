@@ -1,0 +1,53 @@
+# Authenticated LAN OTA — N16R8 native USB
+
+**Experimental, opt-in; physical board qualification is still required.**
+Only standard N16R8 Native USB 8-channel builds (locked or explicitly DC-unlocked)
+without compile-time PC_POWER/DS18B20 GPIOs participate. The running image must
+be in one of two same-size OTA slots. The exact locked/DC build marker must
+match. No partition table, bootloader, NVS or merged FULL.bin is written.
+A new image must be a compatible application BIN.
+
+1. Install the initial OTA-enabled firmware over USB using the appropriate
+   partition map. Preserve NVS with application-only USB flashing only when
+   the active application slot and existing partition map are verified. A full
+   flash at address 0 erases NVS; save settings first.
+2. Configure Wi-Fi through the existing USB settings. In Service → OTA through
+   Wi-Fi, generate a random 32-byte key (64 hex characters), copy it into a
+   password manager, and explicitly provision it over USB. No OTA listener is
+   created on fresh NVS. The key is not sent over the network or printed in
+   responses. `OTA KEY OFF` over USB disables the listener; `OTA?` reports
+   support, IP, port and target. Do not put keys into command history/logs.
+3. From a separate computer on the trusted LAN, choose the verified application
+   BIN (release downloader supports extracting the app from the existing
+   firmware ZIP) and enter the IP and key. The Windows app requires explicit
+   confirmation of isolated/PC-off maintenance and physical fail-ON. A matching
+   official GitHub release is still user-selected; no silent updates occur.
+4. The controller accepts a short-lived random challenge and HMAC-SHA256 over
+   operation, target, length and SHA256 of the exact image. The authenticated
+   request is one-use. The SHA, build marker and ESP image validation must all
+   pass before selecting the inactive partition. HTTP is plaintext on TCP
+   8765; HMAC authorizes the exact bytes, but does not provide TLS confidentiality,
+   signed firmware or protection against LAN denial of service. Never forward
+   the port to the internet.
+5. During a verified transfer the main task commands all fans to 100%, refuses
+   calibration/known running PC or active power-switch pulse, suspends normal
+   Serial/MQTT/lighting control, and enforces transfer/idle timeouts. A broken or
+   rejected upload cannot select the new slot. Hardware fail-ON across MCU
+   reset remains mandatory. A successful acknowledgement means only that the
+   boot slot was selected, not that the new application was proven healthy.
+6. If the new firmware starts and is reachable, the authenticated manual
+   rollback button can select the recorded previous application only if its
+   partition SHA matches the recorded value. The record is updated only when
+   selecting a boot image. If the new application cannot start, recover via
+   USB. Automatic rollback after boot crash requires an ESP-IDF bootloader
+   built with CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE; the stock Arduino
+   bootloader configuration is not claimed to provide it.
+
+API: GET /ota/challenge returns nonce, target and slot size. POST
+/ota/upload or /ota/rollback uses Content-Length, X-OTA-Nonce, X-OTA-SHA256
+and X-OTA-MAC. MAC = HMAC-SHA256(key, UTF-8 canonical text:
+FANARGB-OTA-1 newline nonce newline operation newline target newline decimal
+length newline lowercase image SHA256). Rollback uses length 0 and 64 zero
+hex characters in the digest. Only desktop upload is supported in this
+version; browser root is an informational endpoint, not an upload form.
+See the source and pc_app/lan_ota.py for details.

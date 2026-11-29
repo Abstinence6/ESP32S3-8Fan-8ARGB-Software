@@ -24,7 +24,7 @@ REQUIRED = frozenset({
     "cooling_assist", "cooling_assist_ui",
     "pid_autotune", "pid_autotune_ui",
     "config_backup", "maintenance_ui", "firmware_update", "esptool",
-    "github_updates", "github_update_ui", "_release_version",
+    "github_updates", "github_update_ui", "_release_version", "lan_ota", "lan_ota_ui",
     "tray_monitor", "serial_tx", "port_recovery", "tach_health",
     "telemetry_store", "openrgb_native", "device_config_protocol", "device_settings_ui",
     "diagnostics", "diagnostics_ui", "sensor_manager_ui",

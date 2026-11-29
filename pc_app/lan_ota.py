@@ -1,0 +1,98 @@
+"""Authenticated local-LAN OTA; never upload a merged image or send the key."""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import http.client
+import ipaddress
+import json
+from pathlib import Path
+import re
+
+try:
+    from .firmware_update import _inspect_application_bytes
+except ImportError:
+    from firmware_update import _inspect_application_bytes
+
+PORT = 8765
+MAX_IMAGE = 4 * 1024 * 1024
+TARGETS = ("FANARGB-OTA-V1:N16R8-R2-DC", "FANARGB-OTA-V1:N16R8-R2-LOCKED")
+HEX = re.compile(r"[0-9a-f]{64}\Z")
+
+
+def address(value: str) -> str:
+    ip = ipaddress.IPv4Address(value.strip())
+    if not ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+        raise ValueError("Потрібна локальна IPv4-адреса ESP32")
+    return str(ip)
+
+
+def key_bytes(value: str) -> bytes:
+    if not HEX.fullmatch(value.lower()) or not int(value, 16):
+        raise ValueError("Ключ OTA: 64 шістнадцяткові символи, не нульовий")
+    return bytes.fromhex(value)
+
+
+def signature(key: bytes, nonce: str, operation: str, target: str, size: int, digest: str) -> str:
+    if len(key) != 32 or not HEX.fullmatch(nonce) or not HEX.fullmatch(digest) or \
+       operation not in ("upload", "rollback") or target not in TARGETS or not 0 <= size <= MAX_IMAGE:
+        raise ValueError("Invalid OTA request")
+    canonical = f"FANARGB-OTA-1\n{nonce}\n{operation}\n{target}\n{size}\n{digest}".encode("ascii")
+    return hmac.new(key, canonical, hashlib.sha256).hexdigest()
+
+
+def inspect_ota(path: str, target: str) -> tuple[bytes, str]:
+    file = Path(path)
+    if file.suffix.lower() != ".bin" or not file.is_file() or file.stat().st_size > MAX_IMAGE:
+        raise ValueError("Вибери OTA application firmware.bin")
+    data = file.read_bytes()
+    digest, _ = _inspect_application_bytes(data)
+    markers = [t for t in TARGETS if t.encode("ascii") + b"\0" in data]
+    if markers != [target]:
+        raise ValueError("BIN не відповідає апаратному варіанту ESP32 або не має OTA")
+    return data, digest
+
+
+def _request(ip: str, method: str, path: str, body: bytes | None = None, headers=None) -> bytes:
+    # http.client connects directly: no proxy, redirects, or credential URL.
+    conn = http.client.HTTPConnection(address(ip), PORT, timeout=30)
+    try:
+        conn.request(method, path, body=body, headers=headers or {})
+        response = conn.getresponse()
+        result = response.read(513)
+        if len(result) > 512 or response.status != 200:
+            raise ValueError(f"OTA HTTP {response.status}: {result[:200].decode('ascii', 'replace')}")
+        return result
+    except (OSError, http.client.HTTPException) as exc:
+        raise ValueError("З'єднання OTA втрачено; перевір стан ESP32 перед повтором") from exc
+    finally:
+        conn.close()
+
+
+def perform(ip: str, key: str, path: str | None, *, request=_request) -> str:
+    ip = address(ip)
+    secret = key_bytes(key)
+    try:
+        challenge = json.loads(request(ip, "GET", "/ota/challenge"))
+        nonce, target, limit = challenge["nonce"], challenge["target"], challenge["max"]
+        if not HEX.fullmatch(nonce) or target not in TARGETS or type(limit) is not int or limit < 1024:
+            raise ValueError("Некоректна відповідь OTA")
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError("ESP32 не підтвердив сумісний OTA API") from exc
+    if path is None:
+        operation, data, digest = "rollback", b"", "0"*64
+    else:
+        operation = "upload"
+        data, digest = inspect_ota(path, target)
+        if len(data) > limit:
+            raise ValueError("Образ не поміщається в OTA-слот")
+    mac = signature(secret, nonce, operation, target, len(data), digest)
+    result = request(ip, "POST", "/ota/" + operation, data, {
+        "Content-Type": "application/octet-stream",
+        "Content-Length": str(len(data)), "X-OTA-Nonce": nonce,
+        "X-OTA-SHA256": digest, "X-OTA-MAC": mac,
+    })
+    expected = b"UPDATE_ACCEPTED" if path is not None else b"ROLLBACK_ACCEPTED"
+    if result != expected:
+        raise ValueError("ESP32 не підтвердив вибір завантажувального слота")
+    return "Образ прийнято; ESP32 перезапускається. Перевір версію та працездатність."
