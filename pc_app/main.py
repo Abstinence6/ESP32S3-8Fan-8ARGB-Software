@@ -697,6 +697,9 @@ class FanArgbWindow(QMainWindow):
         self.tx = SerialTransmitter(self.port)
         self.rgb_stream.reset()
         self.led_counts = None
+        self.argb_state_supported = False
+        self.targb_full_supported = False
+        self._argb_poll_counts = {}
         self.runtime_curve_supported = False
         self.reactive_fx_supported = False
         self.app_active = None
@@ -797,6 +800,8 @@ class FanArgbWindow(QMainWindow):
         self.send("VERSION?")
         self.send("LEDS")
         self.send("STATUS")
+        if getattr(self, "argb_state_supported", False):
+            self.send("ARGBSTATE?")
         if features.PC_POWER:
             self.send("PC STATUS")
         self.send("MQTT?")
@@ -812,8 +817,9 @@ class FanArgbWindow(QMainWindow):
     def refresh_aux_status(self) -> None:
         if self.port:
             if self.heartbeat.expired(time.monotonic()):
-                self.log("USB: немає відповіді PONG від ESP32; перепідключення за USB-ідентичністю")
-                self.telemetry.record_alert("USB", "ESP32 не відповідає на PING")
+                transport = "LAN" if getattr(self.port, "is_lan", False) else "USB"
+                self.log(f"{transport}: немає PONG від ESP32; перепідключення")
+                self.telemetry.record_alert(transport, "ESP32 не відповідає на PING")
                 self.disconnect()
                 return
             if self.send("PING"):
@@ -822,6 +828,10 @@ class FanArgbWindow(QMainWindow):
                 return
             # PONG alone cannot prove the eight fan statuses are still current.
             self.send("STATUS")
+            if getattr(self, "argb_state_supported", False):
+                self.send("ARGBSTATE?")
+            else:
+                self.send("LEDS")
             if features.PC_POWER:
                 self.send("PC STATUS")
             self.send("MQTT?")
@@ -872,6 +882,9 @@ class FanArgbWindow(QMainWindow):
         self.heartbeat.reset()
         self.read_buffer = ""
         self.led_counts = None
+        self.argb_state_supported = False
+        self.targb_full_supported = False
+        self._argb_poll_counts = {}
         self.cooling_assist_supported = False
         self.pid_tune_supported = False
         self.runtime_curve_supported = False
@@ -901,7 +914,7 @@ class FanArgbWindow(QMainWindow):
         self.fault_gate.reset()
         self.tach_monitor.reset()
         self._update_tray_tooltip()
-        self.statusBar().showMessage("ESP: відключено — автономний захист через 10 с без температур")
+        self.statusBar().showMessage("ESP32 відключено · контролер застосовує власну політику охолодження")
         self.log("ESP відключено")
 
     def send(self, message: str) -> bool:
@@ -916,6 +929,11 @@ class FanArgbWindow(QMainWindow):
             if getattr(self.port,"is_lan",False) and usb_only(message):
                 self.log("Ця команда доступна лише через USB")
                 return False
+            words = message.upper().split()
+            if words and (words[0] in ("LED", "OFF", "RAINBOW", "ALLLED", "ALLOFF") or
+                          (words[0] in ("FX", "RFX", "AUDIOCFG", "FXGROUP") and
+                           len(words) > 1 and words[1] in ("SET", "START", "STOP"))):
+                self.stop_host_argb()
             self.tx.send_command(message)
             self.dashboard.note_argb_command(message)
             return True
@@ -923,6 +941,23 @@ class FanArgbWindow(QMainWindow):
             self.log(f"ПОМИЛКА Serial: {exc}")
             self.disconnect()
             return False
+
+    def stop_host_argb(self, *, except_source="") -> None:
+        """One host stream owns lighting at a time; no old queued frames."""
+        shell = self.dashboard
+        stopped = False
+        for key, panel in (("studio", shell.studio), ("temperature", shell.temperature_argb)):
+            if key != except_source and panel.active:
+                panel.stop()
+                stopped = True
+        for key, checkbox in (("sdk", shell.native_checkbox), ("e131", self.bridge_checkbox)):
+            if key != except_source and checkbox.isChecked():
+                checkbox.setChecked(False)
+                stopped = True
+        if stopped:
+            self.rgb_stream.reset()
+            if self.tx is not None:
+                self.tx.clear()
 
     def set_led_counts(self, counts: list[int]) -> None:
         if len(counts) != 8 or any(not 0 <= count <= 170 for count in counts):
@@ -933,8 +968,11 @@ class FanArgbWindow(QMainWindow):
             if self.tx is not None:
                 self.tx.clear()
             self.dashboard._refresh_zone_previews()
-        if self.dashboard.temperature_argb.active:
-            self.dashboard.temperature_argb._tick()
+            if self.dashboard.native_checkbox.isChecked():
+                self.dashboard.native_checkbox.setChecked(False)
+                self.dashboard.native_checkbox.setChecked(True)
+            if self.dashboard.temperature_argb.active:
+                self.dashboard.temperature_argb._tick()
 
     def queue_rgb(self, channel: int, packet: bytes, *, source: str = "USB RGB") -> bool:
         if not self.port or self.tx is None:
@@ -1097,6 +1135,11 @@ class FanArgbWindow(QMainWindow):
                 self.dashboard.device_settings.set_fan_pwm_supported(
                     fields.get("FAN_PWM_NVS") == "1"
                 )
+                self.argb_state_supported = fields.get("ARGB_STATE") == "1"
+                self.targb_full_supported = fields.get("TARGB_FULL") == "1"
+                self._argb_poll_counts = {}
+                if self.argb_state_supported:
+                    self.send("ARGBSTATE?")
                 self.dashboard.temperature_argb.set_version(serial_version)
                 self.dashboard.temperature_argb.set_palette_supported(fields.get("TPAL_NVS") == "1")
                 self.dashboard.device_settings.gpio_dialog.set_supported(
@@ -1188,14 +1231,33 @@ class FanArgbWindow(QMainWindow):
             self._accept_curve_readback(*curve, secondary=False)
             return
         tokens = line.split()
+        if line.startswith("ARGBZONE "):
+            try:
+                fields = dict(token.split("=", 1) for token in tokens[1:])
+                ch, mode, brightness, count = (int(fields[key]) for key in ("CH", "MODE", "BRIGHT", "LEDS"))
+                if not (1 <= ch <= 8 and 0 <= mode <= 6 and 0 <= brightness <= 255 and 0 <= count <= 170):
+                    raise ValueError("ARGBZONE range")
+            except (KeyError, ValueError):
+                self._argb_poll_counts = {}
+                return
+            self._argb_poll_counts[ch] = count
+            self.dashboard.note_argb_state(ch, mode, brightness)
+            return
+        if line == "ARGBSTATE_END":
+            if set(self._argb_poll_counts) == set(range(1, 9)):
+                self.set_led_counts([self._argb_poll_counts[ch] for ch in range(1, 9)])
+            self._argb_poll_counts = {}
+            return
         if len(tokens) == 9 and tokens[0] == "LEDCOUNTS":
             try:
                 counts = [int(item) for item in tokens[1:]]
             except ValueError:
                 counts = []
             if len(counts) == 8 and all(0 <= number <= 170 for number in counts):
+                changed = self.led_counts != counts
                 self.set_led_counts(counts)
-                self.log("ARGB: " + ", ".join(f"{count} LED" for count in counts))
+                if changed:
+                    self.log("ARGB: " + ", ".join(f"{count} LED" for count in counts))
             return
         if len(tokens) == 4 and tokens[0] in ("CAL_POINT", "CAL_RESULT"):
             try:

@@ -167,7 +167,7 @@ class TemperatureArgbPanel(QGroupBox):
             high.setValue(85)
             self.highs[ch] = high
             grid.addWidget(high, ch, 4)
-            bright = BrightnessSlider(maximum=128)
+            bright = BrightnessSlider()
             bright.setValue(64)
             self.brightness[ch] = bright
             grid.addWidget(bright, ch, 5)
@@ -566,6 +566,8 @@ class TemperatureArgbPanel(QGroupBox):
             return
         try:
             cfg = self._edited_config(ch)
+            if cfg.brightness > 128 and not getattr(self.controller, "targb_full_supported", False):
+                raise ValueError("Для яскравості понад 50% онови прошивку ESP32.")
             if cfg.source in (GROUP_AVG, GROUP_MAX, GROUP_WEIGHTED) and not cfg.group_ids:
                 raise ValueError("Обери хоча б один датчик для групи.")
             commands = [("TARGB BEGIN " + str(ch), "OK TARGB_BEGIN")]

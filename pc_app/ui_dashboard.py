@@ -1464,7 +1464,7 @@ class DashboardShell(QWidget):
         self.fan_control_panel.setMinimumWidth(270)
         self.fan_control_panel.setMaximumWidth(360)
         self.fan_control_panel.setSizePolicy(
-            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum
         )
 
         split = QGridLayout()
@@ -1481,7 +1481,7 @@ class DashboardShell(QWidget):
         chart.addWidget(self.fan_curve_numeric, alignment=Qt.AlignmentFlag.AlignLeft)
         chart.addStretch(1)
         split.addLayout(chart, 0, 0)
-        split.addWidget(self.fan_control_panel, 0, 1)
+        split.addWidget(self.fan_control_panel, 0, 1, alignment=Qt.AlignmentFlag.AlignTop)
         split.setColumnStretch(0, 7)
         split.setColumnStretch(1, 4)
         # Channel-specific actions and the Windows temperature selector are
@@ -1864,12 +1864,7 @@ class DashboardShell(QWidget):
         layout.addWidget(quick)
         layout.addLayout(self._argb_hardware_slot)
 
-        layout.addWidget(_label(
-            "Прев’ю ARGB на лопатях (Головна) моделює надіслані кольори, "
-            "а не фактичну підсвітку. Без даних про колір лопаті показують лише RPM. "
-            "Сірі канали недоступні на цій платі.",
-            "minor", True,
-        ))
+        # Preview provenance stays in tooltips instead of occupying a full row.
         self.studio = ArgbStudioPanel(self.controller)
         self.argb_studio_toggle = self._expandable_panel(
             layout, "Створити власний ефект", self.studio
@@ -2002,6 +1997,17 @@ class DashboardShell(QWidget):
             if self._argb_colors.pop(ch, None) is not None:
                 self.fan_cards[ch]["rotor"].set_strip_preview(None)
         self._refresh_zone_previews()
+
+    def note_argb_state(self, channel: int, mode: int, brightness: int) -> None:
+        if not self.is_connected or self._demo or not self.is_channel_available(channel):
+            return
+        labels = ("Вимкнено", "Статичний колір", "Веселка", "Зовнішній потік",
+                  "Ефект ESP32", "Датчики", "Звук")
+        self._argb_readback[channel] = (f"{labels[mode]} · {round(brightness*100/255)}%", time.monotonic())
+        self._argb_request.pop(channel, None)
+        self._argb_brightness[channel] = brightness
+        if channel == self.zone_box.currentData():
+            self._refresh_argb_owner()
 
     def note_argb_readback(self, channel: int, source: str, active: bool) -> None:
         if not self.is_connected or self._demo or not self.is_channel_available(channel):

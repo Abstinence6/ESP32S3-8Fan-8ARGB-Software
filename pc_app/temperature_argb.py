@@ -52,7 +52,7 @@ class ZoneTemperatureConfig:
             raise ValueError("Duplicate temperature sensors in group")
         if not (0 <= self.low_c < self.high_c <= 125):
             raise ValueError("Invalid temperature range")
-        if not 0 <= self.brightness <= 128:
+        if type(self.brightness) is not int or not 0 <= self.brightness <= 255:
             raise ValueError("Invalid ARGB brightness")
 
     def as_dict(self) -> dict:

@@ -636,6 +636,16 @@ class DashboardSmokeTests(unittest.TestCase):
             send.assert_not_called()
             queue.assert_not_called()
 
+    def test_argb_state_poll_synchronizes_geometry_and_actual_mode(self):
+        shell = self.window.dashboard
+        shell.set_connected(True, "LAN 192.168.1.23")
+        for ch in range(1, 9):
+            self.window.handle_line(f"ARGBZONE CH={ch} MODE=1 BRIGHT=255 LEDS=12")
+        self.window.handle_line("ARGBSTATE_END")
+        self.assertEqual(self.window.led_counts, [12]*8)
+        self.assertIn("Статичний колір", shell._argb_readback[1][0])
+        self.assertEqual(shell._argb_brightness[1], 255)
+
     def test_argb_owner_distinguishes_zone_readback_from_local_evidence(self):
         from unittest.mock import Mock, patch
         shell = self.window.dashboard
@@ -1821,7 +1831,7 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertTrue(widget.readout.text().endswith("%"))
             widget.slider.setValue(0)
             self.assertEqual(widget.value(), 0)
-        for widgets, maximum in ((full_scale, 255), (capped, 128)):
+        for widgets, maximum in ((full_scale, 255), (capped, 255)):
             for widget in widgets:
                 widget.slider.setValue(100)
                 self.assertEqual(widget.value(), maximum)

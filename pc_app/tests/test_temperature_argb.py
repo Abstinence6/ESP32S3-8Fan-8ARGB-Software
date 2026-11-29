@@ -57,8 +57,9 @@ class TemperatureArgbTests(unittest.TestCase):
             ZoneTemperatureConfig(source="cpu", low_c=100, high_c=30)
         with self.assertRaises(ValueError):
             ZoneTemperatureConfig(source="cpu", group_ids=("cpu", "cpu"))
+        self.assertEqual(temperature_color(100, ZoneTemperatureConfig(brightness=255)), (255, 0, 0))
         with self.assertRaises(ValueError):
-            ZoneTemperatureConfig(brightness=255)
+            ZoneTemperatureConfig(brightness=256)
         with self.assertRaises(ValueError):
             ZoneTemperatureConfig(source="s" * 96)
         with self.assertRaises(ValueError):

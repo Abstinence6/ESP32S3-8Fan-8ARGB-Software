@@ -47,7 +47,7 @@ class ArgbStudioPanel(QGroupBox):
         layout.addLayout(row)
         row2 = QHBoxLayout()
         row2.addWidget(QLabel("Яскравість"))
-        self.brightness = BrightnessSlider(maximum=128)  # retain the existing mode limit
+        self.brightness = BrightnessSlider()
         self.brightness.setValue(64)
         row2.addWidget(self.brightness)
         row2.addWidget(QLabel("Швидкість"))
@@ -92,15 +92,12 @@ class ArgbStudioPanel(QGroupBox):
             QMessageBox.warning(self, "ARGB Studio",
                                 "Підключи ESP32 та дочекайся LEDCOUNTS")
             return
-        if self.controller.bridge_checkbox.isChecked():
-            self.controller.bridge_checkbox.setChecked(False)
-        if self.controller.dashboard.native_checkbox.isChecked():
-            self.controller.dashboard.native_checkbox.setChecked(False)
+        self.controller.stop_host_argb(except_source="studio")
         self.started = time.monotonic()
         self.next_zone = 1
         self.active = True
         self.timer.start()
-        self.status.setText("Активний · USB кадри")
+        self.status.setText("Активний · RGB кадри")
 
     def stop(self) -> None:
         self.timer.stop()
@@ -153,7 +150,7 @@ class ArgbStudioPanel(QGroupBox):
                 raise ValueError("Invalid preset")
             self.colors = tuple(tuple(c) for c in colors)
             self.mode.setCurrentText(data["mode"])
-            self.brightness.setValue(max(0, min(128, int(data["brightness"]))))
+            self.brightness.setValue(max(0, min(255, int(data["brightness"]))))
             self.speed.setValue(max(10, min(250, int(data["speed"]))))
             self.scope_all.setChecked(bool(data["all_zones"]))
             self.status.setText("Пресет завантажено")

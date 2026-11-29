@@ -283,6 +283,10 @@ def fetch_temperatures(
             cwd=str(executable.parent), capture_output=True,
             timeout=timeout, check=True, creationflags=flags,
         )
+    except OSError as exc:
+        if isinstance(exc, PermissionError) or getattr(exc, "winerror", None) in (5, 740, 1314):
+            raise RuntimeError(f"NWinfo [{','.join(providers)}]: доступ заборонено. Потрібні права адміністратора / драйвер.") from exc
+        raise
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(
             f"NWinfo [{','.join(providers)}] перевищив час очікування ({timeout:g} с)"

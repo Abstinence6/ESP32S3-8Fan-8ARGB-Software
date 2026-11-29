@@ -89,6 +89,25 @@ def current_task() -> str:
     return "Налаштовано" if result.returncode == 0 else "Не налаштовано"
 
 
+def is_elevated() -> bool:
+    if os.name != "nt":
+        return False
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except (OSError, AttributeError):
+        return False
+
+
+def launch_elevated() -> None:
+    """Request standard UAC; never bypass Windows privilege checks."""
+    exe = packaged_executable()
+    shell = ctypes.windll.shell32
+    shell.ShellExecuteW.restype = ctypes.c_void_p
+    result = shell.ShellExecuteW(None, "runas", exe, None, str(Path(exe).parent), 1)
+    if not result or int(result) <= 32:
+        raise OSError("UAC скасовано або запуск не вдався")
+
+
 def packaged_executable() -> str:
     if not getattr(sys, "frozen", False):
         raise ValueError("Автозапуск доступний для встановленого FanARGBControl.exe")
