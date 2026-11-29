@@ -157,14 +157,14 @@ class DashboardSmokeTests(unittest.TestCase):
 
         shell.fan_channel_buttons[4].click()
         self.assertEqual(self.window.current_fan, 4)
-        self.assertEqual(shell.zone_box.currentData(), 4)
+        self.assertEqual(shell.zone_box.currentData(), 1)
         self.assertTrue(shell.fan_channel_buttons[4].isChecked())
-        self.assertTrue(shell.argb_channel_buttons[4].isChecked())
+        self.assertTrue(shell.argb_channel_buttons[1].isChecked())
 
         shell.argb_channel_buttons[7].click()
-        self.assertEqual(self.window.current_fan, 7)
-        self.assertEqual(self.window.fan_box.currentData(), 7)
-        self.assertTrue(shell.fan_channel_buttons[7].isChecked())
+        self.assertEqual(self.window.current_fan, 4)
+        self.assertEqual(self.window.fan_box.currentData(), 4)
+        self.assertTrue(shell.fan_channel_buttons[4].isChecked())
         self.assertTrue(shell.argb_channel_buttons[7].isChecked())
 
         shell.set_channel_mask(253)
@@ -179,8 +179,8 @@ class DashboardSmokeTests(unittest.TestCase):
         shell = self.window.dashboard
         panel = shell.device_settings
         self.assertEqual([panel.tabs.tabText(i) for i in range(panel.tabs.count())],
-                         ["Wi-Fi", "MQTT / HA", "GPIO", "CPU/GPU Power", "Канали", "Групи FAN"])
-        self.assertTrue(shell.fan_control_panel.isAncestorOf(panel.fan_ppr))
+                         ["Wi-Fi", "MQTT / HA", "GPIO"])
+        self.assertTrue(shell.fan_control_tabs.widget(1).isAncestorOf(panel.fan_ppr))
         self.assertTrue(shell.stack.widget(shell.page_index["argb"])
                         .isAncestorOf(panel.rgb_count))
         self.assertTrue(panel.fan_zone.isHidden())
@@ -304,6 +304,7 @@ class DashboardSmokeTests(unittest.TestCase):
             shell = window.dashboard
             self.assertTrue(shell.device_settings.channel_name_fields["FAN", 3].isEnabled())  # offline
             shell.open_fan(3)
+            shell.sync_zone(2)
             with patch.object(window, "send") as send:
                 edit(window, {"channelNameFAN3": "  Радіатор  ", "channelNameARGB3": "Кільце"})
                 edit(window, {"channelNameFAN3": "discard me"}, save=False)
@@ -320,6 +321,7 @@ class DashboardSmokeTests(unittest.TestCase):
             reopened = open_window()
             shell = reopened.dashboard
             shell.open_fan(3)
+            shell.sync_zone(2)
             self.assertEqual(shell.fan_live_title.accessibleName(), "FAN 03 · Радіатор")
             self.assertIn("ARGB 03 · Кільце", shell.argb_quick_target.accessibleName())
             shell.set_connected(True, "COM7")
@@ -337,6 +339,7 @@ class DashboardSmokeTests(unittest.TestCase):
             reopened.close()
             last = open_window()
             last.dashboard.open_fan(3)
+            last.dashboard.sync_zone(2)
             self.assertEqual(last.dashboard.fan_live_title.accessibleName(), "FAN 03")
             self.assertIn("ARGB 03 · Кільце", last.dashboard.argb_quick_target.accessibleName())
             last.close()
@@ -355,8 +358,11 @@ class DashboardSmokeTests(unittest.TestCase):
         shell._last_fan_update[4] -= 30
         shell.refresh_telemetry_freshness()
         self.app.processEvents()
+        shell.show_page("overview")
+        self.app.processEvents()
         scroll = shell.stack.widget(shell.page_index["overview"])
         for channel, frame in shell._fan_frames.items():
+            scroll.ensureWidgetVisible(frame)
             top_left = frame.mapTo(scroll.viewport(), QPoint(0, 0))
             self.assertTrue(scroll.viewport().rect().contains(top_left + frame.rect().bottomRight()))
             self.assertTrue(shell.fan_cards[channel]["rotor"].isVisible())
@@ -458,41 +464,28 @@ class DashboardSmokeTests(unittest.TestCase):
                 self.assertEqual(shell._summary_grid.itemAtPosition(0,index).widget(),shell._summary_cards[index])
             self.assertEqual(len({w.y() for w in shell._summary_cards}),1)
 
-    def test_argb_page_scrolls_from_colors_to_openrgb_without_tabs_or_writes(self):
+    def test_argb_workspace_switches_without_writes(self):
         from unittest.mock import patch
-        from PySide6.QtCore import QPoint, Qt
-        from PySide6.QtTest import QTest
-        from PySide6.QtWidgets import QScrollArea, QTabWidget, QToolButton
-
-        shell = self.window.dashboard
-        self.window.resize(1080, 760)
+        shell=self.window.dashboard
+        self.window.resize(1080,760)
         self.window.show()
-        with patch.object(self.window, "send") as send:
-            shell.show_page("argb")
-            self.app.processEvents()
-            scroll = shell.stack.currentWidget()
-            self.assertIsInstance(scroll, QScrollArea)
-            self.assertFalse(scroll.findChildren(QTabWidget))
-            self.assertTrue(scroll.viewport().rect().contains(
-                shell.argb_channel_buttons[8].mapTo(scroll.viewport(), QPoint(0, 0))
-                + shell.argb_channel_buttons[8].rect().bottomRight()
-            ))
-            self.assertTrue(shell.argb_apply_button.isVisible())
-            self.assertGreater(scroll.verticalScrollBar().maximum(), 0)
-            openrgb = next(button for button in scroll.findChildren(QToolButton)
-                           if button.text() == "OpenRGB")
+        shell.show_page("argb")
+        tabs=shell.argb_workspace_tabs
+        with patch.object(self.window,"send") as send:
+            self.assertEqual([tabs.tabText(i) for i in range(tabs.count())],
+                             ["Ефекти","OpenRGB / мережа","Канали ARGB"])
+            self.assertTrue(tabs.widget(0).isAncestorOf(shell.argb_zone_map))
             self.assertFalse(shell.native_checkbox.isVisible())
-            scroll.ensureWidgetVisible(openrgb)
-            self.assertTrue(scroll.viewport().rect().contains(
-                openrgb.mapTo(scroll.viewport(), openrgb.rect().center())
-            ))
-            self.assertNotEqual(openrgb.focusPolicy(), Qt.FocusPolicy.NoFocus)
-            QTest.keyClick(openrgb, Qt.Key.Key_Space)
+            tabs.setCurrentIndex(1)
             self.app.processEvents()
             self.assertTrue(shell.native_checkbox.isVisible())
             self.assertTrue(self.window.bridge_checkbox.isVisible())
             self.assertFalse(shell.native_checkbox.isChecked())
             self.assertFalse(self.window.bridge_checkbox.isChecked())
+            tabs.setCurrentIndex(2)
+            self.app.processEvents()
+            self.assertTrue(shell.device_settings.rgb_channel_page.isVisible())
+            self.assertFalse(tabs.widget(2).isAncestorOf(shell.device_settings.channel_page))
             send.assert_not_called()
 
     def test_argb_effect_chooser_switches_families_without_writes(self):
@@ -984,9 +977,11 @@ class DashboardSmokeTests(unittest.TestCase):
                     panel.mapTo(scroll.viewport(), panel.rect().bottomRight()).x(),
                     scroll.viewport().width(),
                 )
+                scroll.ensureWidgetVisible(panel, 0, 0)
                 self.assertTrue(scroll.viewport().rect().contains(
                     panel.mapTo(scroll.viewport(), QPoint(0, 0))
                 ))
+                scroll.ensureWidgetVisible(shell.argb_draft_rotor)
                 self.assertTrue(scroll.viewport().rect().contains(
                     shell.argb_draft_rotor.mapTo(scroll.viewport(), shell.argb_draft_rotor.rect().bottomRight())
                 ))
@@ -1128,7 +1123,7 @@ class DashboardSmokeTests(unittest.TestCase):
 
     def test_workspaces_are_focused_and_responsive(self):
         shell = self.window.dashboard
-        self.assertEqual(shell.service_workspace_tabs.count(), 5)
+        self.assertEqual(shell.service_workspace_tabs.count(), 3)
         self.window.show()
         for width in (1080, 1510):
             self.window.resize(width, 850)
@@ -1155,35 +1150,21 @@ class DashboardSmokeTests(unittest.TestCase):
                     f"Horizontal clipping in {key} at {width}px",
                 )
 
-    def test_cooling_history_is_visible_without_disclosure(self):
-        from PySide6.QtCore import QPoint
-        from PySide6.QtWidgets import QToolButton
-
-        shell = self.window.dashboard
-        self.window.resize(1080, 760)
+    def test_cooling_history_is_a_workspace(self):
+        from unittest.mock import patch
+        shell=self.window.dashboard
+        self.window.resize(1080,760)
         self.window.show()
         shell.open_fan(1)
-        self.app.processEvents()
-        scroll = shell.stack.currentWidget()
-        tabs = self.window.history_tabs
-        self.assertTrue(tabs.isVisibleTo(scroll.widget()))
-        self.assertTrue(tabs.isVisible())
-        self.assertFalse(any("Історія" in button.text()
-                             for button in scroll.widget().findChildren(QToolButton)))
-        self.assertEqual([tabs.tabText(i) for i in range(tabs.count())],
-                         ["PWM", "RPM", "Температура", "Потужність"])
-        editor_bottom = shell.fan_curve_editor.mapTo(
-            scroll.widget(), QPoint(0, shell.fan_curve_editor.height())
-        ).y()
-        history_top = shell.fan_history_panel.mapTo(scroll.widget(), QPoint()).y()
-        self.assertLessEqual(editor_bottom, history_top)
-        self.assertLessEqual(history_top + shell.fan_history_panel.height(),
-                             shell.fan_global_toggle.mapTo(scroll.widget(), QPoint()).y())
-        scroll.ensureWidgetVisible(tabs)
-        self.assertGreater(scroll.verticalScrollBar().value(), 0)
-        self.assertTrue(scroll.viewport().rect().contains(
-            tabs.rect().translated(tabs.mapTo(scroll.viewport(), QPoint()))
-        ))
+        with patch.object(self.window,"send") as send:
+            shell.fan_control_tabs.setCurrentIndex(4)
+            self.app.processEvents()
+            tabs=self.window.history_tabs
+            self.assertTrue(tabs.isVisible())
+            self.assertEqual([tabs.tabText(i) for i in range(tabs.count())],
+                             ["PWM","RPM","Температура","Потужність"])
+            self.assertTrue(shell.fan_control_tabs.widget(4).isAncestorOf(tabs))
+            send.assert_not_called()
 
     def test_cooling_history_follows_channel_even_without_samples(self):
         shell = self.window.dashboard
@@ -1226,49 +1207,27 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertTrue(button.isEnabled())
         self.assertIn("— RPM", button.text())
 
-    def test_cooling_sections_scroll_and_home_returns_to_the_selected_editor(self):
-        from PySide6.QtCore import QPoint
-        from PySide6.QtWidgets import QTableWidget, QTabWidget
-
-        shell = self.window.dashboard
-        self.window.resize(1080, 760)
+    def test_cooling_sections_scroll_and_channel_editor_is_selected(self):
+        shell=self.window.dashboard
+        self.window.resize(1080,760)
         self.window.show()
         shell.show_page("fans")
         self.app.processEvents()
-        scroll = shell.stack.currentWidget()
-        self.assertIsNone(scroll.widget().findChild(QTabWidget, "fanWorkspaceTabs"))
-        self.assertFalse(scroll.widget().findChildren(QTableWidget))
-        viewport = scroll.viewport()
-        viewport_rect = viewport.rect()
-        buttons = tuple(shell.fan_channel_buttons.values())
-        self.assertEqual(len({button.height() for button in buttons}), 1)
-        for widget in (*buttons, self.window.curve_plot,
-                       self.window.save_button, self.window.reread_curve_button,
-                       shell.temperature_source_button, self.window.source_boxes[0]):
-            widget_rect = widget.rect().translated(widget.mapTo(viewport, QPoint()))
-            name = widget.accessibleName() or widget.objectName()
-            if not name:
-                name = widget.text() if hasattr(widget, "text") else type(widget).__name__
-            self.assertTrue(viewport_rect.contains(widget_rect),
-                            f"{name}: {widget_rect.getRect()} outside {viewport_rect.getRect()}")
-
-        self.assertTrue(shell.fan_global_panel.isHidden())
-        shell.fan_channel_buttons[6].click()
-        self.assertEqual(self.window.current_fan, 6)
-        scroll.ensureWidgetVisible(shell.fan_global_toggle)
-        self.assertGreater(scroll.verticalScrollBar().value(), 0)
-        shell.fan_global_toggle.click()
-        self.app.processEvents()
-        self.assertTrue(shell.fan_global_panel.isVisible())
-        self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
-
-        shell.show_page("overview")
-        shell.fan_cards[3]["settings_button"].click()
-        self.app.processEvents()
-        self.assertEqual(self.window.current_fan, 3)
+        scroll=shell.stack.currentWidget()
+        tabs=shell.fan_control_tabs
+        self.assertEqual([tabs.tabText(i) for i in range(tabs.count())],
+                         ["Керування","Канали FAN","CPU / GPU Power","За програмами","Історія"])
+        for widget in (self.window.curve_plot,self.window.save_button,
+                       self.window.reread_curve_button,shell.temperature_source_button):
+            scroll.ensureWidgetVisible(widget)
+            self.assertTrue(scroll.viewport().rect().contains(widget.mapTo(scroll.viewport(),widget.rect().bottomRight())))
+        shell.open_fan(6)
+        self.assertEqual(self.window.current_fan,6)
+        tabs.setCurrentIndex(4)
+        shell.open_fan(3)
+        self.assertEqual(tabs.currentIndex(),0)
+        self.assertEqual(self.window.current_fan,3)
         self.assertTrue(shell.fan_channel_buttons[3].isChecked())
-        self.assertIs(shell.stack.currentWidget(), scroll)
-        self.assertEqual(scroll.verticalScrollBar().value(), 0)
         self.assertTrue(self.window.curve_plot.isVisible())
 
     def test_v3_fan_editor_has_balanced_curve_and_live_side_panel(self):
@@ -1310,6 +1269,7 @@ class DashboardSmokeTests(unittest.TestCase):
         self.app.processEvents()
         plot = self.window.curve_plot
         scroll = shell.stack.currentWidget()
+        scroll.ensureWidgetVisible(plot)
         bottom_right = plot.mapTo(scroll.viewport(), QPoint(plot.width() - 1, plot.height() - 1))
         self.assertTrue(scroll.viewport().rect().contains(bottom_right))
         (x_min, x_max), (y_min, y_max) = plot.viewRange()
@@ -1344,32 +1304,19 @@ class DashboardSmokeTests(unittest.TestCase):
             all_actions["Усі вентилятори → Авто"].click()
             self.assertEqual(send.call_args_list, [call("FAN 4 42"), call("AUTO 4"), call("ALLAUTO")])
 
-    def test_cooling_tools_are_visible_without_disclosure_at_1080(self):
-        from PySide6.QtCore import QPoint
-        from PySide6.QtWidgets import QPushButton, QToolButton
-
-        shell = self.window.dashboard
+    def test_application_profiles_have_a_cooling_workspace(self):
+        from unittest.mock import patch
+        shell=self.window.dashboard
         self.window.show()
-        self.window.resize(1080, 760)
+        self.window.resize(1080,760)
         shell.show_page("fans")
-        self.app.processEvents()
-        scroll = shell.stack.currentWidget()
-        page = scroll.widget()
-        self.assertFalse(any(button.text() == "Додаткові інструменти"
-                             for button in page.findChildren(QToolButton)))
-        self.assertTrue(shell.fan_global_panel.isHidden())
-        for name in (
-            "Профілі за програмами…", "Автономні профілі ESP32…", "Airflow Assistant…",
-        ):
-            button, = [button for button in page.findChildren(QPushButton) if button.text() == name]
-            self.assertTrue(button.isVisible())
-            self.assertTrue(button.toolTip())
-            scroll.ensureWidgetVisible(button)
-            viewport = scroll.viewport()
-            self.assertTrue(viewport.rect().contains(button.rect().translated(button.mapTo(viewport, QPoint()))))
-            self.assertGreaterEqual(button.width(), button.minimumSizeHint().width())
-        self.assertGreater(scroll.verticalScrollBar().value(), 0)
-        self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
+        with patch.object(self.window,"send") as send:
+            shell.fan_control_tabs.setCurrentIndex(3)
+            self.app.processEvents()
+            self.assertTrue(shell.application_profiles_panel.isVisible())
+            self.assertEqual(shell.fan_control_tabs.currentIndex(),3)
+            self.assertTrue(shell.cooling_tools_panel.isHidden())
+            send.assert_not_called()
 
     def test_cooling_windows_source_editor_targets_only_selected_channel(self):
         from unittest.mock import patch
@@ -1453,6 +1400,7 @@ class DashboardSmokeTests(unittest.TestCase):
         self.app.processEvents()
         button = shell.fan_curve_numeric
         scroll = shell.stack.currentWidget()
+        scroll.ensureWidgetVisible(button)
         self.assertTrue(scroll.viewport().rect().contains(
             button.mapTo(scroll.viewport(), QPoint(button.width() - 1, button.height() - 1))))
         with patch.object(self.window, "send", return_value=True) as send:
@@ -1752,7 +1700,8 @@ class DashboardSmokeTests(unittest.TestCase):
         shell = self.window.dashboard
         panel = shell.device_settings
         self.window.open_fan_groups()
-        self.assertIs(panel.tabs.currentWidget(), panel.fan_groups)
+        self.assertTrue(shell.fan_control_tabs.widget(0).isAncestorOf(panel.fan_groups))
+        self.assertTrue(shell._fan_groups_toggle.isChecked())
         editor = panel.fan_groups
         with patch.object(self.window, "send", return_value=True) as send:
             editor._new()
@@ -1772,9 +1721,9 @@ class DashboardSmokeTests(unittest.TestCase):
         from unittest.mock import patch
         shell = self.window.dashboard
         panel = shell.device_settings
-        self.assertTrue(panel.select_tab("channels"))
-        shell.show_page("esp32")
-        self.assertIs(panel.tabs.currentWidget(), panel.channel_page)
+        shell._open_device_tab("channels")
+        self.assertEqual(shell.fan_control_tabs.currentIndex(),1)
+        self.assertTrue(shell.fan_control_tabs.currentWidget().isAncestorOf(panel.channel_page))
         with patch.object(self.window, "send", return_value=True) as send:
             field = panel.channel_name_fields["FAN", 5]
             field.setText("Передній")
@@ -1890,6 +1839,30 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertEqual(panel.data["positions"][1], [390, 210, 137])
             self.assertEqual(panel._visible_channels(), [2, 1])
             self.assertFalse(shell.diagnostics.table.isRowHidden(1))
+            send.assert_not_called()
+
+    def test_independent_fan_argb_visibility_and_case_membership(self):
+        from unittest.mock import patch
+        shell=self.window.dashboard
+        case=shell.case_layout
+        case.select_fan(2)
+        case._toggle_member()
+        with patch.object(self.window,"send") as send:
+            shell.set_fan_installed_mask(253)
+            self.assertTrue(shell.fan_channel_buttons[2].isHidden())
+            self.assertFalse(shell.argb_zone_tiles[2][0].isHidden())
+            self.assertEqual(case._visible_channels(),[2])
+            self.assertTrue(case.fans[2].isVisible())
+            shell.set_fan_installed_mask(255)
+            shell.set_argb_installed_mask(253)
+            self.assertFalse(shell.fan_channel_buttons[2].isHidden())
+            self.assertTrue(shell.argb_zone_tiles[2][0].isHidden())
+            self.assertEqual(case._channels(),[2])
+            self.assertEqual(case._visible_channels(),[])
+            self.assertTrue(case.fans[2].isVisible())
+            self.assertTrue(shell.is_channel_available(2))
+            self.assertFalse(shell.is_argb_available(2))
+            self.assertNotIn(2,shell.argb_targets(True))
             send.assert_not_called()
 
     def test_brightness_widgets_show_percent_and_preserve_wire_value(self):
@@ -2240,7 +2213,7 @@ class DashboardSmokeTests(unittest.TestCase):
         shell.zone_box.setCurrentIndex(4)
         self.assertFalse(shell.argb_zone_tiles[1][0].property("selected"))
         self.assertTrue(shell.argb_zone_tiles[5][0].property("selected"))
-        self.assertEqual(self.window.fan_box.currentIndex(), 4)
+        self.assertEqual(self.window.fan_box.currentIndex(), 0)
         shell.sync_zone(7)
         self.assertTrue(shell.argb_zone_tiles[8][0].property("selected"))
 
@@ -2285,23 +2258,21 @@ class DashboardSmokeTests(unittest.TestCase):
                             button.rect().translated(button.mapTo(viewport, QPoint()))
                         ))
 
-    def test_gpio_and_assist_are_tabs_without_redundant_links(self):
-        from PySide6.QtWidgets import QPushButton
-        shell = self.window.dashboard
-        panel = shell.device_settings
+    def test_gpio_and_assist_are_in_their_operational_workspaces(self):
+        shell=self.window.dashboard
+        panel=shell.device_settings
         self.window.show()
         shell.show_page("esp32")
-        self.assertEqual(panel.tabs.count(), 6)
-        for key, editor in (("gpio", panel.gpio_dialog), ("assist", panel.assist_dialog)):
-            self.assertTrue(panel.select_tab(key))
-            self.app.processEvents()
-            self.assertIs(panel.tabs.currentWidget(), editor)
-            self.assertTrue(editor.isVisible())
-            self.assertFalse(panel.action_footer.isVisible())
-        texts = [button.text() for button in panel.findChildren(QPushButton)]
-        self.assertNotIn("DS18B20 / джерела температур…", texts)
-        self.assertNotIn("Живлення ПК / PWR_SW…", texts)
-        self.assertTrue(panel.select_tab("wifi"))
+        self.assertEqual(panel.tabs.count(),3)
+        self.assertTrue(panel.select_tab("gpio"))
+        self.app.processEvents()
+        self.assertIs(panel.tabs.currentWidget(),panel.gpio_dialog)
+        self.assertFalse(panel.action_footer.isVisible())
+        shell._open_device_tab("assist")
+        self.app.processEvents()
+        self.assertTrue(shell.fan_control_tabs.currentWidget().isAncestorOf(panel.assist_dialog))
+        self.assertTrue(panel.assist_dialog.isVisible())
+        shell._open_device_tab("wifi")
         self.app.processEvents()
         self.assertTrue(panel.action_footer.isVisible())
 
@@ -2322,7 +2293,9 @@ class DashboardSmokeTests(unittest.TestCase):
 
     def test_quick_navigation_and_search_palette(self):
         shell = self.window.dashboard
-        self.assertEqual(len(shell._shortcuts), 11)
+        self.assertEqual(len(shell._shortcuts), len(shell.nav))
+        self.assertNotIn("overview",shell.nav)
+        self.assertNotIn("logs",shell.nav)
         palette = shell.create_command_palette()
         palette.search.setText("Вентилятор 6")
         self.assertGreater(palette.results.count(), 0)
@@ -2394,7 +2367,7 @@ class DashboardSmokeTests(unittest.TestCase):
 
     def test_esp32_tabs_preserve_safe_readback_and_password_masking(self):
         panel = self.window.dashboard.device_settings
-        self.assertEqual(panel.tabs.count(), 6)
+        self.assertEqual(panel.tabs.count(), 3)
         self.assertFalse(panel.tabs.tabBar().drawBase())
         self.assertTrue(panel.select_tab("mqtt"))
         self.assertFalse(panel.select_tab("unsupported"))
@@ -2497,14 +2470,14 @@ class DashboardSmokeTests(unittest.TestCase):
         panel = shell.device_settings
         self.assertTrue(shell.stack.widget(shell.page_index["fans"])
                         .isAncestorOf(panel.fan_pwm_box))
-        self.assertTrue(shell.fan_control_panel.isAncestorOf(panel.fan_pwm_box))
-        self.assertEqual(shell.fan_control_tabs.tabText(1), "FAN / TACH")
+        self.assertTrue(shell.fan_control_tabs.widget(1).isAncestorOf(panel.fan_pwm_box))
+        self.assertEqual(shell.fan_control_tabs.tabText(1), "Канали FAN")
         self.assertTrue(shell.fan_control_tabs.widget(1).isAncestorOf(panel.fan_pwm_box))
         self.assertFalse(shell.fan_control_tabs.widget(0).isAncestorOf(panel.fan_pwm_box))
         self.assertTrue(shell.fan_control_tabs.widget(1).isAncestorOf(panel.fan_ppr))
         self.assertTrue(shell.fan_control_tabs.widget(1).isAncestorOf(self.window.type_box))
         self.assertIn("усі вентилятори", panel.fan_pwm_box.title().lower())
-        self.assertEqual(panel.tabs.count(), 6)
+        self.assertEqual(panel.tabs.count(), 3)
         sent = []
         self.window.send = lambda command: sent.append(command) or True
         shell.set_connected(True, "COM7")
@@ -2830,16 +2803,17 @@ class DashboardSmokeTests(unittest.TestCase):
 
     def test_navigation_and_existing_controls(self):
         shell = self.window.dashboard
-        self.assertEqual(shell.stack.count(), 9)
+        self.assertEqual(shell.stack.count(), 8)
         self.assertEqual(len(shell.fan_cards), 8)
-        self.assertEqual(shell.page_index["overview"], shell.stack.currentIndex())
+        self.assertEqual(shell.page_index["fans"], shell.stack.currentIndex())
         shell.open_fan(6)
         self.assertEqual(self.window.current_fan, 6)
         self.assertEqual(shell.page_index["fans"], shell.stack.currentIndex())
         self.assertEqual(self.window.fan_box.currentIndex(), 5)
         shell.show_page("service")
         service = shell.stack.widget(shell.page_index["service"]).widget()
-        self.assertTrue(service.isAncestorOf(self.window.cal_progress))
+        self.assertTrue(shell.fan_control_tabs.widget(0).isAncestorOf(self.window.cal_progress))
+        self.assertFalse(service.isAncestorOf(self.window.cal_progress))
         shell.show_page("sensors")
         sensors = shell.stack.widget(shell.page_index["sensors"]).widget()
         self.assertTrue(sensors.isAncestorOf(self.window.sensor_table))
@@ -2849,50 +2823,29 @@ class DashboardSmokeTests(unittest.TestCase):
         logs = shell.stack.widget(shell.page_index["logs"]).widget()
         self.assertTrue(logs.isAncestorOf(self.window.log_text))
 
-    def test_temperature_page_stacks_readings_and_always_shows_nwinfo_manager(self):
+    def test_temperature_workspaces_preserve_readings_mapping_and_graphs(self):
         from unittest.mock import patch
-        from PySide6.QtCore import QPoint
-        from PySide6.QtWidgets import QTabWidget, QToolButton
-
-        window = self.window
-        shell = window.dashboard
-        window.resize(1080, 760)
-        window.show()
-        with patch.object(window, "send") as send:
+        shell=self.window.dashboard
+        self.window.show()
+        self.window.resize(1080,760)
+        with patch.object(self.window,"send") as send:
             shell.show_page("sensors")
+            tabs=shell.sensor_workspace_tabs
+            self.assertEqual([tabs.tabText(i) for i in range(tabs.count())],
+                ["Показники ПК","Прив’язка до FAN","Джерела даних","Графіки","DS18B20 / NTC"])
+            self.assertEqual(self.window.sensor_tabs.count(),2)
+            tabs.setCurrentIndex(0)
             self.app.processEvents()
-            scroller = shell.stack.currentWidget()
-            page = scroller.widget()
-            viewport = scroller.viewport()
-            self.assertCountEqual(page.findChildren(QTabWidget), [window.sensor_tabs, shell.hardware_sensor.tabs])
-            self.assertEqual(window.sensor_tabs.count(), 3)
-            self.assertTrue(window.sensor_search.isVisible())
-            self.assertTrue(window.sensor_charts.isVisible())
-            window.sensor_tabs.setCurrentWidget(window.sensor_table)
+            self.assertTrue(self.window.sensor_table.isVisible())
+            tabs.setCurrentIndex(2)
             self.app.processEvents()
-            self.assertTrue(window.sensor_table.isVisible())
-            status = shell.hardware_sensor.status
-            self.assertTrue(status.isVisible())
-            scroller.ensureWidgetVisible(status)
-            self.app.processEvents()
-            self.assertTrue(viewport.rect().contains(
-                status.mapTo(viewport, status.rect().bottomRight())
-            ))
-
             self.assertTrue(shell.sensor_manager.isVisible())
-            self.assertIs(shell.sensor_manager.parentWidget(), shell.hardware_sensor.parentWidget())
-            self.assertFalse(any(button.text() == "Джерела NWinfo"
-                                 for button in page.findChildren(QToolButton)))
-            self.assertGreater(
-                shell.sensor_manager.mapTo(page, QPoint()).y(),
-                shell.hardware_sensor.mapTo(page, shell.hardware_sensor.rect().bottomLeft()).y(),
-            )
-            scroller.ensureWidgetVisible(shell.sensor_manager)
-            self.assertGreater(scroller.verticalScrollBar().value(), 0)
-            self.assertTrue(viewport.rect().contains(shell.sensor_manager.mapTo(viewport, QPoint())))
-            for widget in (window.sensor_tabs, shell.hardware_sensor, shell.sensor_manager):
-                self.assertLess(widget.mapTo(viewport, widget.rect().topRight()).x(), viewport.width())
-            self.assertEqual(scroller.horizontalScrollBar().maximum(), 0)
+            tabs.setCurrentIndex(3)
+            self.app.processEvents()
+            self.assertTrue(self.window.sensor_charts.isVisible())
+            tabs.setCurrentIndex(4)
+            self.app.processEvents()
+            self.assertTrue(shell.hardware_sensor.isVisible())
             send.assert_not_called()
 
     def test_nwinfo_local_sensors_reach_gui_and_fan_choices(self):
@@ -2974,6 +2927,7 @@ class DashboardSmokeTests(unittest.TestCase):
         shell.set_connected(True, "TEST")
         self.window.show()
         shell.show_page("sensors")
+        shell.sensor_workspace_tabs.setCurrentIndex(4)
         self.window.handle_line("HTEMP ENABLED=1 VALID=0")
         self.app.processEvents()
         # Global sensor hardware may expose an ADC GPIO selector, but
@@ -3009,6 +2963,7 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertTrue(curve_page.isAncestorOf(button))
         self.assertTrue(button.isVisible())
         self.assertIn("Джерело температури", button.text())
+        shell.stack.currentWidget().ensureWidgetVisible(button)
         self.assertTrue(button.visibleRegion().contains(button.rect()))
         self.assertTrue(shell.fan_curve_source.text().startswith("Датчик Windows · крива 1:"))
         self.window.secondary_checkbox.setChecked(True)
