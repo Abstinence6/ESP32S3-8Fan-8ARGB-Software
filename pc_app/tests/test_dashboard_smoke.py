@@ -1708,6 +1708,35 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertFalse(panel.ota_download.isEnabled())
         self.assertFalse(shell.maintenance_panel.firmware_path)
 
+    def test_global_profile_capture_uses_wire_state_without_writes(self):
+        from unittest.mock import patch
+        from collections import deque
+        shell=self.window.dashboard
+        op=shell.profile_operation
+        selector=shell.global_fan_profiles
+        shell.set_connected(True,"COM5")
+        shell.set_channel_mask(1)
+        with patch.object(self.window,"port",object()), patch.object(self.window,"send",return_value=True) as send:
+            op.start(selector,"new","Тест")
+            self.assertTrue(op.busy)
+            self.assertEqual(send.call_args.args[0],"STATUS")
+            replies={
+                "STATUS":"CH 1 FAN=40% RPM=900 TEMP=450 MODE=auto SENSOR=ok TYPE=3 FAILSAFE=none",
+                "CURVE? 1":"CURVE 1 25 25 35 35 50 55 65 80 80 100",
+                "CURVE2? 1":"CURVE2 1 25 25 35 35 50 55 65 80 80 100",
+                "CONFIG 1":"CONFIG 1 TYPE=3 PPR=2 CRIT=90 STALL=0 PID=0 DUAL=0 CALIBRATED=1",
+            }
+            for _ in range(8):
+                if not op.busy:break
+                op.observe(replies[send.call_args.args[0]])
+                self.app.processEvents()
+            self.assertFalse(op.busy)
+            saved=selector._profiles["Тест"]
+            self.assertEqual(saved["channels"][0]["mode"],"auto")
+            self.assertEqual(saved["channels"][0]["curve"][0],[25,25])
+            self.assertIsNone(saved["channels"][1])
+            self.assertTrue(all(call.args[0] in replies for call in send.call_args_list))
+
     def test_fan_groups_are_created_directly_on_channel_tiles_without_writes(self):
         from unittest.mock import patch
         shell=self.window.dashboard

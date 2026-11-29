@@ -169,7 +169,7 @@ def validate_snapshot(kind,data):
                 occupied|=g["active"]
                 if g["config"]["boot"]:boot|=mask
             host=data["host"]
-            if not isinstance(host,dict) or host.get("kind") not in ("none","sdk","e131","temperature","studio"):
+            if not isinstance(host,dict) or host.get("kind") not in ("none","sdk","e131","temperature","studio","unmanaged"):
                 raise ValueError("Невідомий власник RGB-потоку")
             result["host"]=studio(host) if host["kind"]=="studio" else {"kind":host["kind"]}
             if host["kind"]=="studio" and len(result["host"]["colors"])!=2:raise ValueError("Потрібно два кольори Studio")
@@ -372,6 +372,7 @@ def rgb_plan(current,desired,targets,cap):
         if not want["channels"][ch-1]:raise ValueError(f"У профілі немає ARGB {ch:02d}")
         merged["channels"][ch-1]=copy.deepcopy(want["channels"][ch-1])
         merged["reactive_slots"][ch-1]=want["reactive_slots"][ch-1]
+    if want["host"]["kind"]=="unmanaged":raise ValueError("Невідомий зовнішній потік неможливо відновити з профілю")
     merged["host"]=copy.deepcopy(want["host"])
     merged["audio_capture"]=want["audio_capture"]
     changed=[]

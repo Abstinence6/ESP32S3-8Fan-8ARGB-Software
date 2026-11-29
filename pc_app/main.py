@@ -933,6 +933,9 @@ class FanArgbWindow(QMainWindow):
                 self.send("VERSION?")
             # PONG alone cannot prove the eight fan statuses are still current.
             self.send("STATUS")
+            # Profile capture owns explicit configuration queries; heartbeat
+            # and live temperature telemetry continue independently.
+            if getattr(getattr(self.dashboard,"profile_operation",None),"busy",False):return
             if getattr(self, "argb_state_supported", False):
                 self.send("ARGBSTATE?")
             else:
@@ -994,6 +997,8 @@ class FanArgbWindow(QMainWindow):
         self.rgb_stream.reset()
         self.tx = None
         self.port = None
+        operation=getattr(self.dashboard,"profile_operation",None)
+        if operation is not None:operation.disconnected()
         self.heartbeat.reset()
         self.read_buffer = ""
         self.led_counts = None
@@ -1143,6 +1148,8 @@ class FanArgbWindow(QMainWindow):
     def handle_line(self, line: str) -> None:
         if not line:
             return
+        operation=getattr(self.dashboard,"profile_operation",None)
+        if operation is not None:operation.observe(line)
         if line.startswith("PONG ") and line[5:].isdigit():
             if self.heartbeat.pending_since is not None:
                 self._remember_confirmed_connection()
@@ -1546,6 +1553,7 @@ class FanArgbWindow(QMainWindow):
         self.send("STATUS")
 
     def _check_automatic_profile(self) -> None:
+        if getattr(getattr(self.dashboard,"profile_operation",None),"busy",False):return
         if not self.port:
             return
         now = time.monotonic()
@@ -2295,6 +2303,7 @@ class FanArgbWindow(QMainWindow):
         self.dashboard._open_device_tab("groups")
 
     def apply_profile(self, *, channels=None, curves_override=None, profile_name=None) -> bool:
+        if getattr(getattr(self.dashboard,"profile_operation",None),"busy",False):return False
         name = profile_name or self.profile_box.currentText()
         selected=tuple(range(1,9)) if channels is None else tuple(channels)
         if not selected or len(set(selected))!=len(selected) or any(type(ch) is not int or not 1<=ch<=8 for ch in selected):
@@ -2459,6 +2468,7 @@ class FanArgbWindow(QMainWindow):
 
     def apply_argb_scene(self, scene_name: str, all_zones: bool = False) -> bool:
         """Apply a lighting-only scene without modifying cooling NVS or fan duty."""
+        if getattr(getattr(self.dashboard,"profile_operation",None),"busy",False):return False
         if not self.port:
             QMessageBox.warning(self, "ARGB", "Спочатку підключи ESP32-S3")
             return

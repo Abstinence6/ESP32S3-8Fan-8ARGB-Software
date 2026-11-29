@@ -24,7 +24,7 @@ from argb_effects import render_effect
 from config_presets import RGB_SCENES
 from profiles import PRESETS
 from application_profiles_ui import ApplicationProfilesDialog
-from profile_bank_ui import GlobalProfileSelector
+from profile_bank_ui import GlobalProfileSelector, ProfileOperation
 from fan_groups_ui import FanGroupBoard
 from native_effects_ui import NativeEffectsPanel
 from native_effects_protocol import MODES as NATIVE_ARGB_MODES
@@ -456,6 +456,7 @@ class DashboardShell(QWidget):
             calibration_box, hardware_rgb, config_files,
             preset_row, diagnostic_row, log_box,
         )
+        self.profile_operation=ProfileOperation(self)
         self._rotor_last = time.monotonic()
         self._rotor_timer = QTimer(self)
         self._rotor_timer.setInterval(50)
