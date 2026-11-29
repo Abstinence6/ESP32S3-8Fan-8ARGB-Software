@@ -12,6 +12,26 @@ except ImportError:
 LAYOUTS = ("Віртуальна стрічка", "Дзеркально", "Зсув фази", "Послідовно",
            "Парні / непарні", "Назустріч", "Від центру", "До центру")
 KEY = "caseLayoutV1"
+INSTALLED_KEY = "installedChannelMaskV1"
+
+def validate_installed_mask(value):
+    """Eight local presence bits. Not a firmware GPIO or power mask."""
+    if type(value) is int:
+        mask = value
+    elif isinstance(value, str) and value.isascii() and value.isdecimal() and len(value) <= 3:
+        mask = int(value)
+    else:
+        raise ValueError("Invalid installed channel mask")
+    if not 0 <= mask <= 255:
+        raise ValueError("Invalid installed channel mask")
+    return mask
+
+def load_installed_mask(settings):
+    try:
+        return validate_installed_mask(settings.value(INSTALLED_KEY, 255))
+    except (ValueError, TypeError):
+        return 255
+
 DEFAULT_POSITIONS = ((510,95,0),(510,195,0),(510,295,0),(140,80,0),
                      (245,80,0),(350,80,0),(90,190,0),(350,320,0))
 

@@ -633,6 +633,7 @@ class FanArgbWindow(QMainWindow):
             scenes=RGB_SCENES.keys(),
         )
         self.setCentralWidget(self.dashboard)
+        self.dashboard._apply_channel_masks()
         self.dashboard.set_bridge_state(False)
         for ch, box in enumerate(self.source_boxes, start=1):
             self.dashboard.set_fan_source(ch, box.currentText())
@@ -1367,8 +1368,8 @@ class FanArgbWindow(QMainWindow):
             return
         connected = "підключено" if self.port else "відключено"
         recent = len(self.temperatures)
-        problems = sum(1 for fan in self.fan_status.values()
-                       if fan.fault or not fan.fresh)
+        problems = sum(1 for ch, fan in self.fan_status.items()
+                       if self.dashboard.is_channel_installed(ch) and (fan.fault or not fan.fresh))
         self.tray_icon.setToolTip(
             f"FanARGB · ESP {connected}\n"
             f"Температурних датчиків: {recent}\n"

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QTimer, Signal
 from PySide6.QtWidgets import (
-    QFileDialog, QGroupBox, QHBoxLayout, QLabel, QPushButton, QTableWidget,
+    QFileDialog, QGroupBox, QHBoxLayout, QLabel, QPushButton, QTableWidget, QCheckBox,
     QTableWidgetItem, QVBoxLayout, QHeaderView,
 )
 try:
@@ -23,6 +23,7 @@ class DiagnosticPanel(QGroupBox):
         super().__init__("Автодіагностика · тільки читання")
         self.controller = controller
         self.records = {}
+        self.installed_mask = 255
         root = QVBoxLayout(self)
         line = QHBoxLayout()
         self.label = QLabel("Перевірка не виконувалася")
@@ -38,6 +39,10 @@ class DiagnosticPanel(QGroupBox):
         bundle.clicked.connect(self.export_bundle)
         line.addWidget(bundle)
         root.addLayout(line)
+        self.show_all = QCheckBox("Усі фізичні канали · сервіс")
+        self.show_all.setToolTip("Діагностика завжди читає всі канали; ця опція показує також приховані.")
+        self.show_all.toggled.connect(lambda _: self._refresh_rows())
+        root.addWidget(self.show_all)
         self.table = QTableWidget(8, 9)
         self.table.setHorizontalHeaderLabels(
             ["Канал", "PWM", "RPM", "TACH", "Джерело", "Вік, мс", "Fail-safe", "Оцінка", "Fan Health"]
@@ -62,6 +67,24 @@ class DiagnosticPanel(QGroupBox):
         self.poll_timer.timeout.connect(self.refresh)
         self.poll_timer.start(15000)
 
+    def set_installed_mask(self, mask):
+        self.installed_mask = mask
+        self.show_all.setVisible(mask != 255)
+        self._refresh_rows()
+
+    def _refresh_rows(self):
+        mask = 255 if self.show_all.isChecked() else self.installed_mask
+        for i in range(8):
+            self.table.setRowHidden(i, not bool(mask & (1 << i)))
+        if self.records:
+            self._summary()
+
+    def _summary(self):
+        mask = 255 if self.show_all.isChecked() else self.installed_mask
+        records = [r for ch, r in self.records.items() if mask & (1 << (ch-1))]
+        count = sum(bool(r.fault or not r.fresh) for r in records)
+        self.label.setText(f"Перевірено {len(records)}/{mask.bit_count()} · проблемні канали: {count}")
+
     def refresh(self) -> None:
         if self.controller.port:
             self.records.clear()
@@ -71,8 +94,7 @@ class DiagnosticPanel(QGroupBox):
         health = parse_health(line)
         if health is None:
             if line == "HEALTH_END":
-                count = sum(bool(r.fault or not r.fresh) for r in self.records.values())
-                self.label.setText(f"Перевірено {len(self.records)}/8 · проблемні канали: {count}")
+                self._summary()
                 return True
             return False
         self.records[health.channel] = health
