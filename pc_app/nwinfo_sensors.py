@@ -50,6 +50,7 @@ _TEMPERATURE_INDEXED = re.compile(
     re.IGNORECASE,
 )
 _PROVIDERS = ("CPU", "GPU", "SMART", "DIMM", "INTEL", "ZEN", "DISK")
+_ELEVATED_PROVIDERS = frozenset({"CPU", "DIMM", "INTEL", "ZEN"})
 
 @dataclass(frozen=True)
 class HardwareMetric:
@@ -359,6 +360,10 @@ def _fetch_nwinfo(timeout, providers, *, no_driver=False) -> SensorBatch:
     return SensorBatch(parse_nwinfo_temperatures(data), parse_nwinfo_metrics(data))
 
 
+def _fetch_standard_cpu_metrics() -> SensorBatch:
+    return SensorBatch(metrics=_standard_windows_metrics(("CPU",)))
+
+
 class NwinfoSensorSampler:
     """Asynchronous, independent CPU/GPU/SMART probes.
 
@@ -398,6 +403,17 @@ class NwinfoSensorSampler:
         self._ever_valid = False
         self._closed = False
         self.problems: dict[str, str] = {}
+        self._helper_readings: list[TemperatureSensor] = []
+        self._helper_metrics: list[HardwareMetric] = []
+        self._helper_problem = ""
+        self._helper_connected = False
+        self._helper_client = None
+        if self.unprivileged:
+            try:
+                from .sensor_helper import SensorHelperClient
+            except ImportError:
+                from sensor_helper import SensorHelperClient
+            self._helper_client = SensorHelperClient()
 
     def set_enabled(self, providers: set[str]) -> None:
         """User-managed sensor sources. Disabled sources cannot supply stale data."""
@@ -417,6 +433,22 @@ class NwinfoSensorSampler:
         self._failures.clear()
         for p in self._active_providers:
             self._next_scan[p] = 0.0
+
+    def _fresh_temperature_sensors(self, now: float | None = None) -> list[TemperatureSensor]:
+        now = time.monotonic() if now is None else now
+        normal = [sensor for stamp, values in self._latest.values()
+                  if 0 <= now - stamp < self._max_age for sensor in values]
+        helper = [sensor for sensor in self._helper_readings
+                  if sensor.sensor_id.split("/", 2)[1].upper() in self._active_providers]
+        return [*normal, *helper]
+
+    def _fresh_metrics(self, now: float | None = None) -> list[HardwareMetric]:
+        now = time.monotonic() if now is None else now
+        normal = [metric for stamp, values in self._metric_latest.values()
+                  if 0 <= now - stamp < self._max_age for metric in values]
+        helper = [metric for metric in self._helper_metrics
+                  if metric.sensor_id.split("/", 2)[1].upper() in self._active_providers]
+        return [*normal, *helper]
 
     @property
     def active_providers(self) -> tuple[str, ...]:
@@ -490,7 +522,35 @@ class NwinfoSensorSampler:
                 self.problems[provider] = str(exc)
                 self._next_scan[provider] = now + self._backoff(provider)
 
+        if self.unprivileged and self._helper_client is not None:
+            try:
+                helper_batch = self._helper_client.snapshot()
+                self._helper_readings = [
+                    item for item in helper_batch
+                    if item.sensor_id.split("/", 2)[1].upper() in self._active_providers
+                ]
+                self._helper_metrics = [
+                    item for item in helper_batch.metrics
+                    if item.sensor_id.split("/", 2)[1].upper() in self._active_providers
+                ]
+                self._helper_problem = ""
+                self._helper_connected = True
+                self.problems.pop("HELPER", None)
+            except Exception as exc:
+                self._helper_readings.clear()
+                self._helper_metrics.clear()
+                self._helper_problem = str(exc)
+                self._helper_connected = False
+                if any(provider in self._active_providers for provider in _ELEVATED_PROVIDERS):
+                    self.problems["HELPER"] = self._helper_problem
+                else:
+                    self.problems.pop("HELPER", None)
+
         for provider in self._active_providers:
+            if self.unprivileged and provider in _ELEVATED_PROVIDERS:
+                if provider == "CPU" and provider not in self._inflight:
+                    self._inflight[provider] = self._executor.submit(_fetch_standard_cpu_metrics)
+                continue
             if provider not in self._inflight and now >= self._next_scan[provider]:
                 self._inflight[provider] = self._executor.submit(
                     fetch_temperatures,
@@ -498,12 +558,7 @@ class NwinfoSensorSampler:
                     (provider,),
                 )
 
-        fresh = [
-            sensor
-            for stamp, values in self._latest.values()
-            if 0 <= now - stamp < self._max_age
-            for sensor in values
-        ]
+        fresh = self._fresh_temperature_sensors(now)
         if fresh:
             return SensorBatch(sorted(fresh, key=lambda s: s.name.casefold()),
                                require_cpu_for_cooling=self.unprivileged)
@@ -520,12 +575,17 @@ class NwinfoSensorSampler:
             return []
         now = getattr(self, "_last_poll_at", time.monotonic())
         return sorted(
-            (metric for stamp, values in self._metric_latest.values()
-             if 0 <= now - stamp < self._max_age for metric in values),
+            self._fresh_metrics(now),
             key=lambda item: (item.kind, item.name.casefold()),
         )
 
+    @property
+    def helper_connected(self) -> bool:
+        return self._helper_connected and not self._helper_problem
+
     def close(self) -> None:
         self._closed = True
+        self._helper_readings.clear()
+        self._helper_metrics.clear()
         if self._owns_executor:
             self._executor.shutdown(wait=False, cancel_futures=True)

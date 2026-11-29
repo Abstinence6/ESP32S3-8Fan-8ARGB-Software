@@ -145,10 +145,12 @@ jobs:
       - name: Build verified NWinfo user-mode sensor engine
         shell: pwsh
         run: ./pc_app/prepare_nwinfo.ps1 -OutputDirectory dist/nwinfo
+      - name: Build protected sensor helper payload
+        run: python -m PyInstaller --clean --noconfirm --onedir --windowed --paths pc_app --add-data "dist/nwinfo;nwinfo" --name SensorHelper pc_app/sensor_helper_entry.py
       - name: Build standalone Windows EXE
-        run: python -m PyInstaller --clean --noconfirm --windowed --onefile --paths pc_app --add-data "dist/nwinfo;nwinfo" --collect-all esptool --name FanARGBControl pc_app/main.py
+        run: python -m PyInstaller --clean --noconfirm --windowed --onefile --paths pc_app --add-data "dist/nwinfo;nwinfo" --add-data "dist/SensorHelper;SensorHelper" --collect-all esptool --name FanARGBControl pc_app/main.py
       - name: Verify bundled modules and NWinfo
-        run: python pc_app/verify_windows_bundle.py dist/FanARGBControl.exe
+        run: python pc_app/verify_windows_bundle.py dist/FanARGBControl.exe dist/SensorHelper
       - name: Package Windows release
         shell: pwsh
         run: |

@@ -142,6 +142,25 @@ reading, preserving ESP safety. Explicit GPU-only routes remain possible.
 No temperature is invented or replaced by an ACPI/WMI thermal-zone guess.
 The LHM/HWiNFO/GPU-Z providers remain disabled.
 
+### Optional elevated sensor helper
+
+On **Датчики → Менеджер джерел NWinfo**, choose **Встановити помічник (UAC)**
+once to install the separate `SensorHelper` package under a protected Program
+Files directory and register it at the current user's logon. Approve UAC for
+the same Windows account that runs FanARGBControl. The GUI and headless agent
+continue to run without elevation and receive only read-only sensor snapshots
+over a current-user local socket. The helper does not accept fan, firmware,
+GPIO or arbitrary commands and does not run as SYSTEM.
+
+The helper can make CPU/MSR, DIMM and supported Intel/AMD platform sensors
+available when Windows and the hardware expose them. It cannot bypass blocked
+or incompatible drivers, missing sensors, or Windows security policy. Setup,
+updates and removal require explicit UAC approval; a normal app launch does
+not. The helper starts at user logon, so it is not active before that account
+signs in. If it is stopped or its readings become stale, those readings are
+removed; the existing ESP32 temperature watchdog returns AUTO fans to their
+safe full-power fallback.
+
 Connect the **COM port** of the ESP32-S3 at **921600 baud**, or select
 **LAN / Wi-Fi** and enter its IPv4 address (LAN API 2, no key or pairing).
 See [LAN control and trusted-network restrictions](../docs/LAN_CONTROL.md). The GUI reads all eight stored fan curves, displays current duty/RPM and gives each fan a temperature sensor selector. The default selector is MAX of all available temperatures; an individual CPU, GPU, motherboard or disk sensor may be selected instead. Select a fan on the right and **drag the five dots** to edit the temperature/PWM curve. Click **Save curve in ESP** to store it in flash (NVS).

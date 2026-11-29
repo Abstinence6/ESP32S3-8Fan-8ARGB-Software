@@ -3,7 +3,7 @@
 This catches builds that pass unit tests but fail at runtime with
 "ModuleNotFoundError: No module named 'monitor'" after PyInstaller packaging.
 
-Usage: python pc_app/verify_windows_bundle.py dist/FanARGBControl.exe
+Usage: python pc_app/verify_windows_bundle.py dist/FanARGBControl.exe dist/SensorHelper
 """
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ REQUIRED = frozenset({
     "github_updates", "github_update_ui", "_release_version", "lan_ota", "lan_ota_ui", "case_layout", "case_layout_ui", "lan_control", "lan_control_ui", "game_sync", "game_sync_ui",
     "tray_monitor", "serial_tx", "port_recovery", "tach_health",
     "telemetry_store", "openrgb_native", "device_config_protocol", "device_settings_ui",
-    "diagnostics", "diagnostics_ui", "sensor_manager_ui",
+    "diagnostics", "diagnostics_ui", "sensor_manager_ui", "sensor_helper",
 })
 MAGIC = b"MEI\x0c\x0b\x0a\x0b\x0e"
 COOKIE = struct.Struct("!8sIIII64s")
@@ -95,8 +95,8 @@ def bundled_files(executable: Path) -> set[str]:
 
 
 def main() -> int:
-    if len(sys.argv) != 2:
-        print("Usage: verify_windows_bundle.py <path-to-FanARGBControl.exe>", file=sys.stderr)
+    if len(sys.argv) != 3:
+        print("Usage: verify_windows_bundle.py <path-to-FanARGBControl.exe> <path-to-SensorHelper-folder>", file=sys.stderr)
         return 2
     modules = bundled_modules(Path(sys.argv[1]))
     missing = sorted(REQUIRED - modules)
@@ -107,7 +107,27 @@ def main() -> int:
     if not any(x.endswith("/nwinfo.exe") or x == "nwinfo.exe" for x in entries):
         print("FAIL: NWinfo sensor engine is missing from Windows EXE", file=sys.stderr)
         return 1
-    print("PASS: All project modules and NWinfo sensor executable bundled.")
+    helper_embedded = any(x.endswith("/sensorhelper/sensorhelper.exe") for x in entries)
+    if not helper_embedded:
+        print("FAIL: Protected sensor helper payload is missing from Windows EXE", file=sys.stderr)
+        return 1
+    if not any(x.endswith("qt6network.dll") for x in entries):
+        print("FAIL: Qt Network runtime is missing from Windows EXE", file=sys.stderr)
+        return 1
+    if not any(x.endswith("/qtnetwork.pyd") for x in entries):
+        print("FAIL: PySide6 QtNetwork module is missing from Windows EXE", file=sys.stderr)
+        return 1
+    helper_root = Path(sys.argv[2])
+    helper_files = {path.name.casefold() for path in helper_root.rglob("*") if path.is_file()}
+    missing_helper = sorted({"sensorhelper.exe", "nwinfo.exe", "qtnetwork.pyd", "qt6network.dll"} - helper_files)
+    if missing_helper:
+        print("FAIL: Sensor helper package is missing: " + ", ".join(missing_helper), file=sys.stderr)
+        return 1
+    helper_exe = helper_root / "SensorHelper.exe"
+    if not helper_exe.is_file():
+        print("FAIL: SensorHelper.exe missing from onedir root", file=sys.stderr)
+        return 1
+    print("PASS: GUI modules, NWinfo, and protected sensor helper payload bundled.")
     return 0
 
 
