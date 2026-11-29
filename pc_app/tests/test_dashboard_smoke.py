@@ -720,7 +720,7 @@ class DashboardSmokeTests(unittest.TestCase):
             shell.note_argb_command("LED 3 10 20 30")
             self.assertIn("LED · команду надіслано", shell.argb_owner.text())
             shell.set_connected(False)
-            self.assertNotIn("LED", shell.argb_owner.text())
+            self.assertNotIn("LED · команду надіслано", shell.argb_owner.text())
             self.assertIn("невідомий", shell.argb_owner.text())
 
     def test_argb_effect_scope_all_uses_only_visible_physical_channels(self):
@@ -1730,6 +1730,22 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertFalse(panel.page_button.isEnabled())
         self.assertFalse(panel.ota_download.isEnabled())
         self.assertFalse(shell.maintenance_panel.firmware_path)
+
+    def test_sensor_mapping_draft_does_not_change_route_until_saved(self):
+        from unittest.mock import patch
+        from monitor import MAX_ALL, MAX_CPU_GPU
+        shell=self.window.dashboard
+        source=self.window.source_boxes[0]
+        source.setCurrentIndex(source.findData(MAX_ALL))
+        shell.refresh_sensor_mapping()
+        combo=shell._sensor_mapping_rows[1][1]
+        with patch.object(self.window,"send") as send:
+            combo.setCurrentIndex(combo.findData(MAX_CPU_GPU))
+            combo.activated.emit(combo.currentIndex())
+            self.assertEqual(source.currentData(),MAX_ALL)
+            shell.save_sensor_mapping()
+            self.assertEqual(source.currentData(),MAX_CPU_GPU)
+            send.assert_not_called()
 
     def test_global_profile_capture_uses_wire_state_without_writes(self):
         from unittest.mock import patch

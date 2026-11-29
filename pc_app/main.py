@@ -335,6 +335,13 @@ class FanArgbWindow(QMainWindow):
         self.manual_pwm_panel.hide()
         controls.addWidget(QLabel("Джерело температури"))
         controls.addWidget(self.fan_source_stack)
+        self.fan_source_stack.hide()
+        self._inline_source_drafts={}
+        self.fan_source_draft=QComboBox()
+        self.fan_source_draft.setAccessibleName("Джерело температури вибраного FAN")
+        self.fan_source_draft.activated.connect(
+            lambda index:self._inline_source_drafts.__setitem__(self.current_fan,self.fan_source_draft.itemData(index)))
+        controls.addWidget(self.fan_source_draft)
         group_edit = QPushButton("Датчики для кривої…")
         group_edit.setToolTip("Вибрати датчики групи цього вентилятора для AVG, MAX або зваженого AVG.")
         group_edit.clicked.connect(self.edit_sensor_group)
@@ -1759,12 +1766,16 @@ class FanArgbWindow(QMainWindow):
             box.blockSignals(False)
             box.setToolTip(box.currentText())
             self.dashboard.set_fan_source(ch, box.currentText())
+        self.sync_inline_source()
+        self.dashboard.refresh_sensor_mapping()
 
     def source_changed(self, ch: int) -> None:
         box = self.source_boxes[ch - 1]
         box.setToolTip(box.currentText())
         self.settings.setValue(f"source{ch}", box.currentData())
         self.dashboard.set_fan_source(ch, box.currentText())
+        self.sync_inline_source()
+        self.dashboard.refresh_sensor_mapping()
 
     def _update_secondary_box(self) -> None:
         if not hasattr(self, "secondary_source_box"):
@@ -2498,7 +2509,27 @@ class FanArgbWindow(QMainWindow):
         self._disable_auto_for_manual_change()
         self.send(f"FAN {self.current_fan} {value}")
 
+    def sync_inline_source(self):
+        if not hasattr(self,"fan_source_draft"):return
+        ch=self.current_fan
+        actual=self.source_boxes[ch-1]
+        selected=self._inline_source_drafts.get(ch,actual.currentData())
+        choices=[(actual.itemText(i),actual.itemData(i)) for i in range(actual.count())]
+        draft=self.fan_source_draft
+        previous=draft.blockSignals(True)
+        if choices!=[(draft.itemText(i),draft.itemData(i)) for i in range(draft.count())]:
+            draft.clear()
+            for label,value in choices:draft.addItem(label,value)
+        idx=draft.findData(selected)
+        draft.setCurrentIndex(idx if idx>=0 else draft.findData(actual.currentData()))
+        draft.blockSignals(previous)
+
     def save_inline_source(self):
+        box=self.source_boxes[self.current_fan-1]
+        index=box.findData(self.fan_source_draft.currentData())
+        if index<0:return
+        self._inline_source_drafts.pop(self.current_fan,None)
+        box.setCurrentIndex(index)
         self.source_changed(self.current_fan)
         self.settings.sync()
         self.dashboard.fan_curve_status.setText("Джерело температури збережено на ПК")
