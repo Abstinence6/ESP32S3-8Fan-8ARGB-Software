@@ -1,5 +1,7 @@
 # ESP32-S3 8-Fan / 8-ARGB Controller
 
+**Current distribution: N16R8 PROTOTYPE-R2 with DC PWM enabled.** The user's prototype power stage is reported verified. Only this 8-channel GPIO map is built and packaged automatically. GPIO17=PWM2, GPIO11=TACH2, GPIO18=ARGB2, GPIO8=ARGB7. The Windows companion and [prototype instructions](docs/N16R8_PROTOTYPE.md) apply to this target. Historical PCB/recovery builds remain available by explicit environment selection but are not distributed by routine CI. Physical validation applies to the user's tested hardware only.
+
 ## ESP32-S3 settings are managed from Windows (v8)
 
 Open the **ESP32** page in `FanARGBControl.exe` to read, change, save
@@ -48,9 +50,9 @@ See [PWM frequency protocol](docs/PROTOCOL.md#runtime-fan-pwm-frequency).
 1. Open the folder in VS Code with the PlatformIO extension.
 2. Review `include/BoardConfig.h` and `docs/WIRING.md` before connecting anything.
 3. Adjust `kArgbLedCounts[]` (default 30 on every output).
-4. Build: `pio run -e esp32s3`.
+4. Build the current R2 DC image: `pio run`.
 5. Optional host smoke test: `./test/native/run.sh` (Linux/macOS or WSL with g++).
-6. Upload: `pio run -e esp32s3 -t upload`.
+6. Upload to the confirmed R2 prototype: `pio run -t upload` (verify matching active slot and partition map first; use the merged FULL package for initial recovery).
 7. Open serial monitor: `pio device monitor -b 921600`.
 
 The default `Serial` uses the USB-to-UART bridge. If this bridge is broken,
@@ -59,8 +61,7 @@ connector instead (GPIO19 D- / GPIO20 D+). The native version uses Arduino
 hardware USB CDC + JTAG (`ARDUINO_USB_CDC_ON_BOOT=1`,
 `ARDUINO_USB_MODE=1`), preserves the existing commands, 921600-baud Windows
 client, GPIO mapping, and all fan protection. It can be flashed directly
-through the chip's ROM download mode without the USB-UART bridge. GitHub
-Actions produces a separate `ESP32S3-8Fan-8ARGB-native-USB-CDC` artifact.
+through the chip's ROM download mode without the USB-UART bridge. This is a historical explicit build; routine GitHub Actions only packages the R2 DC prototype.
 
 **Do not connect a visibly burnt/shorted board to the PC** until you have
 checked 5 V, 3.3 V and USB power rails for shorts. Disconnect 12 V fan power
@@ -365,9 +366,9 @@ Details: [offline profiles](docs/OFFLINE_PROFILES.md),
 an externally qualified fail-ON 12 V power stage. Never enable below-100%
 2/3-pin DC PWM before physical testing, even if all CI tests pass.
 
-## Single-file operational ESP32-S3-N16R8 Native USB firmware
+## Historical single-file ESP32-S3-N16R8 Native USB firmware
 
-The standard `esp32s3_n16r8_native_usb` image runs all eight logical fan and ARGB channels with all existing safety mechanisms. FAN2 PWM/TACH and ARGB2 use GPIO11/8/17 instead of PSRAM GPIO35/36/37. `VERSION?` reports `CHMASK=255`. GitHub Actions generates
+The standard `esp32s3_n16r8_native_usb` image runs all eight logical fan and ARGB channels with all existing safety mechanisms. FAN2 PWM/TACH and ARGB2 use GPIO11/8/17 instead of PSRAM GPIO35/36/37. `VERSION?` reports `CHMASK=255`. The historical build used
 `ESP32S3-N16R8-NativeUSB-FULL.bin` for one-file flashing at 0x0, including
 bootloader, partitions, OTA boot_app0 and application. **Important: merged
 flashing will erase NVS settings inside the padded flash gap.**
@@ -389,7 +390,6 @@ and [authenticated LAN console](docs/LAN_CONTROL.md).
 ### Separate N16R8 prototype wiring
 
 For the user-confirmed perfboard prototype R2 (PWM2 GPIO17, TACH2 GPIO11,
-ARGB2 GPIO18, ARGB7 GPIO8), select `esp32s3_n16r8_native_usb_prototype`.
-The existing PCB and standard N16R8 environments are unchanged. A separately
-named DC-validated build is available only for qualified power hardware.
+ARGB2 GPIO18, ARGB7 GPIO8), the default environment is `esp32s3_n16r8_native_usb_prototype_dc_validated`.
+Only `ESP32S3-N16R8-PROTOTYPE-R2` is uploaded by routine firmware CI. It contains `ESP32S3-N16R8-PROTOTYPE-R2-DC-VALIDATED-FULL.bin` for USB full flashing at 0x0 and `firmware.bin` for application-only OTA. The old PCB and locked environments remain in source but are not automatically built or released.
 See [prototype pin map and flashing](docs/N16R8_PROTOTYPE.md).

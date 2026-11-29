@@ -89,5 +89,22 @@ class N16R8ValidatedDcBuildTests(unittest.TestCase):
         self.assertNotIn("FANARGB_N16R8_PROTOTYPE", pio["env:esp32s3_n16r8_native_usb"]["build_flags"])
 
 
+class CurrentPrototypeDistributionTests(unittest.TestCase):
+    def test_only_current_prototype_is_default_and_packaged(self):
+        env = "esp32s3_n16r8_native_usb_prototype_dc_validated"
+        pio = configparser.ConfigParser(interpolation=None)
+        pio.read(ROOT / "platformio.ini")
+        self.assertEqual(pio["platformio"]["default_envs"].strip(), env)
+        build = (ROOT / ".github/workflows/build.yml").read_text()
+        self.assertEqual(build.count("actions/upload-artifact@"), 1)
+        self.assertEqual([line.strip() for line in build.splitlines() if "pio run -e " in line],
+                         ["pio run -e " + env])
+        self.assertIn("name: ESP32S3-N16R8-PROTOTYPE-R2", build)
+        release = (ROOT / ".github/workflows/release.yml").read_text()
+        self.assertEqual([line.strip() for line in release.splitlines() if "pio run -e " in line],
+                         ["pio run -e " + env])
+        self.assertIn("ESP32S3-N16R8-PROTOTYPE-R2-firmware.zip", release)
+
+
 if __name__ == "__main__":
     unittest.main()

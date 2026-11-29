@@ -15,9 +15,12 @@ GPIO46 is not used. Native USB GPIO19/20 remain dedicated to USB.
 | 7 | 10 | 9 | 8 |
 | 8 | 14 | 13 | 12 |
 
-Build: `pio run -e esp32s3_n16r8_native_usb_prototype`.
-The separate `esp32s3_n16r8_native_usb_prototype_dc_validated` build allows
-partial supply-PWM only after the existing physical power-stage validation.
+Current build: `pio run` (default `esp32s3_n16r8_native_usb_prototype_dc_validated`).
+The user reports the prototype power stage is verified. DC supply PWM is enabled
+at 1000 Hz by default; existing thermal, tach and hardware safeguards remain.
+Routine CI uploads exactly one firmware artifact: `ESP32S3-N16R8-PROTOTYPE-R2`.
+The package includes the full USB BIN and standalone `firmware.bin` for OTA.
+The locked and historical PCB environments are retained only for explicit maintenance builds.
 GPIO17 is PWM2 and GPIO18 is ARGB2; neither is an NTC or DS18B20 input. No spare permitted internal ADC
 input remains with this exact map. Disable any previous GPIO18 NTC before
 rewiring or commissioning the prototype. Use a suitable external ADC or
@@ -25,7 +28,7 @@ reassign other signals only after separate hardware review.
 
 Use the **PROTOTYPE-R2** artifact, not the standard N16R8/PCB image.
 For first installation, with the PC off and external circuits isolated,
-back up configuration and flash the appropriate PROTOTYPE-R2-FULL.bin at 0x0
+back up configuration and flash `ESP32S3-N16R8-PROTOTYPE-R2-DC-VALIDATED-FULL.bin` at 0x0
 (overwrites NVS). A plain application-only write is appropriate only with
 verified matching partition/active slot, not as a blind update.
 
@@ -34,11 +37,10 @@ inherit or overwrite the PCB's saved pin map when preserving NVS. GPIO FACTORY
 restores the prototype defaults; subsequent custom GPIO edits remain
 reboot-only and validated. Firmware reports N16R8_PROTOTYPE=1 PROTO_REV=2. The Windows
 GPIO dialog reads this capability and uses the matching factory values.
-OTA targets N16R8-PROTO2-LOCKED and N16R8-PROTO2-DC are distinct from the
+The current OTA target N16R8-PROTO2-DC is distinct from the
 previous standard N16R8-R2 and R1 prototype targets. Switch from the old map over USB using the corrected FULL image to reset NVS; configure the OTA key again. The first switch to prototype must be
 done over USB; later OTA must use the matching prototype application BIN.
-The standard GitHub Releases downloader still selects standard firmware;
-download prototype artifacts explicitly from the CI build.
+Future paired GitHub Releases use `ESP32S3-N16R8-PROTOTYPE-R2-firmware.zip` and the Windows updater validates the R2 DC target, complete GPIO map and image marker. Older release packages are rejected. Existing releases are not modified; obtain the current EXE and firmware from successful CI until a new versioned release is published.
 
 No PCB files, standard/legacy board routing, thermal logic, PWM polarity,
 or protection behavior are changed. Verify all physical connections and

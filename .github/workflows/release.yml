@@ -34,52 +34,53 @@ jobs:
           python -m compileall -q pc_app
       - name: Install PlatformIO
         run: python -m pip install --upgrade platformio
-      - name: Build and inspect full N16R8 DC PWM 1 kHz firmware
+      - name: Build and inspect prototype R2 DC PWM 1 kHz firmware
         run: |
-          pio run -e esp32s3_n16r8_native_usb_dc_validated
-          python -c "from pc_app.firmware_update import inspect_firmware; print(inspect_firmware('.pio/build/esp32s3_n16r8_native_usb_dc_validated/firmware.bin'))"
+          pio run -e esp32s3_n16r8_native_usb_prototype_dc_validated
+          python -c 'from pc_app.lan_ota import inspect_ota; print(inspect_ota(".pio/build/esp32s3_n16r8_native_usb_prototype_dc_validated/firmware.bin", "FANARGB-OTA-V1:N16R8-PROTO2-DC")[1])'
       - name: Assemble complete 0x0 N16R8 firmware release package
         shell: bash
         run: |
           set -euo pipefail
-          envdir=".pio/build/esp32s3_n16r8_native_usb_dc_validated"
-          distdir="dist/esp32s3_n16r8_native_usb_dc_validated"
+          envdir=".pio/build/esp32s3_n16r8_native_usb_prototype_dc_validated"
+          distdir="dist/esp32s3_n16r8_native_usb_prototype_dc_validated"
           mkdir -p "$distdir"
           cp "$envdir/firmware.bin" "$envdir/bootloader.bin" "$envdir/partitions.bin" "$distdir/"
           BOOT_APP0="$(find "$HOME/.platformio/packages/framework-arduinoespressif32" -name boot_app0.bin -print -quit)"
           test -n "$BOOT_APP0"
           cp "$BOOT_APP0" "$distdir/boot_app0.bin"
           python scripts/merge_flash_images.py --directory "$distdir" \
-            --output "$distdir/ESP32S3-N16R8-NativeUSB-DC-VALIDATED-FULL.bin"
+            --output "$distdir/ESP32S3-N16R8-PROTOTYPE-R2-DC-VALIDATED-FULL.bin"
           cat > "$distdir/FLASH.txt" <<'EOF'
           Target: ESP32-S3-WROOM-1-N16R8 (16MB flash, 8MB Octal PSRAM).
-          Native USB; all 8 channels active (FAN2 GPIO8/11; ARGB2 GPIO17).
-          DC supply PWM unlocked at 1000 Hz (NOT electrically bench-validated).
-          Check actual PCB routing, fan power stage, MOSFET heating and fail-ON.
+          Prototype R2 Native USB; all 8 channels active.
+          PWM2=GPIO17, TACH2=GPIO11, ARGB2=GPIO18, ARGB7=GPIO8.
+          DC supply PWM enabled at 1000 Hz by default for the user's qualified prototype.
+          Verify wiring and hardware fail-ON before powering peripherals.
           If the computer is powered on, do NOT flash.
           FULL.bin contains bootloader/partitions/boot_app0/application and must
           be flashed at offset 0x0, NEVER 0x10000.
           Flashing FULL.bin at 0x0 overwrites NVS and stored device settings:
           back up your settings before flashing.
-          python -m esptool --chip esp32s3 --port COMx write_flash 0x0 ESP32S3-N16R8-NativeUSB-DC-VALIDATED-FULL.bin
+          python -m esptool --chip esp32s3 --port COMx write_flash 0x0 ESP32S3-N16R8-PROTOTYPE-R2-DC-VALIDATED-FULL.bin
           EOF
           python scripts/build_manifest.py --component firmware \
-            --environment esp32s3_n16r8_native_usb_dc_validated \
+            --environment esp32s3_n16r8_native_usb_prototype_dc_validated \
             --directory "$distdir" --commit "$GITHUB_SHA" \
             --file bootloader.bin --file partitions.bin --file boot_app0.bin \
-            --file firmware.bin --file ESP32S3-N16R8-NativeUSB-DC-VALIDATED-FULL.bin
-          python -c "from pc_app.firmware_update import inspect_full_firmware; print(inspect_full_firmware('$distdir/ESP32S3-N16R8-NativeUSB-DC-VALIDATED-FULL.bin'))"
+            --file firmware.bin --file ESP32S3-N16R8-PROTOTYPE-R2-DC-VALIDATED-FULL.bin
+          python -c "from pc_app.firmware_update import inspect_full_firmware; print(inspect_full_firmware('$distdir/ESP32S3-N16R8-PROTOTYPE-R2-DC-VALIDATED-FULL.bin'))"
           (
             cd "$distdir"
-            zip -q ../ESP32S3-8Fan-8ARGB-firmware.zip \
+            zip -q ../ESP32S3-N16R8-PROTOTYPE-R2-firmware.zip \
               firmware.bin bootloader.bin partitions.bin boot_app0.bin \
-              ESP32S3-N16R8-NativeUSB-DC-VALIDATED-FULL.bin \
+              ESP32S3-N16R8-PROTOTYPE-R2-DC-VALIDATED-FULL.bin \
               manifest.json SHA256SUMS FLASH.txt
           )
       - uses: actions/upload-artifact@v4
         with:
           name: github-release-firmware
-          path: dist/ESP32S3-8Fan-8ARGB-firmware.zip
+          path: dist/ESP32S3-N16R8-PROTOTYPE-R2-firmware.zip
           if-no-files-found: error
 
   windows:
@@ -166,7 +167,7 @@ jobs:
         run: |
           set -euo pipefail
           test -s release/FanARGBControl-Windows.zip
-          test -s release/ESP32S3-8Fan-8ARGB-firmware.zip
+          test -s release/ESP32S3-N16R8-PROTOTYPE-R2-firmware.zip
           release_tag="${GITHUB_REF_NAME#release/}"
           options=(--title "FanARGBControl $release_tag")
           if [[ "$GITHUB_REF_TYPE" == "branch" ]]; then
@@ -177,6 +178,6 @@ jobs:
           fi
           gh release create "$release_tag" \
             release/FanARGBControl-Windows.zip \
-            release/ESP32S3-8Fan-8ARGB-firmware.zip \
+            release/ESP32S3-N16R8-PROTOTYPE-R2-firmware.zip \
             "${options[@]}" \
-            --notes "Paired Windows EXE and full ESP32-S3-WROOM-1-N16R8 Native USB DC 1000 Hz firmware from commit $GITHUB_SHA. 8 channels, CHMASK 255. Firmware ZIP includes verified full merged BIN at 0x0 (NVS RESET!) and standalone components. SHA256SUMS and manifest.json are included. Install Windows EXE or flash firmware only on explicit action, after hardware/power-stage validation. SHA-256 is not a code signature."
+            --notes "Paired Windows EXE and ESP32-S3-WROOM-1-N16R8 PROTOTYPE-R2 DC 1000 Hz firmware (PWM2=17 TACH2=11 ARGB2=18 ARGB7=8) from commit $GITHUB_SHA. 8 channels, CHMASK 255. Firmware ZIP includes verified full merged BIN at 0x0 (NVS RESET!) and standalone components. SHA256SUMS and manifest.json are included. Install Windows EXE or flash firmware only on explicit action, after hardware/power-stage validation. SHA-256 is not a code signature."

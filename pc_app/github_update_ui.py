@@ -61,7 +61,7 @@ class GitHubUpdatePanel(QGroupBox):
         self._last_destination = ""
         layout = QVBoxLayout(self)
         self.description = QLabel(
-            "GitHub Releases: Windows EXE та повний ESP32-S3 N16R8 DC PWM "
+            "GitHub Releases: Windows EXE та ESP32-S3 N16R8 PROTOTYPE-R2 DC PWM "
             "1 кГц (8 каналів, запис 0x0 стирає NVS). Перевіряються "
             "SHA-256 і маніфест. Завантаження не запускає прошивання."
         )
@@ -77,7 +77,7 @@ class GitHubUpdatePanel(QGroupBox):
         self.windows_button = QPushButton("Завантажити Windows EXE…")
         self.windows_button.clicked.connect(lambda: self.download("windows"))
         buttons.addWidget(self.windows_button)
-        self.firmware_button = QPushButton("Завантажити повний BIN N16R8…")
+        self.firmware_button = QPushButton("Завантажити FULL BIN R2…")
         self.firmware_button.clicked.connect(lambda: self.download("firmware"))
         buttons.addWidget(self.firmware_button)
         self.page_button = QPushButton("Сторінка релізу")
@@ -138,7 +138,7 @@ class GitHubUpdatePanel(QGroupBox):
             return
         title = ("Windows-програма" if component == "windows"
                  else "Application BIN для OTA" if component == "ota"
-                 else "Повна прошивка ESP32-S3 N16R8 (0x0)")
+                 else "Повна прошивка N16R8 PROTOTYPE-R2 (0x0)")
         # Explicit download click and save-file chooser are sufficient;
         # no extra question/OK dialog, no implicit execution or flashing.
         suffix = ("Windows EXE (*.exe)" if component == "windows"
@@ -173,7 +173,7 @@ class GitHubUpdatePanel(QGroupBox):
             self.maintenance.firmware_path = self._last_destination
             self.maintenance.selected_sha256 = sha
             self.maintenance.status.setText(
-                f"Повний BIN N16R8 перевірено · SHA256 {sha[:12]}… · "
+                f"Повний BIN PROTOTYPE-R2 перевірено · SHA256 {sha[:12]}… · "
                 "запис 0x0 стирає NVS; лише вручну"
             )
             self.maintenance.status.setToolTip(sha)

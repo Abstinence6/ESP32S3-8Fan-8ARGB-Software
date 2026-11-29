@@ -17,9 +17,11 @@ from urllib.request import Request, urlopen
 import zipfile
 
 try:
-    from .firmware_update import inspect_full_firmware, inspect_firmware
+    from .firmware_update import FULL_APP_OFFSET, inspect_full_firmware, inspect_firmware
+    from .lan_ota import TARGETS
 except ImportError:
-    from firmware_update import inspect_full_firmware, inspect_firmware
+    from firmware_update import FULL_APP_OFFSET, inspect_full_firmware, inspect_firmware
+    from lan_ota import TARGETS
 
 try:
     # A concrete import makes PyInstaller include this module in the EXE.
@@ -34,8 +36,14 @@ REPO = "Abstinence6/ESP32S3-8Fan-8ARGB"
 API_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
 RELEASE_BASE = f"https://github.com/{REPO}/releases/download/"
 WINDOWS_ZIP = "FanARGBControl-Windows.zip"
-FIRMWARE_ZIP = "ESP32S3-8Fan-8ARGB-firmware.zip"
-FULL_FIRMWARE_IMAGE = "ESP32S3-N16R8-NativeUSB-DC-VALIDATED-FULL.bin"
+FIRMWARE_ZIP = "ESP32S3-N16R8-PROTOTYPE-R2-firmware.zip"
+FULL_FIRMWARE_IMAGE = "ESP32S3-N16R8-PROTOTYPE-R2-DC-VALIDATED-FULL.bin"
+FIRMWARE_TARGET = "FANARGB-OTA-V1:N16R8-PROTO2-DC"
+PROTOTYPE_GPIO_MAP = {
+    "PWM": [21, 17, 39, 42, 6, 16, 10, 14],
+    "TACH": [47, 11, 40, 2, 5, 15, 9, 13],
+    "ARGB": [48, 18, 41, 1, 4, 7, 8, 12],
+}
 PACKAGES = {"windows": (WINDOWS_ZIP, "FanARGBControl.exe"),
             "firmware": (FIRMWARE_ZIP, FULL_FIRMWARE_IMAGE)}
 MAX_ARCHIVE_SIZE = {"windows": 220 * 1024 * 1024,
@@ -157,7 +165,10 @@ def _validate_manifest(raw: bytes, *, component: str) -> dict:
             target = manifest["target"]
             if (not isinstance(target, dict)
                 or target.get("board") != "esp32-s3-devkitc-1"
-                or target.get("platformio_env") != "esp32s3_n16r8_native_usb_dc_validated"
+                or target.get("platformio_env") != "esp32s3_n16r8_native_usb_prototype_dc_validated"
+                or target.get("pin_profile") != "N16R8-PROTOTYPE-R2"
+                or target.get("gpio_map") != PROTOTYPE_GPIO_MAP
+                or target.get("argb7_gpio") != 8
                 or target.get("module") != "ESP32-S3-WROOM-1-N16R8"
                 or target.get("flash_size") != "16MB"
                 or target.get("psram") != "8MB octal (OPI)"
@@ -168,13 +179,13 @@ def _validate_manifest(raw: bytes, *, component: str) -> dict:
                 or target.get("diagnostic_only") is not False
                 or target.get("channel_mask") != 255
                 or target.get("disabled_channels") != []
-                or target.get("fan2_gpio_reroute") != {"pwm": 11, "tach": 8, "argb": 17}
+                or target.get("fan2_gpio_reroute") != {"pwm": 17, "tach": 11, "argb": 18}
                 or target.get("physical_reroute_required") is not True
                 or target.get("fan_supply_pwm_hz") != 1000
                 or target.get("dc_pwm_unlocked") is not True):
                 raise ValueError(
-                    "GitHub Release не містить повної прошивки N16R8 "
-                    "DC 1 кГц із CHMASK=255. Старий firmware.bin не підходить."
+                    "GitHub Release не містить прошивки N16R8 PROTOTYPE-R2 "
+                    "DC 1 кГц із правильною картою GPIO. Старий образ не підходить."
                 )
     except (KeyError, TypeError, json.JSONDecodeError) as exc:
         raise ValueError("Пошкоджений маніфест GitHub Release") from exc
@@ -241,6 +252,12 @@ def extract_verified_asset(archive: bytes, component: str, destination: str | Pa
                     if count != info["bytes"] or digest.hexdigest() != info["sha256"]:
                         raise ValueError(f"Контрольна сума {name} не збігається")
                 if component == "firmware":
+                    # Both images in a release must refer to the same R2 DC
+                    # application, not just match their manifest digests.
+                    app = bundle.read("firmware.bin")
+                    markers = [t for t in TARGETS if t.encode("ascii") + b"\0" in app]
+                    if markers != [FIRMWARE_TARGET] or bundle.read(FULL_FIRMWARE_IMAGE)[FULL_APP_OFFSET:] != app:
+                        raise ValueError("N16R8 PROTOTYPE-R2: BIN не відповідає цільовій прошивці")
                     actual, size = (inspect_firmware(str(staging)) if application else inspect_full_firmware(str(staging)))
                     if actual != manifest["files"][requested]["sha256"] or \
                        size != manifest["files"][requested]["bytes"]:

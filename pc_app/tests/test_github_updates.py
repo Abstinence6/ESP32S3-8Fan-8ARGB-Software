@@ -66,6 +66,13 @@ class GithubUpdateTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             latest_release(fetch=lambda *_: json.dumps(data).encode())
 
+    def test_legacy_release_zip_not_discovered_as_prototype(self):
+        data = json.loads(fake_release())
+        data["assets"][1]["name"] = "ESP32S3-8Fan-8ARGB-firmware.zip"
+        data["assets"][1]["browser_download_url"] = RELEASE_BASE + data["tag_name"] + "/" + data["assets"][1]["name"]
+        with self.assertRaises(ValueError):
+            latest_release(fetch=lambda *_: json.dumps(data).encode())
+
     def test_verified_exe_download_is_only_saved_not_executed(self):
         content = b"MZ" + bytes(range(128))
         archive = make_bundle(content)
@@ -90,7 +97,7 @@ class GithubUpdateTests(unittest.TestCase):
                 extract_verified_asset(archive, "windows", dest)
 
     def test_n16r8_full_release_download_checks_merged_layout(self):
-        from pc_app.github_updates import FULL_FIRMWARE_IMAGE, FIRMWARE_FILES
+        from pc_app.github_updates import FULL_FIRMWARE_IMAGE, FIRMWARE_FILES, FIRMWARE_TARGET
         from scripts.merge_flash_images import merge_images
         from scripts.build_manifest import generate_manifest
         from pc_app.firmware_update import inspect_flash_image
@@ -98,7 +105,8 @@ class GithubUpdateTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            (root / "firmware.bin").write_bytes(make_test_image())
+            payload = bytes(32) + bytes.fromhex("3254cdab") + FIRMWARE_TARGET.encode("ascii") + b"\0" + bytes(range(256)) * 9
+            (root / "firmware.bin").write_bytes(make_test_image(content=payload))
             (root / "bootloader.bin").write_bytes(make_test_image())
             (root / "partitions.bin").write_bytes(b"\xAA\x50" + bytes(62))
             (root / "boot_app0.bin").write_bytes(b"OTA" * 32)
@@ -106,7 +114,7 @@ class GithubUpdateTests(unittest.TestCase):
             names = sorted(FIRMWARE_FILES | {FULL_FIRMWARE_IMAGE})
             generate_manifest(
                 root, component="firmware",
-                environment="esp32s3_n16r8_native_usb_dc_validated",
+                environment="esp32s3_n16r8_native_usb_prototype_dc_validated",
                 commit="b" * 40, filenames=names,
             )
             stream = io.BytesIO()
@@ -127,16 +135,39 @@ class GithubUpdateTests(unittest.TestCase):
                              inspect_flash_image(str(app_output)))
             self.assertEqual(app_output.read_bytes(), (root / "firmware.bin").read_bytes())
             app_output.unlink()
-            # Older esp32s3 generic packages should never be mislabeled
-            # as N16R8 DC 1 kHz full images.
-            manifest = json.loads((root / "manifest.json").read_text())
-            manifest["target"]["platformio_env"] = "esp32s3"
-            (root / "manifest.json").write_text(json.dumps(manifest))
+            # Even a hash-consistent package may not declare an older GPIO map
+            # or a locked/PCB firmware environment.
+            original = json.loads((root / "manifest.json").read_text())
+            for field, value in (
+                ("platformio_env", "esp32s3_n16r8_native_usb_dc_validated"),
+                ("platformio_env", "esp32s3_n16r8_native_usb_prototype"),
+                ("dc_pwm_unlocked", False),
+                ("fan2_gpio_reroute", {"pwm": 18, "tach": 11, "argb": 17}),
+                ("argb7_gpio", 46),
+                ("gpio_map", {}),
+            ):
+                with self.subTest(field=field, value=value):
+                    manifest = json.loads(json.dumps(original))
+                    manifest["target"][field] = value
+                    (root / "manifest.json").write_text(json.dumps(manifest))
+                    stream = io.BytesIO()
+                    with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as z:
+                        for name in names + ["manifest.json", "SHA256SUMS"]:
+                            z.write(root / name, arcname=name)
+                    with self.assertRaisesRegex(ValueError, "N16R8"):
+                        extract_verified_asset(stream.getvalue(), "firmware", output)
+                    self.assertFalse(output.exists())
+            # An old application, even with a correctly generated R2 manifest,
+            # cannot be accepted as a current R2 release.
+            (root / "firmware.bin").write_bytes(make_test_image())
+            merge_images(root, root / FULL_FIRMWARE_IMAGE)
+            generate_manifest(root, component="firmware", environment="esp32s3_n16r8_native_usb_prototype_dc_validated",
+                              commit="b"*40, filenames=names)
             stream = io.BytesIO()
             with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as z:
                 for name in names + ["manifest.json", "SHA256SUMS"]:
                     z.write(root / name, arcname=name)
-            with self.assertRaisesRegex(ValueError, "N16R8"):
+            with self.assertRaisesRegex(ValueError, "PROTOTYPE-R2"):
                 extract_verified_asset(stream.getvalue(), "firmware", output)
             self.assertFalse(output.exists())
 

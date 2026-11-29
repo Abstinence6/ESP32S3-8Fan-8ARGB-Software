@@ -333,7 +333,7 @@ EXE потрібно запускати вручну; старий викону�
 
 GitHub Releases створюються окремим CI workflow тільки для тегів формату
 vX.Y.Z і містять **обидва** пакети із джерелами одного коміту:
-FanARGBControl-Windows.zip, ESP32S3-8Fan-8ARGB-firmware.zip.
+FanARGBControl-Windows.zip, ESP32S3-N16R8-PROTOTYPE-R2-firmware.zip.
 GitHub Actions artifacts із push не є Releases. Поки немає опублікованого
 стабільного релізу, інтерфейс повідомляє про це та не пропонує BIN/EXE.
 
