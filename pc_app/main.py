@@ -338,6 +338,8 @@ class FanArgbWindow(QMainWindow):
         self.fan_source_stack.hide()
         self._inline_source_drafts={}
         self.fan_source_draft=QComboBox()
+        self.fan_source_draft.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.fan_source_draft.setMinimumContentsLength(12)
         self.fan_source_draft.setAccessibleName("Джерело температури вибраного FAN")
         self.fan_source_draft.activated.connect(
             lambda index:self._inline_source_drafts.__setitem__(self.current_fan,self.fan_source_draft.itemData(index)))
@@ -1978,7 +1980,8 @@ class FanArgbWindow(QMainWindow):
         self.dashboard.fan_curve_status.setText(status)
         ch, secondary = key
         curve_number = 2 if secondary else 1
-        self.save_button.setText(f"Записати криву {curve_number} · FAN {ch:02d}")
+        self.save_button.setText("Зберегти криву" if curve_number==1 else "Зберегти криву 2")
+        self.save_button.setToolTip(f"Записати криву {curve_number} у NVS · FAN {ch:02d}")
         source = self.secondary_source_box if secondary else self.source_boxes[ch - 1]
         sensor_id = source.currentData()
         source_name = next((sensor.name for sensor in self.temperatures if sensor.sensor_id == sensor_id),

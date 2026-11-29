@@ -95,6 +95,7 @@ QFrame#fanCard[state="critical"] { border-color: #bb5561; }
 QFrame#systemBanner[state="warning"] { border-left: 3px solid #b68745; }
 QFrame#systemBanner[state="critical"] { border-left: 3px solid #bb5561; }
 QFrame#fanCard[state="disabled"], QFrame#zoneTile[disabled="true"] { background-color: palette(window); }
+QLabel#selectedArgbZone { background: palette(base); border: 1px solid palette(highlight); border-radius: 6px; }
 QFrame#zoneTile { background-color: palette(base); border: 1px solid palette(mid); border-radius: 8px; }
 QFrame#zoneTile[selected="true"] { border-color: palette(highlight); }
 QFrame#systemBanner[state="normal"] { border-left: 3px solid #55b890; }
@@ -1388,8 +1389,8 @@ class DashboardShell(QWidget):
         if curve_actions is None or regulation_actions is None:
             raise RuntimeError("Fan editor controls were not found")
         curve_box.setTitle("Температурна крива")
-        self.controller.curve_plot.setMinimumHeight(260)
-        curve_box.setMaximumHeight(420)
+        self.controller.curve_plot.setMinimumHeight(230)
+        curve_box.setMaximumHeight(390)
         self.fan_chart_box=curve_box
         self.controller.curve_line.setPen("#83b6ff",width=2)
         self.controller.curve_line.setFillLevel(0)
@@ -1397,7 +1398,10 @@ class DashboardShell(QWidget):
         self.controller.curve_plot.showGrid(x=True,y=True,alpha=.18)
         self.controller.save_button.setProperty("role","primary")
         footer=QHBoxLayout()
-        footer.addWidget(_label("5 точок · перетягни на графіку","minor"),1)
+        original_layout.addWidget(_label("5 точок · перетягни на графіку","minor",True))
+        footer.addStretch(1)
+        self.controller.reread_curve_button.setText("Зчитати NVS")
+        self.controller.save_button.setText("Зберегти криву")
         footer.addWidget(self.controller.reread_curve_button)
         footer.addWidget(self.controller.save_button)
         original_layout.addLayout(footer)
@@ -1594,7 +1598,12 @@ class DashboardShell(QWidget):
         cooling_tools.hide()
         all_auto = QPushButton("Усі → Авто")
         all_auto.clicked.connect(self._all_visible_auto)
-        page_layout.insertWidget(0,all_auto,alignment=Qt.AlignmentFlag.AlignRight)
+        header=page_layout.itemAt(0).widget().layout()
+        title=header.takeAt(0).widget()
+        title_row=QHBoxLayout()
+        title_row.addWidget(title,1)
+        title_row.addWidget(all_auto)
+        header.addLayout(title_row)
         page_layout.addStretch(1)
         self.controller.fan_box.currentIndexChanged.connect(
             lambda _index: self._refresh_fan_detail()
@@ -1882,8 +1891,10 @@ class DashboardShell(QWidget):
             cell.addWidget(strip)
             name=_label("", "labelTitle",True)
             name.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            name.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
             state=_label("—", "minor", True)
             state.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            state.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
             count=_label("— LED","minor")
             count.setAlignment(Qt.AlignmentFlag.AlignCenter)
             cell.addWidget(name)
@@ -2491,6 +2502,8 @@ class DashboardShell(QWidget):
         for ch,source in enumerate(self.controller.source_boxes,1):
             title=_label(f"FAN {ch:02d}","labelTitle",True)
             combo=QComboBox()
+            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(12)
             combo.setAccessibleName(f"Джерело FAN {ch:02d}")
             value=_label("— °C","minor")
             button=QPushButton("Крива")
