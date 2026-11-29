@@ -76,6 +76,46 @@ class DashboardSmokeTests(unittest.TestCase):
     def tearDown(self):
         self.window.close()
 
+    def test_manual_windows_update_can_repeat_after_startup(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from startup_update_ui import StartupUpdater, APP_VERSION
+
+        updater = self.window.startup_updater = StartupUpdater(self.window)
+        updater.checked = True
+        button = self.window.dashboard.settings_panel.check_updates
+        self.assertEqual(button.text(), "Перевірити оновлення")
+        with patch.object(updater, "_start") as start, \
+             patch("startup_update_ui.is_newer_release", return_value=False), \
+             patch("startup_update_ui.QMessageBox.information") as info:
+            button.click()
+            start.assert_called_once()
+            operation, callback = start.call_args.args
+            release = SimpleNamespace(tag=APP_VERSION)
+            with patch("startup_update_ui.latest_release", return_value=release) as latest:
+                self.assertIs(operation(), release)
+                latest.assert_called_once_with(component="windows")
+            callback(release, "")
+            self.assertIn("Нових оновлень немає", info.call_args.args[2])
+            button.click()
+            self.assertEqual(start.call_count, 2)
+
+    def test_manual_windows_update_reports_errors_and_prevents_duplicate_workers(self):
+        from unittest.mock import patch
+        from startup_update_ui import StartupUpdater
+
+        updater = self.window.startup_updater = StartupUpdater(self.window)
+        with patch.object(updater, "_start") as start, \
+             patch("startup_update_ui.QMessageBox.warning") as warning, \
+             patch("startup_update_ui.QMessageBox.information") as info:
+            updater.check_manual()
+            start.call_args.args[1](None, "offline")
+            warning.assert_called_once_with(self.window, "Оновлення", "offline")
+            with patch.object(updater, "busy", return_value=True):
+                updater.check_manual()
+            start.assert_called_once()
+            self.assertIn("вже триває", info.call_args.args[2])
+
     def test_calibration_completion_refreshes_the_addressed_fan_thresholds(self):
         from unittest.mock import patch
         shell = self.window.dashboard

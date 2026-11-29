@@ -28,6 +28,10 @@ class DesktopSettingsPanel(QGroupBox):
         super().__init__("Автоматизація Windows")
         self.controller = controller
         layout = QVBoxLayout(self)
+        self.check_updates = QPushButton("Перевірити оновлення")
+        self.check_updates.setToolTip("Перевірити нову версію FanARGBControl для Windows на GitHub Releases")
+        self.check_updates.clicked.connect(self._check_updates)
+        layout.addWidget(self.check_updates)
         self.smoothing = QCheckBox("Згладжувати зниження температури (підвищення — негайно)")
         self.smoothing.setChecked(_enabled(controller.settings.value("smoothTemperatures", "true")))
         self.smoothing.toggled.connect(
@@ -82,6 +86,13 @@ class DesktopSettingsPanel(QGroupBox):
         check.clicked.connect(self._refresh)
         state_row.addWidget(check)
         layout.addLayout(state_row)
+
+    def _check_updates(self) -> None:
+        updater = getattr(self.controller, "startup_updater", None)
+        if updater is None:
+            QMessageBox.information(self, "Оновлення", "Механізм оновлення ще не готовий.")
+            return
+        updater.check_manual()
 
     def _toggle_profiles(self, enabled: bool) -> None:
         if enabled:
