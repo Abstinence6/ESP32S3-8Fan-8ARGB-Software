@@ -1188,6 +1188,7 @@ class FanArgbWindow(QMainWindow):
             return
         operation=getattr(self.dashboard,"profile_operation",None)
         if operation is not None:operation.observe(line)
+        self.dashboard.device_settings.observe_power_line(line)
         if line.startswith("PONG ") and line[5:].isdigit():
             if self.heartbeat.pending_since is not None:
                 self._remember_confirmed_connection()

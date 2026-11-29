@@ -8,11 +8,14 @@ optimistic "Saved!" alerts on a successful OS write.
 from __future__ import annotations
 
 from collections import deque
+import json
 
 try:
+    from .profile_state import Readbacks, snapshot_rgb, channel_restore_commands
     from .brightness_widgets import BrightnessSlider
     from .fan_groups_ui import FanGroupsDialog
 except ImportError:
+    from profile_state import Readbacks, snapshot_rgb, channel_restore_commands
     from brightness_widgets import BrightnessSlider
     from fan_groups_ui import FanGroupsDialog
 
@@ -390,6 +393,19 @@ class DeviceSettingsPanel(QWidget):
         rgb_layout=QVBoxLayout(self.rgb_channel_page)
         rgb_layout.setContentsMargins(12,12,12,12)
         self.channel_row_buttons=[]
+        self.power_buttons={}
+        self._power_pending=None
+        self._power_hidden={"FAN":0,"ARGB":0}
+        self._power_saved={}
+        try:
+            saved=json.loads(str(controller.settings.value("channelPowerV28","{}")))
+            for k in self._power_hidden:
+                mask=saved.get(k,0)
+                if type(mask) is int and 0<=mask<=255:self._power_hidden[k]=mask
+            self._power_saved={str(ch):row for ch,row in saved.get("restore",{}).items() if str(ch) in tuple(map(str,range(1,9)))}
+        except (ValueError,TypeError,AttributeError):pass
+        self._power_timer=QTimer(self);self._power_timer.setSingleShot(True)
+        self._power_timer.timeout.connect(lambda:self._power_fail("Немає підтвердження ESP32; видимість не змінено"))
         self.channel_rows={"FAN":{},"ARGB":{}}
         self.channel_save_buttons={}
         self.channel_read_buttons={}
@@ -456,12 +472,12 @@ class DeviceSettingsPanel(QWidget):
                 grid.addWidget(label,ch,state_col)
                 actions=QHBoxLayout()
                 actions.setSpacing(4)
-                for caption,action in ((("0%","stop"),("Авто","auto")) if kind=="FAN" else (("Вимкнути","off"),)):
-                    button=QPushButton(caption)
-                    button.clicked.connect(lambda _=False,a=action,c=ch:self._control_output(a,channel=c))
-                    button.setEnabled(False)
-                    self.channel_row_buttons.append((ch,button))
-                    actions.addWidget(button)
+                button=QPushButton("Увімкнути" if self._power_hidden[kind]&(1<<(ch-1)) else "Вимкнути")
+                button.clicked.connect(lambda _=False,k=kind,c=ch:self._toggle_channel_power(k,c))
+                button.setEnabled(False)
+                self.power_buttons[kind,ch]=button
+                self.channel_row_buttons.append((ch,button))
+                actions.addWidget(button)
                 grid.addLayout(actions,ch,state_col+1)
             grid.setColumnStretch(1,2);grid.setColumnStretch(state_col,1)
             # Only this table may scroll horizontally on a very narrow window.
@@ -620,12 +636,119 @@ class DeviceSettingsPanel(QWidget):
 
     def _update_output_buttons(self, *_args) -> None:
         ch = self.output_channel.currentData()
-        idle = self._active is None and self._verify is None and self._row_batch_kind is None
+        idle = self._active is None and self._verify is None and self._row_batch_kind is None and self._power_pending is None
         ready = idle and self.connected and ch is not None and bool(self._output_hardware & (1 << (ch-1)))
         for button in self.output_buttons:
             button.setEnabled(ready)
         for channel,button in self.channel_row_buttons:
             button.setEnabled(idle and self.connected and bool(self._output_hardware & (1 << (channel-1))))
+
+    def _power_fail(self,message):
+        pending=self._power_pending
+        self._power_pending=None;self._power_timer.stop()
+        if pending:self.channel_batch_status[pending["kind"]].setText("⚠ "+message)
+        self._update_buttons()
+
+    def _power_query(self,*commands):
+        for command in commands:
+            if not self.controller.send(command):
+                self._power_fail("Команду не надіслано; перечитай стан")
+                return False
+        self._power_timer.start(6000)
+        return True
+
+    def _toggle_channel_power(self,kind,ch):
+        c=self.controller;s=c.dashboard
+        if not self.connected or not s._channel_mask_known or not self._output_hardware&(1<<(ch-1)):return
+        if self._power_pending or self._active is not None or self._verify is not None or self._row_batch_kind:return
+        if s.profile_operation.busy or s.case_layout.pending or s.temperature_argb._busy() or self.assist_dialog._busy:return
+        enable=bool(self._power_hidden[kind]&(1<<(ch-1)))
+        if kind=="FAN" and not enable:
+            if QMessageBox.warning(self,"Фізичний FAN",
+                f"Запросити PWM 0% для FAN {ch:02d}? Перевір достатнє охолодження. Захист ESP32 може відхилити зупинку.",
+                QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No)!=QMessageBox.StandardButton.Yes:return
+        if kind=="ARGB":
+            if not c.argb_state_supported or not c.argb_rgb_supported:
+                self.channel_batch_status[kind].setText("Потрібна прошивка з повним ARGBSTATE. Видимість можна змінити окремо.")
+                return
+            host=s.profile_operation.host()
+            if host.get("kind")!="none":
+                self.channel_batch_status[kind].setText("Спочатку зупини зовнішній потік, щоб не змінити інші зони.")
+                return
+        self._power_pending=dict(kind=kind,ch=ch,enable=enable,phase="verify" if kind=="FAN" else "before",wire=Readbacks(),row=None)
+        self.channel_batch_status[kind].setText(f"Очікуємо підтвердження {kind} {ch:02d}…")
+        self._update_buttons()
+        if kind=="FAN":
+            c._disable_auto_for_manual_change()
+            self._power_query(f"AUTO {ch}" if enable else f"FAN {ch} 0","STATUS")
+        else:self._power_query("ARGBSTATE?")
+
+    def _power_confirm(self):
+        p=self._power_pending
+        if not p:return
+        kind,ch,enable=p["kind"],p["ch"],p["enable"];bit=1<<(ch-1)
+        if enable:
+            self._power_hidden[kind]&=~bit
+            if kind=="ARGB":self._power_saved.pop(str(ch),None)
+        else:
+            self._power_hidden[kind]|=bit
+            if kind=="ARGB":self._power_saved[str(ch)]=p["row"]
+        self.controller.settings.setValue("channelPowerV28",json.dumps(dict(self._power_hidden,restore=self._power_saved),ensure_ascii=False))
+        self._power_pending=None;self._power_timer.stop()
+        s=self.controller.dashboard
+        mask=s.installed_channel_mask if kind=="FAN" else s.argb_installed_mask
+        self._set_visibility(kind,mask|bit if enable else mask&~bit)
+        self.controller.settings.sync()
+        msg="Увімкнено" if enable else "Вимкнено та приховано"
+        if enable and kind=="ARGB" and (not p["row"] or p["row"]["mode"]=="off"):msg="Зону повернуто; вибери ефект"
+        self.channel_batch_status[kind].setText(f"✓ {kind} {ch:02d}: {msg}.")
+        self._update_buttons()
+
+    def observe_power_line(self,line):
+        p=self._power_pending
+        if not p:return
+        ch,enable,wire,phase=p["ch"],p["enable"],p["wire"],p["phase"]
+        if line.startswith("ERR "):
+            self._power_fail("ESP32 відхилив операцію: "+line);return
+        wire.feed(line)
+        if p["kind"]=="FAN":
+            state=wire.values.get(("status",ch))
+            if state and ((enable and state["mode"]=="auto") or
+                    (not enable and state["mode"]=="manual" and state["pwm"]==0 and state["fresh"] and
+                     state["failsafe"]=="none" and not state["fault"])):
+                self._power_confirm()
+            return
+        state=wire.values.get(("rgb",ch))
+        if not state or not wire.values.get(("rgb_end",0)):return
+        try:
+            if state["group"] or state["mode"]==3:
+                raise ValueError("Спочатку зупини групу або зовнішній потік ARGB")
+            if phase in ("before","verify") and state["mode"] in (4,5,6):
+                key,cmd={4:("fx","FX?"),5:("rfx","RFX?"),6:("audio","AUDIOCFG?")}[state["mode"]]
+                if (key,ch) not in wire.values:
+                    p["phase"]=phase+"_effect"
+                    self._power_query(f"{cmd} {ch}");return
+            if phase.endswith("_effect"):
+                key={4:"fx",5:"rfx",6:"audio"}.get(state["mode"])
+                if key and (key,ch) not in wire.values:return
+                phase=phase.removesuffix("_effect")
+            row=snapshot_rgb(wire,[ch],{"kind":"none"},[""]*8,False,[""]*8,False,False,False)["channels"][ch-1]
+            if phase=="before":
+                if enable:
+                    saved=self._power_saved.get(str(ch))
+                    if saved is None:saved={"mode":"off","brightness":row["brightness"]}
+                    commands=channel_restore_commands(ch,saved)
+                    p["row"]=saved
+                else:
+                    p["row"]=row
+                    commands=[f"OFF {ch}"]
+                p["phase"]="verify";p["wire"]=Readbacks()
+                self._power_query(*commands,"ARGBSTATE?")
+            elif phase=="verify":
+                if not enable and row["mode"]=="off":self._power_confirm()
+                elif enable and (row==p["row"] or row["mode"]==p["row"]["mode"]=="off"):self._power_confirm()
+                else:self._power_fail("Фактичний режим або параметри не збігаються; видимість не змінено")
+        except (ValueError,KeyError,TypeError,AttributeError) as exc:self._power_fail(str(exc))
 
     def _control_output(self, action: str, *, channel=None) -> None:
         ch=self.output_channel.currentData() if channel is None else channel
@@ -653,7 +776,7 @@ class DeviceSettingsPanel(QWidget):
     def _set_visibility(self,kind,mask):
         shell=getattr(self.controller,"dashboard",None)
         if shell is not None:
-            (shell.set_fan_installed_mask if kind=="FAN" else shell.set_argb_installed_mask)(mask)
+            (shell.set_fan_installed_mask if kind=="FAN" else shell.set_argb_installed_mask)(mask & ~self._power_hidden[kind])
 
     def _save_channels(self,*_args,kind="FAN"):
         checks=self.channel_checks if kind=="FAN" else self.argb_channel_checks
@@ -698,7 +821,7 @@ class DeviceSettingsPanel(QWidget):
 
     def _update_channel_row_buttons(self):
         if not hasattr(self,"channel_rows"):return
-        busy=self._active is not None or self._verify is not None or bool(self._operations) or self._row_batch_kind is not None
+        busy=self._active is not None or self._verify is not None or bool(self._operations) or self._row_batch_kind is not None or self._power_pending is not None
         ready=self.connected and self.version>=8 and not busy
         for kind,snapshots in (("FAN",self._fan_snapshot),("ARGB",self._strip_snapshot)):
             loaded=False
@@ -826,7 +949,10 @@ class DeviceSettingsPanel(QWidget):
         for kind,checks,visible in (("FAN",self.channel_checks,mask),("ARGB",self.argb_channel_checks,argb_mask)):
             for ch,box in checks.items():
                 blocked=box.blockSignals(True)
-                box.setChecked(bool(visible & (1 << (ch-1))))
+                hidden=bool(self._power_hidden[kind] & (1<<(ch-1)))
+                box.setChecked(bool(visible & (1 << (ch-1))) and not hidden)
+                box.setEnabled(not hidden)
+                self.power_buttons[kind,ch].setText("Увімкнути" if hidden else "Вимкнути")
                 if names is not None:
                     field=self.channel_name_fields[kind,ch]
                     if not field.hasFocus():
@@ -931,6 +1057,8 @@ class DeviceSettingsPanel(QWidget):
 
     def set_connected(self, connected: bool) -> None:
         self.connected = bool(connected)
+        if not connected:
+            self._power_pending=None;self._power_timer.stop()
         self._update_output_buttons()
         if not connected:
             self.set_fallback_supported(False)
@@ -1003,7 +1131,7 @@ class DeviceSettingsPanel(QWidget):
     def _update_buttons(self) -> None:
         ready = self.connected and self.version >= 8
         working = (self._active is not None or bool(self._operations) or
-                   self._verify is not None or self._row_batch_kind is not None)
+                   self._verify is not None or self._row_batch_kind is not None or self._power_pending is not None)
         self.tabs.setEnabled(not working)
         known = {"wifi": self._wifi_known, "mqtt": self._mqtt_known,
                  "argb": self._rgb_known, "fan": self._fan_known,

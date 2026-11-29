@@ -336,6 +336,28 @@ def snapshot_rgb(wire,channels,host,slots,capture,names,with_groups,with_tempera
                                       reactive_slots=list(slots),audio_capture=capture))
 
 
+def channel_restore_commands(ch,row):
+    """Restore one previously read autonomous zone without changing boot flags."""
+    integer(ch,1,8)
+    channels=[None]*8;channels[ch-1]=row
+    row=validate_snapshot("rgb",dict(version=2,channels=channels,groups=[None]*8,
+        host={"kind":"none"},reactive_slots=[""]*8,audio_capture=False))["channels"][ch-1]
+    mode=row["mode"]
+    if mode=="off":return ["OFF "+str(ch)]
+    if mode=="solid":commands=[f"LED {ch} "+" ".join(map(str,row["rgb"]))]
+    elif mode=="rainbow":commands=[f"RAINBOW {ch}"]
+    elif mode=="native":
+        e=row["effect"]
+        commands=[make_fx_set(ch,e["mode"],e["primary"],e["secondary"],e["speed"],e["brightness"],e["direction"])]
+    elif mode=="reactive":commands=[make_set(ReactiveScene(channel=ch,**row["effect"]))]
+    elif mode=="audio":
+        e=row["effect"]
+        commands=["AUDIOCFG SET "+" ".join(map(str,[ch,e["style"],e["gain"],e["brightness"],*e["primary"],*e["secondary"]]))]
+    else:raise ValueError("Спочатку зупини групу або зовнішній потік ARGB")
+    commands.append(f"BRIGHT {ch} {row['brightness']}")
+    return commands
+
+
 def fan_plan(current,desired,targets,wire):
     """Only cooling policy, not GPIO/TACH/critical limits or calibration."""
     now=validate_snapshot("fan",current);want=validate_snapshot("fan",desired)

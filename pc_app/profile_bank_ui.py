@@ -109,7 +109,7 @@ class ProfileOperation(QObject):
         if self.busy or not c.port or not s.is_connected or s._demo or not s._channel_mask_known or not selector._targets():
             return False
         panel=s.device_settings
-        if panel._active is not None or panel._verify is not None or panel._row_batch_kind is not None:
+        if panel._active is not None or panel._verify is not None or panel._row_batch_kind is not None or panel._power_pending is not None:
             return False
         if s.case_layout.pending or s.temperature_argb._busy() or panel.assist_dialog._busy:
             return False
