@@ -2940,7 +2940,7 @@ class DashboardShell(QWidget):
         # instead of duplicating widgets or retaining two channel selectors.
         self.fan_hardware_toggle = self._expandable_panel(
             self._fan_hardware_slot, "Параметри FAN / TACH",
-            self.device_settings.fan_box, expanded=False
+            self.device_settings.fan_box, expanded=True
         )
         self.argb_hardware_toggle = self._expandable_panel(
             self._argb_hardware_slot, "Параметри стрічки · вибрана ARGB-зона",

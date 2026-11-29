@@ -1976,6 +1976,22 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertEqual(self.window.current_fan,5)
             send.assert_not_called()
 
+    def test_fan_tach_parameters_are_expanded_by_default(self):
+        from unittest.mock import patch
+        shell=self.window.dashboard
+        panel=shell.device_settings
+        self.window.show()
+        shell._open_device_tab("channels")
+        self.app.processEvents()
+        self.assertTrue(shell.fan_hardware_toggle.isChecked())
+        self.assertTrue(panel.fan_box.isVisible())
+        with patch.object(self.window,"send") as send:
+            shell.fan_hardware_toggle.click()
+            self.assertTrue(panel.fan_box.isHidden())
+            shell.fan_hardware_toggle.click()
+            self.assertTrue(panel.fan_box.isVisible())
+            send.assert_not_called()
+
     def test_channel_selection_lives_only_in_settings(self):
         from unittest.mock import patch
         shell = self.window.dashboard
