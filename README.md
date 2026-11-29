@@ -92,14 +92,14 @@ ALLOFF
 
 Open the [NotOnlyFans Altium project](hardware/NotOnlyFans/NotOnlyFans.PrjPcb) in Altium Designer. The folder contains the two-layer PCB, both schematic sheets, and the project footprint libraries.
 
-The original PCB routes channel 2 to GPIO35/36/37, which are internal Octal PSRAM lines on N16R8. The standard N16R8 native-USB firmware now enables FAN2 and ARGB2 on GPIO8/11/17. These are firmware assignments; the external signal traces must reach the corresponding new pins. Never use GPIO35/36/37 for peripherals on N16R8.
+The original PCB routes channel 2 to GPIO35/36/37, which are internal Octal PSRAM lines on N16R8. The standard N16R8 native-USB firmware now enables FAN2 and ARGB2 on GPIO11/8/17. These are firmware assignments; the external signal traces must reach the corresponding new pins. Never use GPIO35/36/37 for peripherals on N16R8.
 
 ## Example pin map
 
 | # | PWM fan | TACH fan | ARGB data | Default LED count |
 |---|---:|---:|---:|---:|
 | 1 | GPIO21 | GPIO47 | GPIO48 | 30 |
-| 2 (N16R8) | GPIO8 | GPIO11 | GPIO17 | 30 |
+| 2 (N16R8) | GPIO11 | GPIO8 | GPIO17 | 30 |
 | 3 | GPIO39 | GPIO40 | GPIO41 | 30 |
 | 4 | GPIO42 | GPIO2  | GPIO1  | 30 |
 | 5 | GPIO6  | GPIO5  | GPIO4  | 30 |
@@ -367,7 +367,7 @@ an externally qualified fail-ON 12 V power stage. Never enable below-100%
 
 ## Single-file operational ESP32-S3-N16R8 Native USB firmware
 
-The standard `esp32s3_n16r8_native_usb` image runs all eight logical fan and ARGB channels with all existing safety mechanisms. FAN2 PWM/TACH and ARGB2 use GPIO8/11/17 instead of PSRAM GPIO35/36/37. `VERSION?` reports `CHMASK=255`. GitHub Actions generates
+The standard `esp32s3_n16r8_native_usb` image runs all eight logical fan and ARGB channels with all existing safety mechanisms. FAN2 PWM/TACH and ARGB2 use GPIO11/8/17 instead of PSRAM GPIO35/36/37. `VERSION?` reports `CHMASK=255`. GitHub Actions generates
 `ESP32S3-N16R8-NativeUSB-FULL.bin` for one-file flashing at 0x0, including
 bootloader, partitions, OTA boot_app0 and application. **Important: merged
 flashing will erase NVS settings inside the padded flash gap.**

@@ -36,8 +36,8 @@ class N16R8DiagnosticBuildTests(unittest.TestCase):
         ):
             self.assertNotIn(forbidden,source)
         board=(ROOT/"include/BoardConfig.h").read_text()
-        self.assertIn("kN16R8Fan2Rerouted ? 8 : 35", board)
-        self.assertIn("kN16R8Fan2Rerouted ? 11 : 36", board)
+        self.assertIn("kN16R8Fan2Rerouted ? 11 : 35", board)
+        self.assertIn("kN16R8Fan2Rerouted ? 8 : 36", board)
         self.assertIn("kN16R8Fan2Rerouted ? 17 : 37", board)
         self.assertIn("#define FANARGB_N16R8_FAN2_REROUTED 0", board)
         self.assertIn("!kN16R8Safe || ch != 1U || kN16R8Fan2Rerouted", board)

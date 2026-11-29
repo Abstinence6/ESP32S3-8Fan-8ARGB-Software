@@ -10,8 +10,8 @@ DEFAULTS = {
 # Standard native-USB N16R8 image uses these pins for FAN2/ARGB2 instead of
 # GPIO35/36/37, which are permanently occupied by Octal PSRAM.
 N16R8_DEFAULTS = {
-    kind: tuple(8 if kind == "PWM" and i == 1 else
-                11 if kind == "TACH" and i == 1 else
+    kind: tuple(11 if kind == "PWM" and i == 1 else
+                8 if kind == "TACH" and i == 1 else
                 17 if kind == "ARGB" and i == 1 else pin
                 for i, pin in enumerate(values))
     for kind, values in DEFAULTS.items()

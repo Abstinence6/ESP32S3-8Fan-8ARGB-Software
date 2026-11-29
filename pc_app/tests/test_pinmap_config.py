@@ -17,7 +17,7 @@ class GpioMappingTests(unittest.TestCase):
                          (35, 36, 37))
         rerouted = default_map(n16r8=True)
         self.assertEqual((rerouted["PWM"][1], rerouted["TACH"][1], rerouted["ARGB"][1]),
-                         (8, 11, 17))
+                         (11, 8, 17))
         validate_map(rerouted)
         self.assertEqual(tuple(rerouted["PWM"]), N16R8_DEFAULTS["PWM"])
         for kind, values in legacy.items():
