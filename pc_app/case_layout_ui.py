@@ -10,7 +10,7 @@ except ImportError:
     from brightness_widgets import BrightnessSlider
     from v28_widgets import LedRing, paint_ring
 
-from PySide6.QtCore import QEvent,QPointF,QRect,QRectF,QSize,Qt,QTimer
+from PySide6.QtCore import QEvent,QPointF,QRect,QRectF,QSize,Qt,QTimer,Signal
 from PySide6.QtGui import (QColor,QBrush,QPen,QPainter,QFont,QPolygonF,
     QPainterPath,QLinearGradient,QRadialGradient,QPalette,QKeySequence,QShortcut)
 from PySide6.QtWidgets import (QWidget,QHBoxLayout,QVBoxLayout,QFormLayout,QGraphicsView,
@@ -217,7 +217,7 @@ class FanItem(QGraphicsObject):
 
     def paint(self,p,option,widget=None):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        selected=self.isSelected()
+        selected=self.isSelected() and not self.owner.group_editor_active
         p.save()
         p.scale(FAN_SIZE/86,FAN_SIZE/86)
         p.setPen(Qt.PenStyle.NoPen);p.setBrush(QColor(0,0,0,85))
@@ -380,6 +380,9 @@ class CaseOrderDelegate(QStyledItemDelegate):
 
 
 class CaseLayoutPanel(QWidget):
+    channel_selected = Signal(int)
+    editor_changed = Signal(bool)
+
     def __init__(self,controller):
         super().__init__()
         self.controller=controller
@@ -391,6 +394,8 @@ class CaseLayoutPanel(QWidget):
         self.loading=True
         self.slot=1
         self.selected=1
+        self.group_editor_active=False
+        self.individual_editor=None
         self.links=[]
         self.snap_enabled=str(controller.settings.value("caseSnapV28",True)).lower() in ("true","1")
         self.show_route=True
@@ -417,24 +422,20 @@ class CaseLayoutPanel(QWidget):
         self.group.currentIndexChanged.connect(self._switch)
         self.group_summary=_label("0 каналів")
 
-        self.workspace=QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self.workspace=QBoxLayout(QBoxLayout.Direction.TopToBottom)
         self.workspace.setSpacing(12)
-        self._stacked = False
+        self._stacked = True
         canvas,canvas_box=_card()
         heading=QHBoxLayout()
         heading.addWidget(_label("Vinga Elegant · mATX","labelTitle"),1)
-        self.reset_layout=QPushButton("Скинути позиції")
-        self.reset_layout.setToolTip("Тільки координати макета; кути, групи та ESP32 без змін")
-        self.reset_layout.clicked.connect(self._reset_positions)
-        heading.addWidget(self.reset_layout)
         canvas_box.addLayout(heading)
-        toolbar=QHBoxLayout()
-        toolbar.addWidget(_label("Вигляд"))
+        toolbar=QGridLayout()
+        toolbar.addWidget(_label("Вигляд"),0,0)
         self.appearance=QComboBox();self.appearance.addItems(("Vinga Elegant","Каркас","Схема"))
-        toolbar.addWidget(self.appearance)
-        self.snap=QCheckBox("Прив’язка до сітки");self.snap.setChecked(self.snap_enabled);toolbar.addWidget(self.snap)
-        self.route=QCheckBox("Порядок LED");self.route.setChecked(True);toolbar.addWidget(self.route)
-        toolbar.addStretch(1)
+        toolbar.addWidget(self.appearance,0,1)
+        self.snap=QCheckBox("Прив’язка до сітки");self.snap.setChecked(self.snap_enabled);toolbar.addWidget(self.snap,1,0,1,2)
+        self.route=QCheckBox("Порядок LED");self.route.setChecked(True);toolbar.addWidget(self.route,0,2)
+        toolbar.setColumnStretch(1,1)
         canvas_box.addLayout(toolbar)
         canvas_box.addWidget(_label("391 × 325 × 205 мм · умовні іконки каналів"))
         self.scene=QGraphicsScene(0,0,CASE_W,CASE_H,self)
@@ -462,7 +463,7 @@ class CaseLayoutPanel(QWidget):
             status_legend.addWidget(marker)
             status_legend.addWidget(_label(caption))
         status_legend.addStretch(1)
-        legend.addLayout(status_legend,1)
+        canvas_box.addLayout(status_legend)
         self.identify_button=QPushButton("Блимнути ARGB")
         self.identify_button.setToolTip("Три спалахи; ефект і NVS не змінюються.")
         self.identify_button.clicked.connect(self._identify)
@@ -470,9 +471,11 @@ class CaseLayoutPanel(QWidget):
         legend.addWidget(self.identify_button)
         canvas_box.addLayout(legend)
         left=QWidget()
+        self.map_column=left
         left_layout=QVBoxLayout(left);left_layout.setContentsMargins(0,0,0,0);left_layout.setSpacing(10)
         left_layout.addWidget(canvas)
         order_card,order_box=_card()
+        self.order_card=order_card
         order_box.addWidget(_label("Порядок LED у групі","labelTitle"))
         order_box.addWidget(self.group_summary)
         self.order=CaseOrderList(self)
@@ -503,12 +506,12 @@ class CaseLayoutPanel(QWidget):
         order_box.addLayout(add_row)
         order_box.addWidget(_label("Перетягни рядок або скористайся ↑ ↓. Схема оновлюється одразу."))
         left_layout.addWidget(order_card);left_layout.addStretch(1)
-        self.workspace.addWidget(left,7)
+        self.workspace.addWidget(left)
 
         inspector=QWidget()
         self.inspector=inspector
         inspector.setMinimumWidth(270)
-        inspector.setMaximumWidth(520)
+        inspector.setMaximumWidth(16777215)
         side=QVBoxLayout(inspector);side.setContentsMargins(0,0,0,0);side.setSpacing(8)
         fan_card,fan_box=_card()
         self.inspector_title=_label("FAN / ARGB 01","labelTitle")
@@ -517,7 +520,8 @@ class CaseLayoutPanel(QWidget):
         self.selection.setAccessibleName("Вентилятор на макеті")
         for i in range(1,9):self.selection.addItem(f"FAN {i:02d} / ARGB {i:02d}",i)
         self.selection.currentIndexChanged.connect(lambda: self.select_fan(self.selection.currentData()))
-        fan_box.addWidget(self.selection)
+        self.selection.setParent(fan_card)
+        self.selection.hide()
         selected_info=QHBoxLayout()
         self.selected_ring=LedRing(height=78)
         self.selected_ring.setFixedWidth(78)
@@ -550,6 +554,7 @@ class CaseLayoutPanel(QWidget):
         side.addWidget(fan_card)
 
         effects_card,effect_box=_card()
+        self.group_editor=effects_card
         effect_box.addWidget(_label("Груповий світловий ефект","labelTitle"))
         # Keep the original slot combo as the canonical state (profiles/readback).
         self.group.setParent(effects_card)
@@ -562,11 +567,19 @@ class CaseLayoutPanel(QWidget):
             button.setCheckable(True)
             button.setStyleSheet(f"QPushButton {{border-left:3px solid {GROUP_COLORS[slot-1]};}} "
                                  f"QPushButton:checked {{border:1px solid {GROUP_COLORS[slot-1]};border-left:3px solid {GROUP_COLORS[slot-1]};}}")
-            button.clicked.connect(lambda _=False,s=slot:self.group.setCurrentIndex(s-1))
+            button.clicked.connect(lambda _=False,s=slot:self.edit_group(s))
             self.group_buttons[slot]=button
         self.new_group_button=QPushButton("+ Група")
         self.new_group_button.clicked.connect(self._new_group)
-        effect_box.addLayout(self.group_chips)
+        self.return_to_channel=QPushButton("Повернутись до каналу")
+        self.return_to_channel.clicked.connect(lambda:self.select_fan(self.selected))
+        group_bar=QHBoxLayout()
+        group_bar.setSpacing(8)
+        self.target_title=_label("ARGB 01","labelTitle")
+        group_bar.addWidget(self.target_title,1)
+        group_bar.addWidget(self.return_to_channel)
+        outer.addLayout(group_bar)
+        outer.addLayout(self.group_chips)
         form=QFormLayout();form.setSpacing(5)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.group_name=QLineEdit();self.group_name.setMaxLength(48);self.group_name.editingFinished.connect(self._rename_group)
@@ -598,8 +611,8 @@ class CaseLayoutPanel(QWidget):
         self.preview_note = _label("Кольори останніх відомих команд / кадрів · не вимір LED")
         effect_box.addWidget(self.preview_note)
         side.addWidget(effects_card)
-        self.workspace.addWidget(inspector,4)
-        outer.addLayout(self.workspace,1)
+        self.workspace.addWidget(inspector)
+        outer.addLayout(self.workspace)
         footer_box=effect_box
         actions=QHBoxLayout();actions.setSpacing(6)
         self.apply=QPushButton("Застосувати зараз");self.apply.setProperty("role","primary");self.apply.clicked.connect(lambda:self._apply(False))
@@ -620,22 +633,53 @@ class CaseLayoutPanel(QWidget):
         for field in (self.direction,self.boot): field.toggled.connect(self._changed)
         self.loading=False
         self._load()
-        self.select_fan(1)
+        self.select_fan(1,activate=False)
+        self.set_group_editor(False)
         self.set_supported(False)
         self.timer=QTimer(self);self.timer.setInterval(120);self.timer.timeout.connect(self._preview);self.timer.start()
         self.deadline=QTimer(self);self.deadline.setSingleShot(True);self.deadline.timeout.connect(self._timeout)
 
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        if not hasattr(self, "inspector"):
-            return
-        stacked = self.width() < 745
-        if stacked != self._stacked:
+    def mount_individual_editor(self, editor):
+        """Reparent the existing zone controls; retain all protocol handlers."""
+        self.individual_editor=editor
+        self.inspector.layout().insertWidget(1,editor)
+        self.set_group_editor(False)
+
+    def edit_group(self,slot):
+        if self.pending is not None or not 1<=slot<=8:return
+        self.group.setCurrentIndex(slot-1)
+        self.set_group_editor(True)
+
+    def set_group_editor(self,active):
+        self.group_editor_active=bool(active)
+        self.group_editor.setVisible(self.group_editor_active)
+        self.order_card.setVisible(self.group_editor_active)
+        self.return_to_channel.setVisible(self.group_editor_active)
+        self.route.setVisible(self.group_editor_active)
+        self.reverse.setVisible(self.group_editor_active)
+        self.membership.setVisible(self.group_editor_active)
+        if self.individual_editor is not None:
+            self.individual_editor.setVisible(not self.group_editor_active)
+        self._draw_links()
+        self._update_inspector()
+        self._arrange_workspace()
+        self.editor_changed.emit(self.group_editor_active)
+
+    def _arrange_workspace(self):
+        if not hasattr(self,"inspector"):return
+        required=max(1040,self.map_column.minimumSizeHint().width()
+                     +self.inspector.minimumSizeHint().width()+self.workspace.spacing())
+        stacked=self.width()<required
+        if stacked!=self._stacked:
             self._stacked=stacked
             self.workspace.setDirection(QBoxLayout.Direction.TopToBottom if stacked else QBoxLayout.Direction.LeftToRight)
             self.workspace.setStretch(0,0 if stacked else 7)
             self.workspace.setStretch(1,0 if stacked else 4)
-            self.inspector.setMaximumWidth(16777215 if stacked else 520)
+            self.inspector.setMaximumWidth(16777215 if stacked else 560)
+
+    def resizeEvent(self,event):
+        super().resizeEvent(event)
+        self._arrange_workspace()
 
     def set_theme(self, dark):
         self.backdrop.dark = bool(dark)
@@ -705,7 +749,7 @@ class CaseLayoutPanel(QWidget):
         if selected and isinstance(selected[0],FanItem):
             self.select_fan(selected[0].channel)
 
-    def select_fan(self,ch):
+    def select_fan(self,ch,*,activate=True):
         if self.loading or not ch or not hasattr(self,"fans") or ch not in self.fans or not hasattr(self,"angle") or not (self.installed_mask|self.fan_installed_mask)&(1<<(ch-1)):return
         self.loading=True
         self.selected=ch
@@ -716,7 +760,10 @@ class CaseLayoutPanel(QWidget):
         self.order.setCurrentRow(channels.index(ch) if ch in self._visible_channels() else -1)
         self.reverse.setChecked(bool(self._current()["reverse"]&(1<<(ch-1))))
         self.loading=False
-        self._update_inspector()
+        if activate:
+            self.channel_selected.emit(ch)
+            self.set_group_editor(False)
+        else:self._update_inspector()
 
     def fan_moved(self,item):
         if self.loading:return
@@ -747,7 +794,7 @@ class CaseLayoutPanel(QWidget):
             if not self.mask&self.installed_mask&(1<<(ch-1)):
                 self.status.setText("Канал недоступний");return
             channels.append(ch)
-        self._order(channels);self._changed();self.select_fan(ch)
+        self._order(channels);self._changed();self.select_fan(ch,activate=False)
 
     def _appearance_changed(self,index):
         self.backdrop.appearance=index;self.backdrop.update()
@@ -784,7 +831,7 @@ class CaseLayoutPanel(QWidget):
         for slot,button in self.group_buttons.items():
             name=self.group_names[slot-1].replace("&","&&")
             if button.text()!=name:button.setText(name)
-            button.setChecked(slot==self.slot)
+            button.setChecked(self.group_editor_active and slot==self.slot)
             button.setEnabled(self.pending is None)
         self.new_group_button.setEnabled(self.pending is None and bool(self._free_slots()))
 
@@ -793,7 +840,7 @@ class CaseLayoutPanel(QWidget):
         free=self._free_slots()
         if free:
             slot=next((s for s in free if s!=self.slot),free[0])
-            self.group.setCurrentIndex(slot-1)
+            self.edit_group(slot)
             self.group_name.setFocus();self.group_name.selectAll()
         else:self.status.setText("Усі 8 слотів груп зайняті")
 
@@ -803,7 +850,7 @@ class CaseLayoutPanel(QWidget):
         self.group.setItemText(self.slot-1,name)
         self.group_name.setText(name)
         self.controller.settings.setValue("caseGroupNamesV28",json.dumps(self.group_names,ensure_ascii=False))
-        self._refresh_group_buttons()
+        self._update_inspector()
 
     def _refresh_order_labels(self):
         counts=self.controller.led_counts
@@ -836,7 +883,7 @@ class CaseLayoutPanel(QWidget):
 
     def _order_action(self,ch,delta,slot):
         if self.slot!=slot or ch not in self._visible_channels():return
-        self.select_fan(ch)
+        self.select_fan(ch,activate=False)
         if delta:self._move_order(delta)
         else:self._remove_order()
 
@@ -850,7 +897,7 @@ class CaseLayoutPanel(QWidget):
         normalized=[next(sequence) if ch in visible else ch for ch in previous]
         if moved!=normalized:self._order(normalized)
         self._changed()
-        self.select_fan(self.selected)
+        self.select_fan(self.selected,activate=False)
 
     def _move_order(self,delta):
         row=self.order.currentRow()
@@ -875,7 +922,7 @@ class CaseLayoutPanel(QWidget):
     def _add_order(self):
         ch=self.add_channel.currentData()
         if ch and ch not in self._channels() and (self.mask & self.installed_mask)&(1<<(ch-1)):
-            self._order(self._channels()+[ch]);self._changed();self.select_fan(ch)
+            self._order(self._channels()+[ch]);self._changed();self.select_fan(ch,activate=False)
 
     def _pick(self,i):
         color=QColorDialog.getColor(QColor(*self.colors[i]),self)
@@ -916,6 +963,8 @@ class CaseLayoutPanel(QWidget):
         available=bool(self.installed_mask&self.mask&(1<<(self.selected-1)))
         for w in (self.angle,self.angle_slider,*self.rotate_buttons):w.setEnabled(present)
         self.inspector_title.setText(f"FAN / ARGB {self.selected:02d}" if present else "FAN / ARGB")
+        self.target_title.setText(("Група · "+self.group_names[self.slot-1]) if self.group_editor_active
+                                  else (f"ARGB {self.selected:02d}" if present else "ARGB"))
         self.membership.setEnabled(available or member)
         self.reverse.setEnabled(member)
         self.membership.setText("Вилучити з групи" if member else "Додати до групи")
@@ -938,7 +987,9 @@ class CaseLayoutPanel(QWidget):
             # DashboardShell attaches to the controller only after this panel is constructed.
             mode = readback[0] if available and shell is not None and shell.is_connected and not shell._demo and readback and time.monotonic()-readback[1]<=15 else "режим невідомий"
             rgb_info = f"ARGB · {rgb_count} · {mode}" if available else "ARGB недоступний"
-            self.fan_summary.setText(name+"\n"+fan_info+"\n"+rgb_info+"\n"+("у цій групі" if member else "поза групою"))
+            summary=name+"\n"+fan_info+"\n"+rgb_info
+            if self.group_editor_active:summary+="\n"+("у цій групі" if member else "поза групою")
+            self.fan_summary.setText(summary)
             self.selected_ring.set_led_count(counts[self.selected-1] if counts and len(counts)==8 else None)
             self.selected_ring.set_geometry_preview(self.fans[self.selected].angle, leds=bool(self.installed_mask & (1 << (self.selected-1))))
             self.selected_ring.set_colors(self.fans[self.selected].preview if available else ())
@@ -961,14 +1012,14 @@ class CaseLayoutPanel(QWidget):
         ch=self._visible_channels()
         color=GROUP_COLORS[self.slot-1]
         for fan in self.fans.values():
-            fan.order_index=ch.index(fan.channel)+1 if self.show_route and fan.channel in ch else 0
+            fan.order_index=ch.index(fan.channel)+1 if self.group_editor_active and self.show_route and fan.channel in ch else 0
             others=[i for i,g in enumerate(self.data["groups"]) if fan.channel in g["channels"]]
             fan.group_color=color if fan.order_index else GROUP_COLORS[others[0]] if others else None
             fan.update()
         # Route uses arrowheads outside the fan frames. A short or overlapping
         # segment is omitted instead of drawing a backwards arrow.
         # Physical chain order does not change when the animation direction is reversed.
-        route=ch if self.show_route else []
+        route=ch if self.group_editor_active and self.show_route else []
         for a,b in zip(route,route[1:]):
             p,q=self.fans[a].pos(),self.fans[b].pos()
             dx,dy=q.x()-p.x(),q.y()-p.y()
@@ -993,7 +1044,7 @@ class CaseLayoutPanel(QWidget):
         if not self.isVisible():return
         counts=self.controller.led_counts or [24]*8
         frames = {}
-        if self.preview_draft.isChecked():
+        if self.group_editor_active and self.preview_draft.isChecked():
             try:frames=preview_group(self._effective_group(),self.data["positions"],counts,time.monotonic())
             except (ValueError,IndexError):frames={}
         self.preview_note.setText("Чернетка ефекту · не стан ESP32" if self.preview_draft.isChecked()
@@ -1031,7 +1082,7 @@ class CaseLayoutPanel(QWidget):
         self.loading=False
         if mask:
             ch=self.selected if mask&(1<<(self.selected-1)) else next(c for c in range(1,9) if mask&(1<<(c-1)))
-            self.select_fan(ch)
+            self.select_fan(ch,activate=False)
         else:
             self.selection.blockSignals(True);self.selection.setCurrentIndex(-1);self.selection.blockSignals(False)
         self._draw_links()
@@ -1149,7 +1200,7 @@ class CaseLayoutPanel(QWidget):
                 for c in g["channels"]:
                     self.data["positions"][c-1][2]=angles[c-1]
                     self.fans[c].angle=angles[c-1];self.fans[c].update()
-                self._load();self.select_fan(self.selected);self.save_local()
+                self._load();self.select_fan(self.selected,activate=False);self.save_local()
             self.status.setText(f"ESP32: група {slot} · активна маска {active}")
         self.pending=None;self._buttons()
         return True

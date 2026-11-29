@@ -56,20 +56,18 @@ ARGB_EVIDENCE_TTL = 15.0  # A one-shot ESP32 readback is not a live feed.
 ARGB_FRAME_TTL = 3.0  # Firmware releases its USB stream mode after 3 s.
 ARGB_RAINBOW = ((255, 0, 0), (255, 170, 0), (0, 255, 80), (0, 120, 255), (190, 0, 255))
 
-# Public navigation follows the approved v28 order. Legacy overview/logs
+# Public navigation follows the approved v33 order. Legacy routes
 # remain internal entry points for compatibility with controller callbacks.
 PAGES = (
     ("fans", "Охолодження", "Охолодження", ""),
     ("argb", "Підсвітка", "Підсвітка", ""),
-    ("sensors", "Датчики", "Датчики", ""),
-    ("case", "Макет ПК", "Макет ПК", ""),
     ("esp32", "Контролер", "Контролер", ""),
     ("service", "Інструменти", "Інструменти", ""),
     ("pc", "Живлення ПК", "Живлення ПК", ""),
     ("overview", "Головна", "Головна", ""),
     ("logs", "Консоль", "Консоль", ""),
 )
-VISIBLE_PAGES = frozenset(key for key, *_ in PAGES[:7])
+VISIBLE_PAGES = frozenset(("fans", "argb", "esp32", "service", "pc"))
 ADVANCED_PAGES = frozenset(("pc", "esp32", "service"))
 
 # Modern Dashboard A8: a coherent palette with native Qt input behavior.
@@ -356,18 +354,18 @@ class _ActiveTabPage(QWidget):
     def set_active_for_layout(self, active: bool) -> None:
         self._active_for_layout = active
         self.setSizePolicy(
-            QSizePolicy.Policy.Preferred,
+            QSizePolicy.Policy.Preferred if active else QSizePolicy.Policy.Ignored,
             QSizePolicy.Policy.Preferred if active else QSizePolicy.Policy.Ignored,
         )
         self.updateGeometry()
 
     def sizeHint(self) -> QSize:
         hint = super().sizeHint()
-        return hint if self._active_for_layout else QSize(hint.width(), 0)
+        return hint if self._active_for_layout else QSize(0, 0)
 
     def minimumSizeHint(self) -> QSize:
         hint = super().minimumSizeHint()
-        return hint if self._active_for_layout else QSize(hint.width(), 0)
+        return hint if self._active_for_layout else QSize(0, 0)
 
 
 class DashboardShell(QWidget):
@@ -474,21 +472,8 @@ class DashboardShell(QWidget):
         self.hardware_sensor = HardwareSensorPanel(self.controller)
         self._create_overview()
         self._create_fans(all_fans, selected_controls, cooling_tools, choose_row, curve_box, history_box)
-        self._create_sensors(sensors_box)
+        self._create_sensor_pages(sensors_box)
         self._create_argb(rgb_box, scenes)
-        case_page, case_box = self._content("Макет ПК", "")
-        self.case_layout = CaseLayoutPanel(self.controller)
-        case_box.setContentsMargins(7, 10, 7, 12)
-        case_box.setSpacing(8)
-        case_box.addWidget(self.case_layout)
-        case_header=case_box.itemAt(0).widget().layout()
-        case_title=case_header.takeAt(0).widget()
-        case_title_row=QHBoxLayout()
-        case_title_row.addWidget(case_title,1)
-        case_title_row.addWidget(self.case_layout.reset_layout)
-        case_header.insertLayout(0,case_title_row)
-        case_box.addStretch(1)
-        self._add_page("case", case_page)
         if features.PC_POWER:
             self._create_pc(pc_box)
         else:
@@ -498,6 +483,9 @@ class DashboardShell(QWidget):
             calibration_box, hardware_rgb, config_files,
             preset_row, diagnostic_row, log_box,
         )
+        # Legacy internal route names resolve to the same mounted pages.
+        self.page_index['case']=self.page_index['argb']
+        self.page_index['sensors']=self.page_index['service']
         self.profile_operation=ProfileOperation(self)
         self._rotor_last = time.monotonic()
         self._rotor_timer = QTimer(self)
@@ -1089,7 +1077,8 @@ class DashboardShell(QWidget):
 
     def _open_overview_zone(self,ch):
         if self.is_argb_available(ch):
-            self.zone_box.setCurrentIndex(ch-1)
+            self._select_lighting_channel(ch)
+            self.argb_workspace_tabs.setCurrentIndex(0)
             self.show_page("argb")
 
     def _refresh_overview_metrics(self):
@@ -1476,8 +1465,9 @@ class DashboardShell(QWidget):
         if curve_actions is None or regulation_actions is None:
             raise RuntimeError("Fan editor controls were not found")
         curve_box.setTitle("Температурна крива")
-        self.controller.curve_plot.setMinimumHeight(275)
-        curve_box.setMaximumHeight(390)
+        self.controller.curve_plot.setMinimumSize(190,230)
+        curve_box.setMinimumWidth(0)
+        curve_box.setMaximumHeight(365)
         self.fan_chart_box=curve_box
         self.controller.curve_line.setPen("#83b6ff",width=2)
         self.controller.curve_line.setFillLevel(0)
@@ -1506,17 +1496,19 @@ class DashboardShell(QWidget):
         readings = QHBoxLayout()
         readings.setSpacing(6)
         self.fan_live_rotor = FanRotor()
-        self.fan_live_rotor.setFixedSize(42, 42)
+        self.fan_live_rotor.setFixedSize(34, 34)
         readings.addWidget(self.fan_live_rotor)
-        self.fan_live_rpm = _label("— RPM", "metricValue")
-        self.fan_live_pwm = _label("— %", "metricValue")
-        self.fan_live_temp = _label("— °C", "metricValue")
+        self.fan_live_rpm = _label("— RPM", "tileRpm")
+        self.fan_live_pwm = _label("— %", "tileRpm")
+        self.fan_live_temp = _label("— °C", "tileRpm")
         for caption, value, stretch in (("Оберти", self.fan_live_rpm, 5),
                                         ("PWM", self.fan_live_pwm, 3),
                                         ("Температура", self.fan_live_temp, 4)):
             column = QVBoxLayout()
             column.setSpacing(2)
-            column.addWidget(_label(caption, "minor"))
+            column.addWidget(_label(caption, "minor", True))
+            value.setMinimumWidth(0)
+            value.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
             column.addWidget(value)
             readings.addLayout(column, stretch)
         live.addLayout(readings)
@@ -1709,14 +1701,6 @@ class DashboardShell(QWidget):
         self.cooling_tools_panel = cooling_tools
         cooling_tools.setParent(self)
         cooling_tools.hide()
-        all_auto = QPushButton("Усі → Авто")
-        all_auto.clicked.connect(self._all_visible_auto)
-        header=page_layout.itemAt(0).widget().layout()
-        title=header.takeAt(0).widget()
-        title_row=QHBoxLayout()
-        title_row.addWidget(title,1)
-        title_row.addWidget(all_auto)
-        header.addLayout(title_row)
         page_layout.addStretch(1)
         self.controller.fan_box.currentIndexChanged.connect(
             lambda _index: self._refresh_fan_detail()
@@ -1984,7 +1968,7 @@ class DashboardShell(QWidget):
         layout = QVBoxLayout(effects_page)
         layout.setContentsMargins(0, 10, 0, 0)
         layout.setSpacing(8)
-        self.argb_workspace_tabs.addTab(effects_page, "Ефекти")
+        self.argb_workspace_tabs.addTab(effects_page, "Керування")
         page_layout.addWidget(self.argb_workspace_tabs)
         self._argb_workspace=QGridLayout()
         self._argb_workspace.setContentsMargins(0,0,0,0)
@@ -1997,7 +1981,9 @@ class DashboardShell(QWidget):
             column.setContentsMargins(0,0,0,0)
             column.setSpacing(8)
         self._argb_wide=None
-        layout.addLayout(self._argb_workspace)
+        # The old ring grid is retained as a hidden compatibility view only.
+        self._argb_left.setParent(effects_page)
+        self._argb_left.hide()
         self._argb_columns=4
 
         # The hidden QComboBox keeps the shared quick-command and scene target.
@@ -2029,7 +2015,7 @@ class DashboardShell(QWidget):
             self.argb_channel_group.addButton(pick, ch)
             pick.clicked.connect(
                 lambda _checked=False, channel=ch:
-                    self.zone_box.setCurrentIndex(channel - 1)
+                    self._select_lighting_channel(channel)
             )
             zone_header = QHBoxLayout()
             zone_header.setSpacing(3)
@@ -2069,7 +2055,7 @@ class DashboardShell(QWidget):
         self.argb_owner = _label("", "labelTitle", True)
         self.argb_owner.setObjectName("selectedArgbZone")
         self.argb_owner.setMargin(8)
-        left.addWidget(self.argb_owner)
+        self.argb_owner.setParent(self._argb_left)
         self.argb_preview_card=QFrame()
         self.argb_preview_card.setObjectName("quietCard")
         preview=QVBoxLayout(self.argb_preview_card)
@@ -2088,6 +2074,7 @@ class DashboardShell(QWidget):
         control.setContentsMargins(12, 8, 12, 8)
         control.setSpacing(5)
         control.addWidget(_label("Налаштування ефекту", "labelTitle"))
+        control.addWidget(self.argb_owner)
         self.zone_box = QComboBox(select)
         for ch in range(1, 9):
             self.zone_box.addItem(f"ARGB {ch}", ch)
@@ -2201,6 +2188,9 @@ class DashboardShell(QWidget):
         self.scene_box.currentIndexChanged.connect(self._argb_effect_changed)
         self.native_effects.mode.currentIndexChanged.connect(self._native_effect_changed)
         right.addStretch(1)
+        self.case_layout=CaseLayoutPanel(self.controller)
+        self.case_layout.mount_individual_editor(self._argb_right)
+        layout.addWidget(self.case_layout)
         self._arrange_argb_workspace()
 
         # Put the active effect immediately under its selector. Hardware
@@ -2257,32 +2247,53 @@ class DashboardShell(QWidget):
         page_layout.addStretch(1)
         self._fit_workspace(self.argb_workspace_tabs)
         self.scope_all.toggled.connect(self._refresh_argb_targets)
+        self.case_layout.channel_selected.connect(self._case_channel_selected)
+        self.case_layout.editor_changed.connect(self._refresh_lighting_context)
         self._refresh_argb_names()
         self._refresh_argb_zone_tiles()
+        self._refresh_lighting_context()
         self._add_page("argb", page)
 
     def _arrange_argb_workspace(self):
-        if not hasattr(self,"_argb_workspace") or not hasattr(self,"argb_effect_panels"):
+        if not hasattr(self,"case_layout"):
             return
-        # v28: rings above the effect editor, without a duplicate preview.
-        if self._argb_wide is not False:
-            self._argb_wide=False
-            for widget in (self._argb_left,self._argb_right):
-                self._argb_workspace.removeWidget(widget)
-            self._argb_workspace.addWidget(self._argb_left,0,0)
-            self._argb_workspace.addWidget(self._argb_right,1,0)
-            self._argb_workspace.setColumnStretch(0,1)
-            self._argb_workspace.setColumnStretch(1,0)
         self.argb_preview_card.hide()
-        # Breakpoints are based on available desktop workspace (sidebar excluded).
-        width = max(0, min(1650, self.width() - 238) - 42)
+        self.case_layout._arrange_workspace()
+        # Legacy ring widgets remain available for compatibility, not as a
+        # second visible selector. Their internal grid still follows masks.
+        width=max(0,min(1650,self.width()-238)-42)
         columns=8 if width>=990 else 4 if width>=620 else 2
         if columns!=self._argb_columns:
             self._argb_columns=columns
             self._reflow_overview_zones()
 
+    def _refresh_lighting_context(self, *_args):
+        if not hasattr(self,"case_layout"):return
+        visible=bool(self.argb_installed_mask) and not self.case_layout.group_editor_active
+        self.argb_scene_editor.setVisible(visible)
+        self.argb_owner.setVisible(visible)
+        self._argb_left.hide()
+        self.case_layout._arrange_workspace()
+
+    def _case_channel_selected(self,ch):
+        # The case can also contain FAN-only positions. Never leave the
+        # editor pointing at a different ARGB channel than the selected icon.
+        if 1<=ch<=8:
+            if self.zone_box.currentIndex()!=ch-1:
+                self.zone_box.setCurrentIndex(ch-1)
+            else:
+                self._refresh_argb_zone_tiles()
+
+    def _select_lighting_channel(self,ch):
+        if hasattr(self,"case_layout") and (self.is_channel_installed(ch) or self.is_argb_installed(ch)):
+            self.case_layout.select_fan(ch)
+        elif self.is_argb_available(ch):
+            self.zone_box.setCurrentIndex(ch-1)
+
     def _refresh_argb_zone_tiles(self) -> None:
         selected = self.zone_box.currentData()
+        if hasattr(self,'case_layout') and selected is not None:
+            self.case_layout.select_fan(selected,activate=False)
         for ch, (tile, strip) in self.argb_zone_tiles.items():
             active = selected == ch
             self.argb_channel_buttons[ch].setChecked(active)
@@ -2611,11 +2622,9 @@ class DashboardShell(QWidget):
             box.addLayout(grid)
         return group
 
-    def _create_sensors(self, sensors_box: QGroupBox) -> None:
-        page, layout = self._content(
-            "Датчики",
-            "",
-        )
+    def _create_sensor_pages(self, sensors_box: QGroupBox) -> None:
+        # Reuse the existing widgets in the controller and tools workspaces.
+        self._sensor_service_pages=[]
         sensors_box.setTitle("Каталог показників · NWinfo")
         for table in (self.controller.sensor_table, self.controller.metric_table):
             table.setAlternatingRowColors(True)
@@ -2628,9 +2637,6 @@ class DashboardShell(QWidget):
         tools.addWidget(scan)
         tools.addWidget(self.controller.sensor_status)
         sensors_box.layout().insertLayout(0, tools)
-        self.sensor_workspace_tabs = QTabWidget()
-        self.sensor_workspace_tabs.setDocumentMode(True)
-        self.sensor_workspace_tabs.setObjectName("sensorWorkspaceTabs")
         readings = _ActiveTabPage()
         rl = QVBoxLayout(readings)
         rl.setContentsMargins(0, 10, 0, 0)
@@ -2653,7 +2659,7 @@ class DashboardShell(QWidget):
         chart = self.controller.sensor_charts
         self.controller.sensor_tabs.removeTab(self.controller.sensor_tabs.indexOf(chart))
         self.controller.sensor_tabs.setCurrentIndex(0)
-        self.sensor_workspace_tabs.addTab(readings, "Показники ПК")
+        self._sensor_service_pages.append((readings,"Показники ПК"))
         mapping = _ActiveTabPage()
         ml=QVBoxLayout(mapping)
         panel=QFrame()
@@ -2687,32 +2693,29 @@ class DashboardShell(QWidget):
         form.addWidget(self.sensor_mapping_save,alignment=Qt.AlignmentFlag.AlignRight)
         ml.addWidget(panel)
         ml.addStretch(1)
-        self.sensor_workspace_tabs.addTab(mapping, "Прив’язка до FAN")
+        self._sensor_service_pages.append((mapping,"Прив’язка до FAN"))
         self.refresh_sensor_mapping()
         self.sensor_manager = SensorManagerPanel(self.controller)
         providers = _ActiveTabPage()
         pl = QVBoxLayout(providers)
         pl.addWidget(self.sensor_manager)
         pl.addStretch(1)
-        self.sensor_workspace_tabs.addTab(providers, "Джерела даних")
+        self._sensor_service_pages.append((providers,"Джерела даних"))
         graphs = _ActiveTabPage()
         gl = QVBoxLayout(graphs)
         gl.addWidget(chart)
         chart.show()
-        self.sensor_workspace_tabs.addTab(graphs, "Графіки")
+        self._sensor_service_pages.append((graphs,"Графіки"))
+        self._local_sensor_page=None
         if features.LOCAL_ESP_SENSORS:
             local = _ActiveTabPage()
             ll = QVBoxLayout(local)
             ll.addWidget(self.hardware_sensor)
             ll.addStretch(1)
-            self.sensor_workspace_tabs.addTab(local, "DS18B20 / NTC")
+            self._local_sensor_page=local
         else:
             self.hardware_sensor.setParent(self)
             self.hardware_sensor.hide()
-        layout.addWidget(self.sensor_workspace_tabs)
-        layout.addStretch(1)
-        self._fit_workspace(self.sensor_workspace_tabs)
-        self._add_page("sensors", page)
 
     def refresh_sensor_mapping(self):
         if not hasattr(self,"_sensor_mapping_rows"):return
@@ -2778,6 +2781,8 @@ class DashboardShell(QWidget):
         )
         layout.addWidget(self.device_settings)
         self.device_settings.detach_operational_tabs()
+        if self._local_sensor_page is not None:
+            self.device_settings.add_local_sensor_tab(self._local_sensor_page)
         self.device_settings.fan_groups.setParent(self)
         self.device_settings.fan_groups.hide()
         # Board is the single visible group editor; the original dialog retains
@@ -2837,6 +2842,8 @@ class DashboardShell(QWidget):
         self.service_workspace_tabs.setObjectName("serviceWorkspaceTabs")
         self.service_workspace_tabs.setDocumentMode(True)
         self.service_workspace_tabs.tabBar().setDrawBase(False)
+        self.service_workspace_tabs.tabBar().setUsesScrollButtons(True)
+        self.service_workspace_tabs.tabBar().setElideMode(Qt.TextElideMode.ElideRight)
 
         console = _ActiveTabPage()
         console_layout = QVBoxLayout(console)
@@ -2877,6 +2884,8 @@ class DashboardShell(QWidget):
         self._expandable_panel(wl, "Резервні копії", backup)
         wl.addStretch(1)
         self.service_workspace_tabs.addTab(desktop, "Windows")
+        for sensor_page,caption in self._sensor_service_pages:
+            self.service_workspace_tabs.addTab(sensor_page,caption)
         self._argb_hardware_slot.addWidget(self._service_group("Параметри ARGB", hardware_rgb))
         layout.addWidget(self.service_workspace_tabs)
         layout.addStretch(1)
@@ -2905,6 +2914,13 @@ class DashboardShell(QWidget):
         if key == "logs":
             key = "service"
             self.service_workspace_tabs.setCurrentIndex(0)
+        elif key == "sensors":
+            key = "service"
+            self.service_workspace_tabs.setCurrentIndex(3)
+        elif key == "case":
+            key = "argb"
+            self.argb_workspace_tabs.setCurrentIndex(0)
+            self.case_layout.set_group_editor(True)
         if key not in self.page_index:
             raise KeyError(f"Unknown page: {key}")
         if key in ADVANCED_PAGES and not self.advanced_toggle.isChecked():
@@ -2941,6 +2957,8 @@ class DashboardShell(QWidget):
     def _zone_changed(self, index: int) -> None:
         if 0 <= index < 8:
             self._refresh_argb_zone_tiles()
+            if hasattr(self,'case_layout'):
+                self.case_layout.set_group_editor(False)
 
     def _select_native_mode(self) -> None:
         key = self.scene_box.currentData() or ""
@@ -2974,7 +2992,7 @@ class DashboardShell(QWidget):
         # Changing an effect is an explicit navigation within the editor,
         # so return to the selector and the newly visible panel.
         if self.stack.currentIndex() == self.page_index.get("argb", -1):
-            self.stack.currentWidget().verticalScrollBar().setValue(0)
+            self.stack.currentWidget().ensureWidgetVisible(self.argb_scene_editor,0,8)
 
     def _show_argb_effect_panel(self) -> None:
         family = self.scene_box.currentData() or ""
@@ -3302,11 +3320,8 @@ class DashboardShell(QWidget):
         if hasattr(self,"fan_group_board"):
             self.fan_group_board.refresh()
         else:self.fan_curve_editor.setVisible(present)
-        rgb_present=bool(self.argb_installed_mask)
-        for widget in (self.argb_zone_map,self.argb_owner,self.argb_scene_editor,
-                       ):
-            widget.setVisible(rgb_present)
         self._refresh_argb_zone_tiles()
+        self._refresh_lighting_context()
         self._update_cooling_health()
         self._refresh_attention_count()
         self._reflow_fan_cards()

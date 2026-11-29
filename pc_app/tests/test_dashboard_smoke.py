@@ -179,7 +179,7 @@ class DashboardSmokeTests(unittest.TestCase):
         shell = self.window.dashboard
         panel = shell.device_settings
         self.assertEqual([panel.tabs.tabText(i) for i in range(panel.tabs.count())],
-                         ["Wi-Fi", "MQTT / HA", "GPIO"])
+                         ["Wi-Fi", "MQTT / HA", "GPIO", "Датчики ESP32"])
         self.assertTrue(shell.fan_control_tabs.widget(1).isAncestorOf(panel.fan_ppr))
         self.assertTrue(shell.stack.widget(shell.page_index["argb"])
                         .isAncestorOf(panel.rgb_count))
@@ -473,8 +473,9 @@ class DashboardSmokeTests(unittest.TestCase):
         tabs=shell.argb_workspace_tabs
         with patch.object(self.window,"send") as send:
             self.assertEqual([tabs.tabText(i) for i in range(tabs.count())],
-                             ["Ефекти","OpenRGB / мережа","Канали ARGB"])
-            self.assertTrue(tabs.widget(0).isAncestorOf(shell.argb_zone_map))
+                             ["Керування","OpenRGB / мережа","Канали ARGB"])
+            self.assertTrue(tabs.widget(0).isAncestorOf(shell.case_layout))
+            self.assertFalse(shell.argb_zone_map.isVisible())
             self.assertFalse(shell.native_checkbox.isVisible())
             tabs.setCurrentIndex(1)
             self.app.processEvents()
@@ -1177,7 +1178,7 @@ class DashboardSmokeTests(unittest.TestCase):
 
     def test_workspaces_are_focused_and_responsive(self):
         shell = self.window.dashboard
-        self.assertEqual(shell.service_workspace_tabs.count(), 3)
+        self.assertEqual(shell.service_workspace_tabs.count(), 7)
         self.window.show()
         for width in (1080, 1510):
             self.window.resize(width, 850)
@@ -2116,6 +2117,7 @@ class DashboardSmokeTests(unittest.TestCase):
         shell = self.window.dashboard
         self.assertNotIn("pc", shell.nav)
         self.assertNotIn("pc", shell.page_index)
+        self.assertFalse(shell.device_settings.select_tab("local"))
         self.assertTrue(shell.hardware_sensor.isHidden())
         self.assertTrue(shell.temperature_source_button.isHidden())
         with patch.object(self.window, "send", return_value=True) as send:
@@ -2225,6 +2227,51 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertEqual(case.slot,1)
             self.assertEqual(case._channels(),[1,2])
             send.assert_not_called()
+
+    def test_v33_lighting_context_has_single_editor_and_no_implicit_commands(self):
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QPushButton
+        shell=self.window.dashboard
+        case=shell.case_layout
+        self.window.resize(1510,900)
+        self.window.show()
+        shell.show_page("argb")
+        self.app.processEvents()
+        self.assertNotIn("case",shell.nav)
+        self.assertEqual(shell.page_index["case"],shell.page_index["argb"])
+        self.assertEqual(shell.page_index["sensors"],shell.page_index["service"])
+        self.assertTrue(case.isVisible())
+        self.assertTrue(case.isAncestorOf(shell.argb_scene_editor))
+        self.assertTrue(case.group_editor.isHidden())
+        self.assertTrue(case.order_card.isHidden())
+        self.assertFalse(shell.argb_zone_map.isVisible())
+        with patch.object(self.window,"send") as send:
+            case.select_fan(4)
+            self.assertEqual(shell.zone_box.currentData(),4)
+            self.assertEqual(self.window.current_fan,1)
+            shell.scene_box.setCurrentText("Gradient")
+            case.group_buttons[1].click()
+            self.assertTrue(case.group_editor.isVisible())
+            self.assertTrue(case.order_card.isVisible())
+            self.assertFalse(shell.argb_scene_editor.isVisible())
+            self.assertTrue(case.group_buttons[1].isChecked())
+            case.select_fan(6)
+            self.assertEqual(shell.zone_box.currentData(),6)
+            self.assertTrue(shell.argb_scene_editor.isVisible())
+            self.assertTrue(case.group_editor.isHidden())
+            self.assertTrue(case.order_card.isHidden())
+            self.assertFalse(case.group_buttons[1].isChecked())
+            case.select_fan(4)
+            self.assertEqual(shell.scene_box.currentText(),"Gradient")
+            case.group_buttons[1].click()
+            shell.set_argb_installed_mask(253)
+            self.assertTrue(case.group_editor_active)
+            case.return_to_channel.click()
+            self.assertFalse(case.group_editor_active)
+            send.assert_not_called()
+        captions=[b.text() for b in shell.findChildren(QPushButton)]
+        self.assertNotIn("Скинути позиції",captions)
+        self.assertNotIn("Усі → Авто",captions)
 
     def test_case_layout_drag_rotation_and_group_draft_do_not_write(self):
         from unittest.mock import patch
@@ -2568,7 +2615,7 @@ class DashboardSmokeTests(unittest.TestCase):
         panel=shell.device_settings
         self.window.show()
         shell.show_page("esp32")
-        self.assertEqual(panel.tabs.count(),3)
+        self.assertEqual(panel.tabs.count(),4)
         self.assertTrue(panel.select_tab("gpio"))
         self.app.processEvents()
         self.assertIs(panel.tabs.currentWidget(),panel.gpio_dialog)
@@ -2672,7 +2719,7 @@ class DashboardSmokeTests(unittest.TestCase):
 
     def test_esp32_tabs_preserve_safe_readback_and_password_masking(self):
         panel = self.window.dashboard.device_settings
-        self.assertEqual(panel.tabs.count(), 3)
+        self.assertEqual(panel.tabs.count(), 4)
         self.assertFalse(panel.tabs.tabBar().drawBase())
         self.assertTrue(panel.select_tab("mqtt"))
         self.assertFalse(panel.select_tab("unsupported"))
@@ -2782,7 +2829,7 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertTrue(shell.fan_control_tabs.widget(1).isAncestorOf(panel.fan_ppr))
         self.assertTrue(shell.fan_control_tabs.widget(1).isAncestorOf(self.window.type_box))
         self.assertIn("усі вентилятори", panel.fan_pwm_box.title().lower())
-        self.assertEqual(panel.tabs.count(), 3)
+        self.assertEqual(panel.tabs.count(), 4)
         sent = []
         self.window.send = lambda command: sent.append(command) or True
         shell.set_connected(True, "COM7")
@@ -3108,7 +3155,7 @@ class DashboardSmokeTests(unittest.TestCase):
 
     def test_navigation_and_existing_controls(self):
         shell = self.window.dashboard
-        self.assertEqual(shell.stack.count(), 8)
+        self.assertEqual(shell.stack.count(), 6)
         self.assertEqual(len(shell.fan_cards), 8)
         self.assertEqual(shell.page_index["fans"], shell.stack.currentIndex())
         shell.open_fan(6)
@@ -3134,21 +3181,23 @@ class DashboardSmokeTests(unittest.TestCase):
         self.window.show()
         self.window.resize(1080,760)
         with patch.object(self.window,"send") as send:
-            shell.show_page("sensors")
-            tabs=shell.sensor_workspace_tabs
+            shell.show_page("service")
+            tabs=shell.service_workspace_tabs
             self.assertEqual([tabs.tabText(i) for i in range(tabs.count())],
-                ["Показники ПК","Прив’язка до FAN","Джерела даних","Графіки","DS18B20 / NTC"])
+                ["Консоль","Прошивка","Windows","Показники ПК","Прив’язка до FAN","Джерела даних","Графіки"])
             self.assertEqual(self.window.sensor_tabs.count(),2)
-            tabs.setCurrentIndex(0)
-            self.app.processEvents()
-            self.assertTrue(self.window.sensor_table.isVisible())
-            tabs.setCurrentIndex(2)
-            self.app.processEvents()
-            self.assertTrue(shell.sensor_manager.isVisible())
+            self.assertNotIn("sensors",shell.nav)
             tabs.setCurrentIndex(3)
             self.app.processEvents()
+            self.assertTrue(self.window.sensor_table.isVisible())
+            tabs.setCurrentIndex(5)
+            self.app.processEvents()
+            self.assertTrue(shell.sensor_manager.isVisible())
+            tabs.setCurrentIndex(6)
+            self.app.processEvents()
             self.assertTrue(self.window.sensor_charts.isVisible())
-            tabs.setCurrentIndex(4)
+            shell.show_page("esp32")
+            self.assertTrue(shell.device_settings.select_tab("local"))
             self.app.processEvents()
             self.assertTrue(shell.hardware_sensor.isVisible())
             send.assert_not_called()
@@ -3231,8 +3280,8 @@ class DashboardSmokeTests(unittest.TestCase):
         self.window.resize(1080, 760)
         shell.set_connected(True, "TEST")
         self.window.show()
-        shell.show_page("sensors")
-        shell.sensor_workspace_tabs.setCurrentIndex(4)
+        shell.show_page("esp32")
+        self.assertTrue(shell.device_settings.select_tab("local"))
         self.window.handle_line("HTEMP ENABLED=1 VALID=0")
         self.app.processEvents()
         # Global sensor hardware may expose an ADC GPIO selector, but

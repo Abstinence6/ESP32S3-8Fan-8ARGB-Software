@@ -983,8 +983,15 @@ class DeviceSettingsPanel(QWidget):
         self._fit_active_tab()
         self._show_tab_actions(0)
 
+    def add_local_sensor_tab(self, page) -> None:
+        """Mount DS18B20/NTC without duplicating hardware controls or flags."""
+        self._tab_keys=(*self._tab_keys,'local')
+        self.tabs.addTab(page,'Датчики ESP32')
+        self._tab_policies=[self.tabs.widget(i).sizePolicy() for i in range(self.tabs.count())]
+        self._fit_active_tab()
+
     def _show_tab_actions(self, index: int) -> None:
-        channels = 0 <= index < len(self._tab_keys) and self._tab_keys[index] in ("channels", "groups")
+        channels = 0 <= index < len(self._tab_keys) and self._tab_keys[index] in ("channels", "groups", "local")
         self.header.setVisible(not channels)
         self.refresh_button.setVisible(not channels)
         self.result.setVisible(not channels)
