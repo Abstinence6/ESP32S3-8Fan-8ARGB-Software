@@ -229,6 +229,7 @@ class CaseLayoutPanel(QWidget):
         super().__init__()
         self.controller=controller
         self.supported=False
+        self.identify_supported=False
         self.mask=255
         self.pending=None
         self.active_masks={}
@@ -310,6 +311,11 @@ class CaseLayoutPanel(QWidget):
         for i in range(1,9):self.selection.addItem(f"FAN {i:02d} / ARGB {i:02d}",i)
         self.selection.currentIndexChanged.connect(lambda: self.select_fan(self.selection.currentData()))
         fan_box.addWidget(self.selection)
+        self.identify_button=QPushButton("Індикація · блимнути")
+        self.identify_button.setToolTip("Вибраний ARGB тричі блимає білим; поточний ефект і NVS не змінюються.")
+        self.identify_button.clicked.connect(self._identify)
+        self.identify_button.setEnabled(False)
+        fan_box.addWidget(self.identify_button)
         self.fan_summary=_label("Позиція / група")
         fan_box.addWidget(self.fan_summary)
         row=QHBoxLayout()
@@ -599,13 +605,29 @@ class CaseLayoutPanel(QWidget):
         if not value:
             self.pending=None
             self.active_masks.clear()
+            self.identify_supported=False
         self._buttons()
+
+    def set_identify_supported(self, value):
+        self.identify_supported=bool(value)
+        self._buttons()
+
+    def _can_identify(self):
+        return (self.identify_supported and bool(self.controller.port) and
+                self.pending is None and bool(self.mask & self.installed_mask & (1 << (self.selected-1))))
+
+    def _identify(self):
+        if not self._can_identify():return
+        ch=self.selected
+        if self.controller.send(f"IDENTIFY {ch}"):
+            self.status.setText(f"ARGB {ch:02d} · запит індикації надіслано")
 
     def _buttons(self):
         ready=self.supported and self.pending is None and bool(self.controller.port)
         for b in (self.apply,self.save):b.setEnabled(ready and bool(self._visible_channels()))
         for b in (self.read,self.stop):b.setEnabled(ready)
         self.group.setEnabled(self.pending is None)
+        self.identify_button.setEnabled(self._can_identify())
 
     def _apply(self,persist):
         if not self.supported or self.pending is not None or not self.controller.port:return
@@ -639,6 +661,12 @@ class CaseLayoutPanel(QWidget):
         self.pending=None;self._buttons();self.status.setText("Немає підтвердження ESP32; зчитай стан перед повтором")
 
     def handle_line(self,line):
+        if line.startswith("OK IDENTIFY CH="):
+            self.status.setText("ESP32 підтвердив індикацію ARGB " + line.split("=")[-1] + " · три спалахи")
+            return True
+        if line.startswith("ERR IDENTIFY"):
+            self.status.setText("Індикація недоступна: " + line)
+            return True
         if line.startswith("ERR FXGROUP"):
             self.deadline.stop();self.pending=None;self._buttons();self.status.setText(line);return True
         if line=="OK FXGROUP":

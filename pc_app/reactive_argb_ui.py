@@ -6,6 +6,10 @@ Users can supply the same numeric slot through MQTT without a Windows process.
 from __future__ import annotations
 
 from dataclasses import replace
+try:
+    from . import feature_flags as features
+except ImportError:
+    import feature_flags as features
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
@@ -35,8 +39,9 @@ def _local_sources():
         choices.append((1+index, f"ESP: RPM FAN {index+1}"))
     for index in range(8):
         choices.append((9+index, f"ESP: температура керування FAN {index+1}"))
-    for index in range(8):
-        choices.append((17+index, f"ESP: локальний датчик №{index+1}"))
+    if features.LOCAL_ESP_SENSORS:
+        for index in range(8):
+            choices.append((17+index, f"ESP: локальний датчик №{index+1}"))
     for index in range(8):
         choices.append((33+index, f"ESP: фактичний PWM FAN {index+1}"))
     return choices
@@ -66,7 +71,7 @@ class ReactiveArgbPanel(QGroupBox):
         root=QVBoxLayout(self)
         help_text=QLabel(
             "Рендер анімації та конфігурація зберігаються в ESP32. Локальні "
-            "RPM/PWM/локальні датчики працюють без ПК. Для GPU/CPU load, W, RAM, MHz "
+            "RPM/PWM працюють без ПК. Для GPU/CPU load, W, RAM, MHz "
             "та інших NWinfo-датчиків ПК передає лише числове значення. "
             "Той самий слот можна оновлювати через MQTT/Home Assistant.")
         help_text.setWordWrap(True)
@@ -81,7 +86,7 @@ class ReactiveArgbPanel(QGroupBox):
         row.addWidget(QLabel("Резерв"))
         self.fallback=QComboBox()
         self.fallback.addItem("Немає: помаранчева індикація",0)
-        for ident,name in LOCAL_SOURCES:
+        for ident,name in _local_sources():
             self.fallback.addItem(name,ident)
         row.addWidget(self.fallback,1)
         root.addLayout(row)
@@ -191,7 +196,7 @@ class ReactiveArgbPanel(QGroupBox):
     def _sources(self,ch:int):
         self.source.blockSignals(True)
         self.source.clear()
-        for ident,name in LOCAL_SOURCES:
+        for ident,name in _local_sources():
             self.source.addItem(name,ident)
         self.source.addItem(f"ПК або MQTT: слот {ch}",24+ch)
         self.source.blockSignals(False)
@@ -233,6 +238,13 @@ class ReactiveArgbPanel(QGroupBox):
             self._loading=False
 
     def _fill(self,scene):
+        # Preserve the ID of an existing saved local-sensor scene, but
+        # do not offer disabled peripherals for new configurations.
+        if not features.LOCAL_ESP_SENSORS:
+            for combo, ident in ((self.source, scene.source), (self.fallback, scene.fallback)):
+                if 17 <= ident <= 24 and combo.findData(ident) < 0:
+                    combo.addItem(f"ESP: датчик №{ident-16} (вимкнено)", ident)
+                    combo.model().item(combo.count()-1).setEnabled(False)
         index=self.source.findData(scene.source)
         self.source.setCurrentIndex(index if index>=0 else 0)
         fallback=self.fallback.findData(scene.fallback)

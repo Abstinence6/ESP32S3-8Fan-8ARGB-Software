@@ -15,6 +15,7 @@ from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPalette, QPen,
 from PySide6.QtSvg import QSvgRenderer
 from settings_widgets import DesktopSettingsPanel
 from hardware_sensor_ui import FanTemperatureSourceDialog, HardwareSensorPanel
+import feature_flags as features
 from argb_studio_ui import ArgbStudioPanel
 from case_layout_ui import CaseLayoutPanel
 from case_layout import INSTALLED_KEY, load_installed_mask, validate_installed_mask
@@ -396,7 +397,10 @@ class DashboardShell(QWidget):
         case_box.addWidget(self.case_layout)
         case_box.addStretch(1)
         self._add_page("case", case_page)
-        self._create_pc(pc_box)
+        if features.PC_POWER:
+            self._create_pc(pc_box)
+        else:
+            pc_box.hide()
         self._create_device_settings()
         self._create_service(
             calibration_box, hardware_rgb, config_files,
@@ -414,6 +418,8 @@ class DashboardShell(QWidget):
         )
         self._shortcuts: list[QShortcut] = []
         for index, (key, _caption, _title, _hint) in enumerate(PAGES, 1):
+            if key == "pc" and not features.PC_POWER:
+                continue
             shortcut = QShortcut(QKeySequence(f"Ctrl+{index}"), self)
             shortcut.activated.connect(lambda selected=key: self.show_page(selected))
             self._shortcuts.append(shortcut)
@@ -451,6 +457,8 @@ class DashboardShell(QWidget):
         layout.addWidget(_label("Enter — перейти  ·  Esc — закрити  ·  Ctrl+1…9 — розділи", "minor"))
         choices = []
         for key, caption, _title, hint in PAGES:
+            if key == "pc" and not features.PC_POWER:
+                continue
             choices.append((caption, hint, lambda destination=key: self.show_page(destination)))
         for channel in range(1, 9):
             if not self.is_channel_installed(channel):
@@ -546,6 +554,8 @@ class DashboardShell(QWidget):
         advanced.setContentsMargins(0, 0, 0, 0)
         advanced.setSpacing(5)
         for index, (key, caption, title, _hint) in enumerate(PAGES, 1):
+            if key == "pc" and not features.PC_POWER:
+                continue
             button = QPushButton(caption)
             button.setProperty("role", "nav")
             button.setFlat(True)
@@ -984,6 +994,8 @@ class DashboardShell(QWidget):
             ("mqtt","MQTT","Home Assistant"),
             ("pc","Живлення ПК","PWR_SW"),
         ):
+            if key == "pc" and not features.PC_POWER:
+                continue
             side.addWidget(_label(title,"sectionLabel"))
             value=_label("—","minor",True)
             value.setToolTip(hint)
@@ -1348,6 +1360,7 @@ class DashboardShell(QWidget):
         self.temperature_source_button.clicked.connect(self._open_temperature_source)
         self.hardware_sensor.support_changed.connect(self._update_temperature_source)
         editor_layout.addWidget(self.temperature_source_button)
+        self.temperature_source_button.setVisible(features.LOCAL_ESP_SENSORS)
         editor_layout.addWidget(self.fan_curve_status)
         _move_controls(curve_actions, editor_layout)
         editor_layout.addWidget(_label("ПРЕСЕТИ · ВИБРАНИЙ FAN", "sectionLabel"))
@@ -1538,7 +1551,7 @@ class DashboardShell(QWidget):
 
     def _update_temperature_source(self) -> None:
         channel = self.controller.current_fan
-        enabled = (self.is_connected and not self._demo and
+        enabled = (features.LOCAL_ESP_SENSORS and self.is_connected and not self._demo and
                    (self.hardware_sensor.available or self.hardware_sensor.ntc_supported)
                    and self.is_channel_available(channel))
         self.temperature_source_button.setEnabled(enabled)
@@ -2203,7 +2216,8 @@ class DashboardShell(QWidget):
     def _create_sensors(self, sensors_box: QGroupBox) -> None:
         page, layout = self._content(
             "Температури",
-            "Температури NWinfo, фізичні DS18B20 / NTC та джерела для кривих вентиляторів.",
+            "Температури NWinfo та джерела для кривих вентиляторів." if not features.LOCAL_ESP_SENSORS
+            else "Температури NWinfo, фізичні DS18B20 / NTC та джерела для кривих вентиляторів.",
         )
         sensors_box.setTitle("Датчики ПК · NWinfo")
         sensors_box.setMinimumHeight(360)
@@ -2216,7 +2230,11 @@ class DashboardShell(QWidget):
         sensors_box.layout().insertLayout(0, tools)
         layout.addWidget(sensors_box)
 
-        layout.addWidget(self.hardware_sensor)
+        if features.LOCAL_ESP_SENSORS:
+            layout.addWidget(self.hardware_sensor)
+        else:
+            self.hardware_sensor.setParent(self)
+            self.hardware_sensor.hide()
 
         self.sensor_manager = SensorManagerPanel(self.controller)
         layout.addWidget(self.sensor_manager)
@@ -2779,6 +2797,8 @@ class DashboardShell(QWidget):
                 self.controller.refresh_curve_feedback()
 
     def update_pc_state(self, status: str) -> None:
+        if not features.PC_POWER:
+            return
         self.pc_state_updated_at = time.monotonic()
         tokens = status.lower().split()
         self.current_pc_state = tokens[0] if tokens else "unknown"

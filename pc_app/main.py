@@ -35,6 +35,7 @@ from monitor import (
 )
 from nwinfo_sensors import NwinfoSensorSampler
 from sensor_charts import SensorCharts
+import feature_flags as features
 from sacn_bridge import E131Listener, SACN_PORT, SERIAL_BAUD, encode_rgb_frame
 from protocol import validate_curve, DEFAULT_CURVE, make_curve_command, parse_curve, parse_status
 from serial_owner import SerialProxyClient
@@ -757,10 +758,12 @@ class FanArgbWindow(QMainWindow):
         self.send("VERSION?")
         self.send("LEDS")
         self.send("STATUS")
-        self.send("PC STATUS")
+        if features.PC_POWER:
+            self.send("PC STATUS")
         self.send("MQTT?")
-        self.send("HTEMP?")
-        self.send("HTLIST?")
+        if features.LOCAL_ESP_SENSORS:
+            self.send("HTEMP?")
+            self.send("HTLIST?")
         for ch in range(1, 9):
             self.send(f"CURVE? {ch}")
             self.send(f"CURVE2? {ch}")
@@ -780,11 +783,13 @@ class FanArgbWindow(QMainWindow):
                 return
             # PONG alone cannot prove the eight fan statuses are still current.
             self.send("STATUS")
-            self.send("PC STATUS")
+            if features.PC_POWER:
+                self.send("PC STATUS")
             self.send("MQTT?")
-            self.send("HTEMP?")
-            if self.dashboard.hardware_sensor.available or self.dashboard.hardware_sensor.ntc_supported:
-                self.send("HTLIST?")
+            if features.LOCAL_ESP_SENSORS:
+                self.send("HTEMP?")
+                if self.dashboard.hardware_sensor.available or self.dashboard.hardware_sensor.ntc_supported:
+                    self.send("HTLIST?")
             self.dashboard.device_settings.refresh_online()
 
     def set_audio_capture_enabled(self, enabled: bool) -> None:
@@ -860,6 +865,9 @@ class FanArgbWindow(QMainWindow):
         self.log("ESP відключено")
 
     def send(self, message: str) -> bool:
+        if not features.command_allowed(message):
+            self.log("Додаткова периферія тимчасово вимкнена")
+            return False
         if not self.port:
             return False
         try:
@@ -971,6 +979,11 @@ class FanArgbWindow(QMainWindow):
             panel = self.dashboard.maintenance_panel
             panel.handle_ota_line(line)
             return
+        if not features.LOCAL_ESP_SENSORS and line.startswith((
+            "HTEMP ", "HTSENSOR", "HTMAP ", "HTMODE ", "DS18B20 ", "NTC ",
+            "OK DS18B20", "ERR DS18B20", "OK NTC", "ERR NTC",
+        )):
+            return
         if self.dashboard.hardware_sensor.handle_ds_line(line):
             return
         if self.dashboard.hardware_sensor.handle_ntc_line(line):
@@ -1024,9 +1037,10 @@ class FanArgbWindow(QMainWindow):
                 maintenance.ota_active_offset = None
                 if maintenance.ota_supported:
                     self.send("OTA?")
-                self.dashboard.hardware_sensor.set_ntc_supported(fields.get("NTC_NVS") == "1")
-                self.dashboard.hardware_sensor.set_ds_supported(
-                    fields.get("DS18B20_NVS") == "1", fields.get("DS18B20") == "1")
+                if features.LOCAL_ESP_SENSORS:
+                    self.dashboard.hardware_sensor.set_ntc_supported(fields.get("NTC_NVS") == "1")
+                    self.dashboard.hardware_sensor.set_ds_supported(
+                        fields.get("DS18B20_NVS") == "1", fields.get("DS18B20") == "1")
                 self.dashboard.firmware_status.setText(
                     f"ESP32 firmware v{version} · "
                     + ("сумісна" if version >= 8 else "оновлення потрібне для налаштувань ESP32")
@@ -1058,6 +1072,7 @@ class FanArgbWindow(QMainWindow):
                 self.dashboard.native_effects.set_max_mode(int(fields.get("FXMAX", "4")))
                 self.dashboard.native_effects.set_supported(fields.get("FX") == "1")
                 self.dashboard.case_layout.set_supported(fields.get("FXGROUP") == "1")
+                self.dashboard.case_layout.set_identify_supported(fields.get("IDENTIFY") == "1")
                 self.argb_fade_supported = fields.get("FXFADE") == "1"
                 if self.game_sync is not None:self.game_sync.set_supported(fields.get("FXGAME")=="1")
                 self.dashboard.case_layout.set_mask(self.dashboard.available_channel_mask)
@@ -1093,8 +1108,9 @@ class FanArgbWindow(QMainWindow):
             self.dashboard.temperature_source_dialog.handle_mode(line[7:])
             return
         if line.startswith("PC "):
-            self.pc_power_status.setText("Стан ПК: " + line[3:])
-            self.dashboard.update_pc_state(line[3:])
+            if features.PC_POWER:
+                self.pc_power_status.setText("Стан ПК: " + line[3:])
+                self.dashboard.update_pc_state(line[3:])
             return
         if line.startswith("MQTT ENABLED="):
             self.dashboard.set_mqtt_state(line[5:])
@@ -2189,6 +2205,8 @@ class FanArgbWindow(QMainWindow):
         self.log(f"Довідник OpenRGB E1.31 збережено: {path} (налаштуй зони вручну)")
 
     def pc_power_action(self, command: str) -> None:
+        if not features.PC_POWER:
+            return
         if not self.port:
             QMessageBox.warning(self, "PC Power", "Спочатку підключи ESP32-S3")
             return

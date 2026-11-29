@@ -50,6 +50,13 @@ class DashboardSmokeTests(unittest.TestCase):
 
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
         from main import FanArgbWindow
+        # Retain coverage of dormant optional peripheral editors as well as
+        # the production configuration in its own test below.
+        if self._testMethodName != "test_optional_peripherals_disabled_in_production":
+            for name in ("PC_POWER", "LOCAL_ESP_SENSORS"):
+                patcher = patch("feature_flags." + name, True)
+                patcher.start()
+                self.addCleanup(patcher.stop)
         config = TemporaryDirectory()
         self.addCleanup(config.cleanup)
         settings = QSettings(str(Path(config.name) / "settings.ini"), QSettings.Format.IniFormat)
@@ -1735,6 +1742,41 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertEqual(panel._visible_channels(), [2, 1])
             self.assertFalse(shell.diagnostics.table.isRowHidden(1))
             send.assert_not_called()
+
+    def test_optional_peripherals_disabled_in_production(self):
+        from unittest.mock import patch
+        shell = self.window.dashboard
+        self.assertNotIn("pc", shell.nav)
+        self.assertNotIn("pc", shell.page_index)
+        self.assertTrue(shell.hardware_sensor.isHidden())
+        self.assertTrue(shell.temperature_source_button.isHidden())
+        with patch.object(self.window, "send", return_value=True) as send:
+            with patch.object(self.window, "port", object()):
+                self.window.read_device_state()
+            self.assertFalse(any(call.args[0].startswith(("PC ", "HTEMP", "HTLIST"))
+                                 for call in send.call_args_list))
+        self.window.handle_line("FW VERSION=13 SERIAL=8 NTC_NVS=1 DS18B20=1")
+        self.assertFalse(shell.hardware_sensor.ntc_supported)
+        self.assertFalse(shell.hardware_sensor.available)
+        self.assertFalse(shell.temperature_source_button.isEnabled())
+
+    def test_case_layout_identify_only_selected_available_channel(self):
+        from unittest.mock import patch
+        shell = self.window.dashboard
+        panel = shell.case_layout
+        shell.set_connected(True, "COM5")
+        panel.select_fan(4)
+        with patch.object(self.window, "port", object()), patch.object(self.window, "send", return_value=True) as send:
+            panel.set_identify_supported(True)
+            self.assertTrue(panel.identify_button.isEnabled())
+            panel.identify_button.click()
+            send.assert_called_once_with("IDENTIFY 4")
+            self.window.handle_line("OK IDENTIFY CH=4")
+            self.assertIn("підтвердив", panel.status.text())
+            panel.set_mask(0xf7)
+            self.assertFalse(panel.identify_button.isEnabled())
+            panel._identify()
+            send.assert_called_once_with("IDENTIFY 4")
 
     def test_case_layout_drag_rotation_and_group_draft_do_not_write(self):
         from unittest.mock import patch

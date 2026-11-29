@@ -1,0 +1,13 @@
+"""Temporarily disabled optional peripherals; keep saved settings intact."""
+PC_POWER = False
+LOCAL_ESP_SENSORS = False
+
+LOCAL_COMMANDS = frozenset(("HTEMP?", "HTLIST?", "HTSCAN", "HTMAP", "HTMAP?",
+                            "HTMODE", "HTMODE?", "DS18B20", "DS18B20?", "NTC", "NTC?"))
+
+def command_allowed(message: str) -> bool:
+    words = message.upper().split()
+    if not words:
+        return True
+    return ((PC_POWER or words[0] != "PC") and
+            (LOCAL_ESP_SENSORS or words[0] not in LOCAL_COMMANDS))
