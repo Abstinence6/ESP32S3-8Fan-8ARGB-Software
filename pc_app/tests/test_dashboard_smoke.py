@@ -715,7 +715,7 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertNotIn("LED", shell.argb_owner.text())
             self.assertIn("невідомий", shell.argb_owner.text())
 
-    def test_argb_advanced_serial_actions_follow_shared_channel(self):
+    def test_argb_advanced_serial_actions_follow_independent_lighting_selection(self):
         from unittest.mock import call, patch
 
         shell = self.window.dashboard
@@ -733,7 +733,7 @@ class DashboardSmokeTests(unittest.TestCase):
                 patch.object(self.window.settings, "setValue"),
             ):
                 panel.set_supported(True)
-                shell.open_fan(5)  # Selection through the shared fan state.
+                shell.open_fan(5)  # Cooling selection must not change lighting.
                 shell.argb_channel_buttons[7].click()
                 send.assert_not_called()
                 for button in buttons:
@@ -754,6 +754,11 @@ class DashboardSmokeTests(unittest.TestCase):
                 send.assert_not_called()
                 shell.set_channel_mask(0xFF)
                 shell.open_fan(5)
+                buttons[2].click()
+                self.assertEqual(send.call_args_list, [call(f"{prefix}? 7")])
+                send.reset_mock()
+                shell.argb_channel_buttons[5].click()
+                send.assert_not_called()
                 buttons[2].click()
                 self.assertEqual(send.call_args_list, [call(f"{prefix}? 5")])
 

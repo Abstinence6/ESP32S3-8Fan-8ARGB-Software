@@ -2344,6 +2344,7 @@ class DashboardShell(QWidget):
         graphs = _ActiveTabPage()
         gl = QVBoxLayout(graphs)
         gl.addWidget(chart)
+        chart.show()
         self.sensor_workspace_tabs.addTab(graphs, "Графіки")
         if features.LOCAL_ESP_SENSORS:
             local = _ActiveTabPage()
@@ -2376,8 +2377,10 @@ class DashboardShell(QWidget):
             self._fan_groups_slot, "Групи вентиляторів", self.device_settings.fan_groups
         )
         self._assist_slot.addWidget(self.device_settings.assist_dialog)
+        self.device_settings.assist_dialog.show()
         self._assist_slot.addStretch(1)
         self._fan_hardware_slot.insertWidget(0, self.device_settings.channel_page)
+        self.device_settings.channel_page.show()
         self._argb_hardware_slot.addWidget(self.device_settings.rgb_channel_page)
         # Shared hardware frequency belongs in FAN / TACH, not the curve tab.
         # It remains a controller-wide setting, independent of FAN selection.
