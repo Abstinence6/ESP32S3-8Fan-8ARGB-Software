@@ -1983,6 +1983,53 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertNotIn(2,shell.argb_targets(True))
             send.assert_not_called()
 
+    def test_channel_power_fan_hides_only_after_confirmed_safe_stop(self):
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QMessageBox
+        shell=self.window.dashboard;panel=shell.device_settings
+        shell.set_connected(True,"COM5")
+        shell.set_channel_mask(255)
+        with patch.object(self.window,"send",return_value=True) as send, patch.object(QMessageBox,"warning",return_value=QMessageBox.StandardButton.Yes):
+            panel._toggle_channel_power("FAN",2)
+            send.assert_any_call("FAN 2 0")
+            self.assertTrue(shell.is_channel_installed(2))
+            panel.observe_power_line("CH 2 FAN=100% RPM=1200 TEMP=450 MODE=manual SENSOR=stale TYPE=3 FAILSAFE=sensor")
+            self.assertTrue(shell.is_channel_installed(2))
+            panel.observe_power_line("CH 2 FAN=0% RPM=0 TEMP=450 MODE=manual SENSOR=ok TYPE=3 FAILSAFE=none")
+            self.assertFalse(shell.is_channel_installed(2))
+            self.assertTrue(shell.is_argb_installed(2))
+            panel._toggle_channel_power("FAN",2)
+            send.assert_any_call("AUTO 2")
+            self.assertFalse(shell.is_channel_installed(2))
+            panel.observe_power_line("CH 2 FAN=40% RPM=800 TEMP=450 MODE=auto SENSOR=ok TYPE=3 FAILSAFE=none")
+            self.assertTrue(shell.is_channel_installed(2))
+
+    def test_channel_power_argb_restores_verified_color(self):
+        from unittest.mock import patch
+        shell=self.window.dashboard;panel=shell.device_settings
+        shell.set_connected(True,"COM5")
+        shell.set_channel_mask(255)
+        self.window.argb_state_supported=True;self.window.argb_rgb_supported=True
+        def state(mode,rgb):
+            panel.observe_power_line(f"ARGBZONE CH=2 MODE={mode} BRIGHT=100 LEDS=24 GROUP=0 RGB={rgb}")
+            panel.observe_power_line("ARGBSTATE_END")
+        with patch.object(self.window,"send",return_value=True) as send:
+            panel._toggle_channel_power("ARGB",2)
+            send.assert_called_once_with("ARGBSTATE?")
+            state(1,"11,22,33")
+            send.assert_any_call("OFF 2")
+            self.assertTrue(shell.is_argb_installed(2))
+            state(0,"0,0,0")
+            self.assertFalse(shell.is_argb_installed(2))
+            self.assertTrue(shell.is_channel_installed(2))
+            panel._toggle_channel_power("ARGB",2)
+            state(0,"0,0,0")
+            send.assert_any_call("LED 2 11 22 33")
+            send.assert_any_call("BRIGHT 2 100")
+            self.assertFalse(shell.is_argb_installed(2))
+            state(1,"11,22,33")
+            self.assertTrue(shell.is_argb_installed(2))
+
     def test_channel_table_readback_and_batch_save_verify_each_channel(self):
         from unittest.mock import patch, call
         from PySide6.QtWidgets import QMessageBox

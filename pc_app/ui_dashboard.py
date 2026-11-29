@@ -2995,11 +2995,11 @@ class DashboardShell(QWidget):
         self._save_installed_masks()
 
     def set_fan_installed_mask(self, mask: int) -> None:
-        self.installed_channel_mask=validate_installed_mask(mask)
+        self.installed_channel_mask=validate_installed_mask(mask)&~self.device_settings._power_hidden["FAN"]
         self._save_installed_masks()
 
     def set_argb_installed_mask(self, mask: int) -> None:
-        self.argb_installed_mask=validate_installed_mask(mask)
+        self.argb_installed_mask=validate_installed_mask(mask)&~self.device_settings._power_hidden["ARGB"]
         self._save_installed_masks()
 
     def _save_installed_masks(self):

@@ -662,6 +662,7 @@ class DeviceSettingsPanel(QWidget):
         if not self.connected or not s._channel_mask_known or not self._output_hardware&(1<<(ch-1)):return
         if self._power_pending or self._active is not None or self._verify is not None or self._row_batch_kind:return
         if s.profile_operation.busy or s.case_layout.pending or s.temperature_argb._busy() or self.assist_dialog._busy:return
+        if kind=="FAN" and any(x.mode=="cal" for x in c.fan_status.values()):return
         enable=bool(self._power_hidden[kind]&(1<<(ch-1)))
         if kind=="FAN" and not enable:
             if QMessageBox.warning(self,"Фізичний FAN",
@@ -835,7 +836,7 @@ class DeviceSettingsPanel(QWidget):
             self.channel_save_buttons[kind].setEnabled(ready and loaded and (kind=="FAN" or self._budget_current is not None))
 
     def _read_channel_rows(self,kind):
-        if not self.connected or self.version<8 or self._active is not None or self._verify is not None or self._row_batch_kind:
+        if not self.connected or self.version<8 or self._active is not None or self._verify is not None or self._row_batch_kind or self._power_pending:
             return
         self._row_refresh={(kind,ch) for ch in range(1,9) if self._output_hardware&(1<<(ch-1))}
         self.channel_batch_status[kind].setText("Читаємо всі доступні канали…")
@@ -847,7 +848,7 @@ class DeviceSettingsPanel(QWidget):
         if kind=="ARGB":self.controller.send("ARGBSTATUS")
 
     def _save_channel_rows(self,kind):
-        if not self.connected or self.version<8 or self._active is not None or self._verify is not None or self._row_batch_kind:
+        if not self.connected or self.version<8 or self._active is not None or self._verify is not None or self._row_batch_kind or self._power_pending:
             return
         snapshots=self._fan_snapshot if kind=="FAN" else self._strip_snapshot
         pending=[]
