@@ -119,6 +119,14 @@ class GithubUpdateTests(unittest.TestCase):
             self.assertEqual((digest, size, "0x0"), inspect_flash_image(str(output)))
             self.assertEqual(output.read_bytes(), (root / FULL_FIRMWARE_IMAGE).read_bytes())
             output.unlink()
+            app_output = root / "downloaded-application.bin"
+            app_digest, app_size = extract_verified_asset(
+                stream.getvalue(), "firmware", app_output, application=True
+            )
+            self.assertEqual((app_digest, app_size, "0x10000"),
+                             inspect_flash_image(str(app_output)))
+            self.assertEqual(app_output.read_bytes(), (root / "firmware.bin").read_bytes())
+            app_output.unlink()
             # Older esp32s3 generic packages should never be mislabeled
             # as N16R8 DC 1 kHz full images.
             manifest = json.loads((root / "manifest.json").read_text())

@@ -84,6 +84,8 @@ class MaintenancePanel(QGroupBox):
         self.progress.setVisible(False)
         layout.addWidget(self.progress)
         self.ota_dialog = None
+        self.ota_active_offset = None
+        self.ota_supported = False
         self.ota_button = QPushButton("OTA через Wi-Fi…")
         self.ota_button.clicked.connect(self.open_ota)
         layout.addWidget(self.ota_button)
@@ -113,6 +115,12 @@ class MaintenancePanel(QGroupBox):
             self.controller.send("OTA?")
 
     def handle_ota_line(self, line: str) -> None:
+        if line.startswith("OTA "):
+            fields = dict(x.split("=", 1) for x in line.split() if "=" in x)
+            try:
+                self.ota_active_offset = int(fields["ACTIVE"])
+            except (KeyError, ValueError):
+                self.ota_active_offset = None
         if self.ota_dialog is not None:
             self.ota_dialog.status.setText(line)
             if line.startswith("OTA "):
@@ -199,6 +207,8 @@ class MaintenancePanel(QGroupBox):
             actual_digest, _size, offset = inspect_flash_image(self.firmware_path)
             if actual_digest != self.selected_sha256:
                 raise ValueError("Файл прошивки змінився після вибору. Вибери його ще раз.")
+            if offset == "0x10000" and self.ota_supported and self.ota_active_offset != 0x10000:
+                raise ValueError("Активний слот не підтверджено як 0x10000. Використай OTA або перевірений FULL для USB-відновлення (NVS RESET).")
         except (OSError, ValueError) as exc:
             self.status.setText("Прошивання заблоковано: " + str(exc))
             self.controller.log("Прошивання: " + str(exc))

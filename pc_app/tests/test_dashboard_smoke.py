@@ -1609,7 +1609,29 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertFalse(panel.windows_button.isEnabled())
         self.assertFalse(panel.firmware_button.isEnabled())
         self.assertFalse(panel.page_button.isEnabled())
+        self.assertFalse(panel.ota_download.isEnabled())
         self.assertFalse(shell.maintenance_panel.firmware_path)
+
+    def test_ota_dialog_pairs_explicitly_and_keeps_key_out_of_settings(self):
+        from unittest.mock import patch
+        panel = self.window.dashboard.maintenance_panel
+        with patch.object(self.window, "send", return_value=True) as send:
+            panel.open_ota()
+            dialog = panel.ota_dialog
+            send.assert_not_called()
+            dialog.generate()
+            key = dialog.key.text()
+            self.assertEqual(len(key), 64)
+            send.assert_not_called()
+            dialog.provision()
+            send.assert_any_call("OTA KEY " + key)
+            send.assert_any_call("OTA?")
+            self.window.handle_line("OTA READY=1 ENABLED=1 TARGET=FANARGB-OTA-V1:N16R8-R2-DC IP=192.168.1.9 PORT=8765 ACTIVE=65536")
+            self.assertEqual(dialog.ip.text(), "192.168.1.9")
+            self.assertFalse(any(key in str(self.window.settings.value(k))
+                                 for k in self.window.settings.allKeys()))
+            dialog.reject()
+            self.assertFalse(dialog.key.text())
 
     def test_safe_pid_autotune_requires_verified_esp_reply(self):
         from main import time

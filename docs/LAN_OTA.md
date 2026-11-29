@@ -51,3 +51,8 @@ length newline lowercase image SHA256). Rollback uses length 0 and 64 zero
 hex characters in the digest. Only desktop upload is supported in this
 version; browser root is an informational endpoint, not an upload form.
 See the source and pc_app/lan_ota.py for details.
+
+Once OTA has selected app1, blindly writing an application to USB address
+0x10000 is not a reliable update. The Windows USB path blocks application-only
+writes when the active slot of an OTA-capable connected device is unknown or
+not at 0x10000. Prefer OTA or full USB recovery with NVS reset after backups.

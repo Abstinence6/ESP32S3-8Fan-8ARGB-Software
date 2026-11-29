@@ -101,7 +101,7 @@ def generate_manifest(
             manifest["target"].update({
                 "disabled_channels": [],
                 "channel_mask": 255,
-                "fan2_gpio_reroute": {"pwm": 8, "tach": 11, "argb": 17},
+                "fan2_gpio_reroute": {"pwm": 11, "tach": 8, "argb": 17},
                 "physical_reroute_required": True,
                 "merged_image": merged_images[environment],
                 "merged_flash_offset": "0x0",

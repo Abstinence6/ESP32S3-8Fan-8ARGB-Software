@@ -22,7 +22,7 @@ HEX = re.compile(r"[0-9a-f]{64}\Z")
 
 def address(value: str) -> str:
     ip = ipaddress.IPv4Address(value.strip())
-    if not ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+    if not any(ip in ipaddress.IPv4Network(network) for network in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")):
         raise ValueError("Потрібна локальна IPv4-адреса ESP32")
     return str(ip)
 

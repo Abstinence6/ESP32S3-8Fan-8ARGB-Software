@@ -805,6 +805,8 @@ class FanArgbWindow(QMainWindow):
         self.connect_button.setText("Підключити")
         self.reset_curve_feedback()
         self.dashboard.set_connected(False)
+        self.dashboard.maintenance_panel.ota_active_offset = None
+        self.dashboard.maintenance_panel.ota_supported = False
         self.fault_gate.reset()
         self.tach_monitor.reset()
         self._update_tray_tooltip()
@@ -945,6 +947,11 @@ class FanArgbWindow(QMainWindow):
                 version = int(fields["VERSION"])
                 dc_ready = {"0": False, "1": True}.get(fields.get("DC_READY", ""))
                 self.dashboard.note_esp_response(dc_ready)
+                maintenance = self.dashboard.maintenance_panel
+                maintenance.ota_supported = fields.get("OTA_LAN") == "1"
+                maintenance.ota_active_offset = None
+                if maintenance.ota_supported:
+                    self.send("OTA?")
                 self.dashboard.hardware_sensor.set_ntc_supported(fields.get("NTC_NVS") == "1")
                 self.dashboard.firmware_status.setText(
                     f"ESP32 firmware v{version} · "
