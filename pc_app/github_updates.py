@@ -1,7 +1,8 @@
-"""User-initiated GitHub Releases updates for Windows and ESP32-S3.
+"""GitHub Releases discovery and verified downloads for Windows and ESP32-S3.
 
-No silent downloads, auto-execution or auto-flashing. Only official repository
-release URLs and component-checked SHA-256 manifests are accepted.
+Only official repository release URLs and component-checked SHA-256 manifests
+are accepted. Installation of a Windows update requires a separate explicit
+confirmation; firmware is never automatically flashed.
 """
 from __future__ import annotations
 
@@ -113,7 +114,18 @@ def _download_bytes(url: str, limit: int) -> bytes:
     raise ValueError("GitHub повернув архів, який перевищує допустимий розмір")
 
 
-def latest_release(fetch=None) -> Release:
+def is_newer_release(current: str, candidate: str) -> bool:
+    """Compare stable numeric tags, not strings; never downgrade or use prereleases."""
+    def version(tag):
+        if not isinstance(tag, str) or len(tag) > 64:
+            return None
+        match = re.fullmatch(r"v?([0-9]+)\.([0-9]+)\.([0-9]+)", tag)
+        return tuple(map(int, match.groups())) if match else None
+    old, new = version(current), version(candidate)
+    return old is not None and new is not None and new > old
+
+
+def latest_release(fetch=None, *, component: str | None = None) -> Release:
     get = fetch or _download_bytes
     data = get(API_URL, 1024 * 1024)
     try:
@@ -133,9 +145,10 @@ def latest_release(fetch=None) -> Release:
         if page != f"https://github.com/{REPO}/releases/tag/{tag}":
             raise ValueError("Неочікуване посилання на GitHub Release")
         release = Release(tag, page, assets)
-        # A valid paired release must have both matching component archives.
-        release.package("windows")
-        release.package("firmware")
+        # Firmware and application checks are independent in the UI.
+        # Retain strict paired validation for existing callers by default.
+        for requested in (("windows", "firmware") if component is None else (component,)):
+            release.package(requested)
         return release
     except (KeyError, TypeError, json.JSONDecodeError) as exc:
         raise ValueError("Некоректна відповідь GitHub Releases API") from exc

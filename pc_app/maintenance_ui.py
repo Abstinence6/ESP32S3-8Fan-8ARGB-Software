@@ -7,7 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (
     QFileDialog, QGroupBox, QHBoxLayout, QLabel,
-    QMessageBox, QProgressBar, QPushButton, QVBoxLayout,
+    QMessageBox, QProgressBar, QPushButton, QVBoxLayout, QSizePolicy,
 )
 
 try:
@@ -48,11 +48,12 @@ class FlashWorker(QThread):
 
 class MaintenancePanel(QGroupBox):
     def __init__(self, controller):
-        super().__init__("Резервні копії та прошивка ESP32-S3")
+        super().__init__("Прошивка ESP32-S3")
         self.controller = controller
         self.worker = None
         self.firmware_path = ""
         self.selected_sha256 = ""
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         layout = QVBoxLayout(self)
         backup_row = QHBoxLayout()
         export = QPushButton("Експорт налаштувань ПК…")
@@ -63,13 +64,9 @@ class MaintenancePanel(QGroupBox):
         backup_row.addWidget(restore)
         backup_row.addStretch(1)
         layout.addLayout(backup_row)
-        history_button = QPushButton("Експорт історії CSV…")
-        history_button.setToolTip("Експорт історії вентиляторів за 7 днів")
-        history_button.clicked.connect(self.controller.export_history_csv)
-        layout.addWidget(history_button)
 
         flash_row = QHBoxLayout()
-        choose = QPushButton("Вибрати BIN (повний або application)…")
+        choose = QPushButton("Вибрати BIN…")
         choose.clicked.connect(self.choose_firmware)
         flash_row.addWidget(choose)
         self.status = QLabel("Прошивка не вибрана")
@@ -79,33 +76,28 @@ class MaintenancePanel(QGroupBox):
         layout.addLayout(flash_row)
         self.flash_button = QPushButton("Прошити ESP32 через USB")
         self.flash_button.clicked.connect(self.flash)
-        layout.addWidget(self.flash_button)
+        self.flash_button.setToolTip("Перед записом перевір живлення вентиляторів. FULL BIN стирає NVS.")
+        actions = QHBoxLayout()
+        actions.addWidget(self.flash_button, 1)
         self.progress = QProgressBar()
         self.progress.setVisible(False)
-        layout.addWidget(self.progress)
         self.ota_dialog = None
         self.ota_active_offset = None
         self.ota_supported = False
         self.ota_button = QPushButton("OTA через Wi-Fi…")
         self.ota_button.clicked.connect(self.open_ota)
-        layout.addWidget(self.ota_button)
-        self.lan_button=QPushButton("Налаштувати LAN керування…")
+        actions.addWidget(self.ota_button, 1)
+        self.lan_button=QPushButton("LAN…")
         self.lan_button.clicked.connect(self.controller.open_lan_settings)
-        layout.addWidget(self.lan_button)
+        actions.addWidget(self.lan_button)
+        layout.addLayout(actions)
+        layout.addWidget(self.progress)
         self.github_updates = GitHubUpdatePanel(self)
+        self.github_updates.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         layout.addWidget(self.github_updates)
-        info = QLabel(
-            "Прошити — запуск запису без додаткових діалогів. Під час перезапуску "
-            "ESP32 керування вентиляторами й телеметрія можуть припинитися. "
-            "Спочатку зупини ПК або забезпеч незалежне живлення вентиляторів, "
-            "ізолюй PWR_SW. Якщо датчик підтверджує, що ПК увімкнено, "
-            "запис блокується. Якщо стан ПК невідомий — фізична перевірка "
-            "залишається відповідальністю користувача. "
-            "Повний N16R8 FULL.bin записується з 0x0 і скидає NVS; "
-            "окрема application firmware.bin — з 0x10000. "
-            "Адресу визначає перевірена структура BIN, не назва файлу."
-        )
+        info = QLabel("FULL BIN скидає NVS. Перед записом забезпеч незалежне охолодження ПК.")
         info.setWordWrap(True)
+        info.setProperty("role", "minor")
         layout.addWidget(info)
 
     def open_ota(self) -> None:
@@ -183,7 +175,7 @@ class MaintenancePanel(QGroupBox):
         self.firmware_path = path
         self.selected_sha256 = digest
         self.status.setText(
-            f"{length//1024} КБ · запис {offset} · SHA256 {digest[:12]}…" +
+            f"{Path(path).name} · {length//1024} КБ · {offset}" +
             (" · повний BIN стирає NVS" if offset == "0x0" else "")
         )
         self.status.setToolTip(digest)

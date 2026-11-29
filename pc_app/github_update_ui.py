@@ -1,4 +1,4 @@
-"""Explicit GitHub Releases discovery and safe download UI (no auto-install)."""
+"""Firmware-only GitHub Releases discovery and verified download UI."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -11,11 +11,11 @@ from PySide6.QtWidgets import (
 
 try:
     from .github_updates import (
-        APP_VERSION, PACKAGES, Release, download_release, latest_release,
+        PACKAGES, Release, download_release, latest_release,
     )
 except ImportError:
     from github_updates import (
-        APP_VERSION, PACKAGES, Release, download_release, latest_release,
+        PACKAGES, Release, download_release, latest_release,
     )
 
 
@@ -24,7 +24,7 @@ class ReleaseCheckWorker(QThread):
 
     def run(self) -> None:
         try:
-            release = latest_release()
+            release = latest_release(component="firmware")
         except (ValueError, TypeError, KeyError) as exc:
             self.outcome.emit(None, str(exc))
         else:
@@ -60,40 +60,31 @@ class GitHubUpdatePanel(QGroupBox):
         self.worker: QThread | None = None
         self._last_destination = ""
         layout = QVBoxLayout(self)
-        self.description = QLabel(
-            "GitHub Releases: Windows EXE та ESP32-S3 N16R8 PROTOTYPE-R2 DC PWM "
-            "1 кГц (8 каналів, запис 0x0 стирає NVS). Перевіряються "
-            "SHA-256 і маніфест. Завантаження не запускає прошивання."
-        )
-        self.description.setWordWrap(True)
-        layout.addWidget(self.description)
-        self.status = QLabel(f"Встановлена програма: {APP_VERSION} · реліз не перевірявся")
+        self.status = QLabel("Прошивка GitHub: не перевірено")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         buttons = QHBoxLayout()
         self.check_button = QPushButton("Перевірити GitHub")
         self.check_button.clicked.connect(self.check)
         buttons.addWidget(self.check_button)
-        self.windows_button = QPushButton("Завантажити Windows EXE…")
-        self.windows_button.clicked.connect(lambda: self.download("windows"))
-        buttons.addWidget(self.windows_button)
-        self.firmware_button = QPushButton("Завантажити FULL BIN R2…")
+        self.firmware_button = QPushButton("FULL BIN…")
         self.firmware_button.clicked.connect(lambda: self.download("firmware"))
         buttons.addWidget(self.firmware_button)
-        self.page_button = QPushButton("Сторінка релізу")
+        self.ota_download = QPushButton("OTA BIN…")
+        self.ota_download.clicked.connect(lambda: self.download("ota"))
+        buttons.addWidget(self.ota_download)
+        self.page_button = QPushButton("GitHub")
         self.page_button.clicked.connect(self.open_release_page)
         buttons.addWidget(self.page_button)
         layout.addLayout(buttons)
-        self.ota_download = QPushButton("Завантажити application BIN для OTA…")
-        self.ota_download.clicked.connect(lambda: self.download("ota"))
-        layout.addWidget(self.ota_download)
+        self.firmware_button.setToolTip("Повний образ для USB; запис з 0x0 скидає NVS.")
+        self.ota_download.setToolTip("Application BIN для оновлення через Wi-Fi; NVS зберігається.")
         self._update_buttons()
 
     def _update_buttons(self) -> None:
         idle = self.worker is None or not self.worker.isRunning()
         self.check_button.setEnabled(idle)
         ready = idle and self.release is not None
-        self.windows_button.setEnabled(ready)
         self.firmware_button.setEnabled(ready)
         self.ota_download.setEnabled(ready)
         self.page_button.setEnabled(ready)
@@ -114,10 +105,7 @@ class GitHubUpdatePanel(QGroupBox):
             self.status.setText("GitHub: " + (error or "Некоректний реліз"))
             return
         self.release = release
-        self.status.setText(
-            f"GitHub: {release.tag} · локальна програма: {APP_VERSION}. "
-            "Обери пакет для перевіреного завантаження."
-        )
+        self.status.setText(f"GitHub: {release.tag} · обери BIN")
         self._update_buttons()
 
     def open_release_page(self) -> None:
@@ -125,7 +113,7 @@ class GitHubUpdatePanel(QGroupBox):
             QDesktopServices.openUrl(QUrl(self.release.page))
 
     def download(self, component: str) -> None:
-        if self.release is None or self.worker is not None and self.worker.isRunning():
+        if component not in ("firmware", "ota") or self.release is None or self.worker is not None and self.worker.isRunning():
             return
         package = "firmware" if component == "ota" else component
         name, filename = PACKAGES[package]
@@ -136,13 +124,11 @@ class GitHubUpdatePanel(QGroupBox):
         except ValueError as exc:
             self.status.setText(str(exc))
             return
-        title = ("Windows-програма" if component == "windows"
-                 else "Application BIN для OTA" if component == "ota"
+        title = ("Application BIN для OTA" if component == "ota"
                  else "Повна прошивка N16R8 PROTOTYPE-R2 (0x0)")
         # Explicit download click and save-file chooser are sufficient;
         # no extra question/OK dialog, no implicit execution or flashing.
-        suffix = ("Windows EXE (*.exe)" if component == "windows"
-                  else "ESP32 firmware (*.bin)")
+        suffix = "ESP32 firmware (*.bin)"
         path, _ = QFileDialog.getSaveFileName(
             self, f"Зберегти {title}", filename, suffix
         )
@@ -167,22 +153,14 @@ class GitHubUpdatePanel(QGroupBox):
         if component == "ota":
             self.maintenance.firmware_path = self._last_destination
             self.maintenance.selected_sha256 = sha
-            self.maintenance.status.setText("Перевірено application BIN · SHA256 " + sha[:12] + "…")
-            self.status.setText("Application BIN перевірено; OTA запускається окремою кнопкою.")
+            self.maintenance.status.setText("OTA BIN · " + name)
+            self.maintenance.status.setToolTip(sha)
+            self.status.setText("OTA BIN завантажено")
         elif component == "firmware":
             self.maintenance.firmware_path = self._last_destination
             self.maintenance.selected_sha256 = sha
             self.maintenance.status.setText(
-                f"Повний BIN PROTOTYPE-R2 перевірено · SHA256 {sha[:12]}… · "
-                "запис 0x0 стирає NVS; лише вручну"
+                f"FULL BIN · {name} · запис скидає NVS"
             )
             self.maintenance.status.setToolTip(sha)
-            self.status.setText(
-                f"Повний BIN перевірено: {name} · SHA256 {sha[:12]}… · "
-                "запис 0x0 скидає NVS. ESP32 не перепрошито."
-            )
-        else:
-            self.status.setText(
-                f"Windows EXE перевірено: {self._last_destination} · "
-                f"SHA256 {sha[:12]}… · закрий стару програму перед запуском"
-            )
+            self.status.setText("FULL BIN завантажено · NVS RESET")

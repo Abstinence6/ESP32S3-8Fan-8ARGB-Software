@@ -54,6 +54,20 @@ def make_bundle(content, *, component="windows", corrupt=False, traversal=False)
 
 
 class GithubUpdateTests(unittest.TestCase):
+    def test_version_order_and_independent_windows_discovery(self):
+        from pc_app.github_updates import is_newer_release
+        self.assertTrue(is_newer_release("v1.0.9", "v1.0.10"))
+        self.assertFalse(is_newer_release("v1.0.10", "v1.0.9"))
+        self.assertFalse(is_newer_release("v1.0.9", "v1.0.9"))
+        self.assertFalse(is_newer_release("development", "v1.0.9"))
+        self.assertFalse(is_newer_release("v1.0.9", "v1.1.0-beta"))
+        data = json.loads(fake_release())
+        data["assets"] = data["assets"][:1]
+        release = latest_release(fetch=lambda *_: json.dumps(data).encode(), component="windows")
+        self.assertEqual(release.package("windows").name, WINDOWS_ZIP)
+        with self.assertRaises(ValueError):
+            latest_release(fetch=lambda *_: json.dumps(data).encode(), component="firmware")
+
     def test_discovery_only_exact_stable_project_release(self):
         release = latest_release(fetch=lambda *_: fake_release())
         self.assertEqual(release.tag, "v1.2.3")

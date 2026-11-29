@@ -1685,12 +1685,13 @@ class DashboardSmokeTests(unittest.TestCase):
         self.window.port = None
 
     def test_github_update_panel_does_not_auto_flash(self):
-        from github_updates import APP_VERSION
         shell = self.window.dashboard
         panel = shell.maintenance_panel.github_updates
         self.assertIn("GitHub", panel.title())
-        self.assertIn(APP_VERSION, panel.status.text())
-        self.assertFalse(panel.windows_button.isEnabled())
+        self.assertFalse(hasattr(panel, "windows_button"))
+        from PySide6.QtWidgets import QPushButton
+        texts = [b.text() for b in shell.maintenance_panel.findChildren(QPushButton)]
+        self.assertFalse(any("Експорт історії" in text or "Windows EXE" in text for text in texts))
         self.assertFalse(panel.firmware_button.isEnabled())
         self.assertFalse(panel.page_button.isEnabled())
         self.assertFalse(panel.ota_download.isEnabled())

@@ -2535,8 +2535,15 @@ class FanArgbWindow(QMainWindow):
             QMessageBox.warning(self, "Історія", str(exc))
 
     def closeEvent(self, event) -> None:
-        worker = getattr(self.dashboard.maintenance_panel, "worker", None)
-        if worker is not None and worker.isRunning():
+        updater = getattr(self, "startup_updater", None)
+        if updater is not None and updater.busy():
+            self.statusBar().showMessage("Зачекай завершення перевірки або завантаження оновлення")
+            event.ignore()
+            return
+        maintenance = self.dashboard.maintenance_panel
+        worker = getattr(maintenance, "worker", None)
+        release_worker = maintenance.github_updates.worker
+        if any(w is not None and w.isRunning() for w in (worker, release_worker)):
             QMessageBox.warning(
                 self, "ESP32-S3",
                 "Прошивання триває. Не закривай програму та не переривай зв’язок.",
@@ -2575,6 +2582,9 @@ def main() -> None:
     window = FanArgbWindow()
     window.show()
     QTimer.singleShot(250, window.restore_last_connection)
+    from startup_update_ui import StartupUpdater
+    window.startup_updater = StartupUpdater(window)
+    QTimer.singleShot(500, window.startup_updater.check)
     sys.exit(app.exec())
 
 
