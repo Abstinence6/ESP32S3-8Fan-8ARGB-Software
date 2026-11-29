@@ -534,7 +534,7 @@ class DashboardShell(QWidget):
         layout.addWidget(search)
         self.controller.port_box.setMinimumWidth(117)
         self.controller.port_box.setMaximumWidth(185)
-        self.controller.port_box.setToolTip("Оберіть фізичний порт ESP32-S3")
+        self.controller.port_box.setToolTip("Оберіть USB COM або авторизоване LAN підключення")
         layout.addWidget(self.controller.port_box)
         refresh_ports.setText("Оновити")
         refresh_ports.setToolTip("Оновити список доступних USB/COM-портів")
@@ -2072,7 +2072,7 @@ class DashboardShell(QWidget):
             if not dc_ready:
                 self.summary_esp.setText("DC PWM заблоковано")
             else:
-                self.summary_esp.setText(f"USB · {self._connection_port}")
+                self.summary_esp.setText((self._connection_port if self._connection_port.startswith("LAN ") else f"USB · {self._connection_port}"))
         if not self._esp_replied or dc_ready is not None:
             if not self._esp_replied:
                 self.controller.statusBar().showMessage(
@@ -2110,7 +2110,7 @@ class DashboardShell(QWidget):
         self._argb_request.clear()
         self.temperature_argb.set_connected(connected)
         if connected:
-            self.summary_esp.setText("Не підключено до обладнання" if demo else f"USB · {port_name}")
+            self.summary_esp.setText("Не підключено до обладнання" if demo else (port_name if port_name.startswith("LAN ") else f"USB · {port_name}"))
         else:
             self._fan_statuses.clear()
             self._cooling_sources.clear()

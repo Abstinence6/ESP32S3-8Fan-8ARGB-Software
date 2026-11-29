@@ -37,6 +37,8 @@ from nwinfo_sensors import NwinfoSensorSampler
 from sacn_bridge import E131Listener, SACN_PORT, SERIAL_BAUD, encode_rgb_frame
 from protocol import validate_curve, DEFAULT_CURVE, make_curve_command, parse_curve, parse_status
 from serial_owner import SerialProxyClient
+from lan_control import LanPort,usb_only
+from lan_control_ui import LanDialog
 from serial_tx import SerialTransmitter
 from rgb_stream import AdaptiveRgbStream
 from openrgb_native import OpenRGBNativeServer
@@ -85,6 +87,8 @@ class FanArgbWindow(QMainWindow):
         self.recovery = PortRecovery()
         self.heartbeat = SerialHeartbeat(timeout_seconds=18.0)
         self._reconnect_armed = False
+        self._lan_target = None
+        self._lan_dialog = None
         self.read_buffer = ""
         self.temperatures: list[TemperatureSensor] = []
         self.last_temperature_sample_at = float("-inf")
@@ -637,6 +641,7 @@ class FanArgbWindow(QMainWindow):
         self.port_box.clear()
         for port in list_ports.comports():
             self.port_box.addItem(f"{port.device} ({port.description})", port.device)
+        self.port_box.addItem("LAN / Wi-Fi…", "LAN")
         for index in range(self.port_box.count()):
             if self.port_box.itemData(index) == selected:
                 self.port_box.setCurrentIndex(index)
@@ -650,12 +655,16 @@ class FanArgbWindow(QMainWindow):
         if not port_name:
             QMessageBox.warning(self, "COM порт", "Підключи ESP32-S3 та вибери COM порт")
             return
+        if port_name == "LAN":
+            LanDialog(self,self).exec()
+            return
         self.connect_to_port(str(port_name))
 
     def connect_to_port(self, port_name: str, quiet: bool = False) -> bool:
         if self.port:
             return True
         try:
+            self._lan_target = None
             try:
                 self.port = SerialProxyClient(port_name)
                 using_agent = True
@@ -664,29 +673,7 @@ class FanArgbWindow(QMainWindow):
                     port_name, SERIAL_BAUD, timeout=0, write_timeout=0.3
                 )
                 using_agent = False
-            self.tx = SerialTransmitter(self.port)
-            self.rgb_stream.reset()
-            self.led_counts = None
-            self.runtime_curve_supported = False
-            self.reactive_fx_supported = False
-            self.app_active = None
-            self.app_policy.reset()
-            self.heartbeat.reset()
-            self.read_buffer = ""
-            self.settings.setValue("port", port_name)
-            self.connect_button.setText("Від'єднати")
-            self.dashboard.set_connected(True, port_name)
-            self.statusBar().showMessage(f"USB: {port_name} відкрито; очікуємо відповідь ESP32")
-            self.log(
-                f"Підключено до {port_name} "
-                f"({'через агента' if using_agent else 'COM напряму'})"
-            )
-            if not quiet or self.recovery.identity is None:
-                # Identity is recorded only after an explicit user-selected port.
-                self.recovery.remember(list_ports.comports(), port_name)
-            self._reconnect_armed = True
-            QTimer.singleShot(2200, self.read_device_state)
-            return True
+            return self._attach_port(port_name,using_agent,quiet=quiet)
         except (serial.SerialException, OSError) as exc:
             self.port = None
             self.tx = None
@@ -696,8 +683,55 @@ class FanArgbWindow(QMainWindow):
                 QMessageBox.warning(self, "Serial", str(exc))
             return False
 
+    def _attach_port(self,port_name,using_agent=False,*,quiet=False,lan=False):
+        self.tx = SerialTransmitter(self.port)
+        self.rgb_stream.reset()
+        self.led_counts = None
+        self.runtime_curve_supported = False
+        self.reactive_fx_supported = False
+        self.app_active = None
+        self.app_policy.reset()
+        self.heartbeat.reset()
+        self.read_buffer = ""
+        if not lan:self.settings.setValue("port", port_name)
+        self.connect_button.setText("Від'єднати")
+        self.dashboard.set_connected(True, port_name)
+        self.statusBar().showMessage(f"{port_name} відкрито; очікуємо відповідь ESP32")
+        self.log(
+            f"Підключено до {port_name} "
+            f"({'LAN HMAC' if lan else 'через агента' if using_agent else 'COM напряму'})"
+        )
+        if not lan and (not quiet or self.recovery.identity is None):
+            # Identity is recorded only after an explicit user-selected port.
+            self.recovery.remember(list_ports.comports(), port_name)
+        self._reconnect_armed = True
+        QTimer.singleShot(2200, self.read_device_state)
+        return True
+
+    def connect_to_lan(self,ip,key,quiet=False):
+        if self.port:return True
+        try:
+            self.port=LanPort(ip,key)
+            self._lan_target=(ip,key)
+            self.settings.setValue("lanIp",ip)
+            return self._attach_port("LAN "+ip,quiet=quiet,lan=True)
+        except (OSError,ValueError) as exc:
+            if self.port:self.port.close()
+            self.port=None;self.tx=None
+            if quiet:self.log("LAN перепідключення: "+str(exc))
+            else:QMessageBox.warning(self,"LAN",str(exc))
+            return False
+
+    def open_lan_pairing(self):
+        if self._lan_dialog is None:self._lan_dialog=LanDialog(self,self,pairing=True)
+        self._lan_dialog.open()
+        if self.port:self.send("LAN?")
+
     def _try_reconnect(self) -> None:
         if self.port or not self._reconnect_armed:
+            return
+        if self._lan_target:
+            self.connect_to_lan(*self._lan_target,quiet=True)
             return
         ports = list(list_ports.comports())
         target = self.recovery.find(ports)
@@ -770,6 +804,7 @@ class FanArgbWindow(QMainWindow):
         self.audio_supported = False
         if manual:
             self._reconnect_armed = False
+            self._lan_target = None
         if self.port:
             try:
                 self.port.close()
@@ -820,6 +855,9 @@ class FanArgbWindow(QMainWindow):
         try:
             if self.tx is None:
                 return False
+            if getattr(self.port,"is_lan",False) and usb_only(message):
+                self.log("Ця команда доступна лише через USB")
+                return False
             self.tx.send_command(message)
             self.dashboard.note_argb_command(message)
             return True
@@ -853,7 +891,7 @@ class FanArgbWindow(QMainWindow):
         raw = self.raw_input.text().strip()
         if raw and self.send(raw):
             secret_command = raw.upper().startswith((
-                "WIFI SET", "MQTT AUTH", "MQTT AUTHHEX", "MQTT TX AUTHHEX", "OTA KEY",
+                "WIFI SET", "MQTT AUTH", "MQTT AUTHHEX", "MQTT TX AUTHHEX", "OTA KEY", "LAN KEY",
             ))
             self.log("> [приховано налаштування доступу]" if secret_command else "> " + raw)
             self.raw_input.clear()
@@ -870,12 +908,12 @@ class FanArgbWindow(QMainWindow):
         if not chunk:
             return
         self.read_buffer += chunk.decode("utf-8", errors="replace")
-        if len(self.read_buffer) > 4000:
-            self.read_buffer = ""
-            self.log("Переповнено буфер Serial")
         while "\n" in self.read_buffer:
             line, self.read_buffer = self.read_buffer.split("\n", 1)
-            self.handle_line(line.strip())
+            if len(line)<=4000:self.handle_line(line.strip())
+        if len(self.read_buffer)>4000:
+            self.read_buffer=""
+            self.log("Переповнено буфер транспорту")
 
     def handle_line(self, line: str) -> None:
         if not line:
@@ -899,6 +937,9 @@ class FanArgbWindow(QMainWindow):
         if self.offline_dialog and self.offline_dialog.handle_line(line):
             return
         if self.airflow_dialog and self.airflow_dialog.handle_line(line):
+            return
+        if line.startswith("LAN ") or line.startswith("ERR LAN") or line=="OK LAN_KEY":
+            if self._lan_dialog is not None:self._lan_dialog.handle_line(line)
             return
         if line.startswith("OTA ") or line.startswith("ERR OTA") or line == "OK OTA_KEY":
             panel = self.dashboard.maintenance_panel

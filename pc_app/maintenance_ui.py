@@ -89,6 +89,9 @@ class MaintenancePanel(QGroupBox):
         self.ota_button = QPushButton("OTA через Wi-Fi…")
         self.ota_button.clicked.connect(self.open_ota)
         layout.addWidget(self.ota_button)
+        self.lan_button=QPushButton("Налаштувати LAN керування…")
+        self.lan_button.clicked.connect(self.controller.open_lan_pairing)
+        layout.addWidget(self.lan_button)
         self.github_updates = GitHubUpdatePanel(self)
         layout.addWidget(self.github_updates)
         info = QLabel(
@@ -194,6 +197,9 @@ class MaintenancePanel(QGroupBox):
             return
         if not self.firmware_path or not self.controller.port:
             self.status.setText("Вибери BIN і підключи ESP32")
+            return
+        if getattr(self.controller.port,"is_lan",False):
+            self.status.setText("Для LAN використовуй OTA; USB-прошивання потребує COM")
             return
         proxy = isinstance(self.controller.port, SerialProxyClient)
         dashboard = self.controller.dashboard

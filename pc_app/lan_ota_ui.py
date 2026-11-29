@@ -99,6 +99,8 @@ class OtaDialog(QDialog):
         self.status.setText("Ключ скопійовано. Збережи його в безпечному місці.")
 
     def provision(self):
+        if getattr(self.controller.port,"is_lan",False):
+            self.status.setText("Парування OTA потребує USB");return
         key = self.key.text().strip().lower()
         try:
             key_bytes(key)
