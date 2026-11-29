@@ -436,6 +436,7 @@ class DashboardShell(QWidget):
             "esp32": QStyle.StandardPixmap.SP_FileDialogDetailedView,
             "service": QStyle.StandardPixmap.SP_DialogHelpButton,
             "logs": QStyle.StandardPixmap.SP_FileIcon,
+            "case": QStyle.StandardPixmap.SP_ComputerIcon,
         }
         self.advanced_container = QWidget()
         advanced = QVBoxLayout(self.advanced_container)

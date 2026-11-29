@@ -41,9 +41,9 @@ class FanItem(QGraphicsObject):
 
     def wheelEvent(self,event):
         if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
-            self.angle=(self.angle+(15 if event.delta()>0 else -15))%360
+            angle=(self.angle+(15 if event.delta()>0 else -15))%360
             self.owner.select_fan(self.channel)
-            self.owner.angle.setValue(self.angle)
+            self.owner.angle.setValue(angle)
             event.accept()
         else: event.ignore()
 
