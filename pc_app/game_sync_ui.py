@@ -5,7 +5,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from PySide6.QtCore import QObject,QTimer,Signal
-from PySide6.QtWidgets import QDialog,QVBoxLayout,QFormLayout,QLabel,QLineEdit,QCheckBox,QComboBox,QPushButton,QFileDialog,QDialogButtonBox,QMessageBox
+from PySide6.QtWidgets import QDialog,QVBoxLayout,QFormLayout,QLabel,QLineEdit,QCheckBox,QComboBox,QPushButton,QFileDialog,QDialogButtonBox,QMessageBox,QApplication
 try:
     from .game_sync import KEY,THEMES,loads,default_config,command,token,config_text,EventReceiver
     from .application_profiles import scan_processes
@@ -111,6 +111,7 @@ class GameSyncDialog(QDialog):
         self.adapter.currentIndexChanged.connect(self._adapter_changed)
         self._adapter_changed()
         export=QPushButton("Експорт конфігурації CS2 GSI…");export.clicked.connect(self.export_cfg);outer.addWidget(export)
+        copy=QPushButton("Скопіювати токен локальних подій");copy.clicked.connect(lambda:QApplication.clipboard().setText(token(service.controller.settings)));outer.addWidget(copy)
         self.status=QLabel(service.status);self.status.setWordWrap(True);outer.addWidget(self.status)
         service.changed.connect(self.status.setText)
         footer=QDialogButtonBox(QDialogButtonBox.StandardButton.Save|QDialogButtonBox.StandardButton.Cancel)

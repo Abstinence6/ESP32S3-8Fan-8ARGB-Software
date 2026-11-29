@@ -160,6 +160,8 @@ class NativeEffectsPanel(QGroupBox):
         if shell.temperature_argb.active: shell.temperature_argb.stop()
         if shell.native_checkbox.isChecked(): shell.native_checkbox.setChecked(False)
         if self.controller.bridge_checkbox.isChecked(): self.controller.bridge_checkbox.setChecked(False)
+        if getattr(self.controller,'argb_fade_supported',False):
+            if not self._send(f"FXFADE 1200 {1 << (self._channel-1)}"):return False
         ok = self._send(cmd)
         self.status.setText("Сцену надіслано; NVS не змінено" if ok else "COM недоступний")
         return ok

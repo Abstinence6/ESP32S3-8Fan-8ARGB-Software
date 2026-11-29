@@ -138,6 +138,7 @@ class FanArgbWindow(QMainWindow):
         self.safe_filter = SafeTemperatureFilter()
         self.auto_selector = AutoProfileSelector()
         self.runtime_curve_supported = False
+        self.argb_fade_supported = False
         self.reactive_fx_supported = False
         self.audio_supported = False
         self.offline_supported = False
@@ -1032,6 +1033,7 @@ class FanArgbWindow(QMainWindow):
                 self.dashboard.native_effects.set_max_mode(int(fields.get("FXMAX", "4")))
                 self.dashboard.native_effects.set_supported(fields.get("FX") == "1")
                 self.dashboard.case_layout.set_supported(fields.get("FXGROUP") == "1")
+                self.argb_fade_supported = fields.get("FXFADE") == "1"
                 if self.game_sync is not None:self.game_sync.set_supported(fields.get("FXGAME")=="1")
                 self.dashboard.case_layout.set_mask(self.dashboard.available_channel_mask)
                 self.offline_supported = fields.get("OFFLINE") == "1"
@@ -2061,7 +2063,10 @@ class FanArgbWindow(QMainWindow):
         if confirmed != QMessageBox.StandardButton.Yes:
             return
         self._disable_auto_for_manual_change()
-        for line in lines:
+        for index,line in enumerate(lines):
+            if index == 8 and self.argb_fade_supported:
+                mask=sum(1 << i for i,scene in enumerate(config['argb']) if scene['mode']!='external')
+                if mask and not self.send(f"FXFADE 1200 {mask}"):return
             if not self.send(line):
                 QMessageBox.warning(self, "Конфігурація",
                                     "З'єднання втрачено; конфігурацію застосовано частково")
@@ -2196,6 +2201,9 @@ class FanArgbWindow(QMainWindow):
         # Live E1.31 packets would immediately overwrite a selected static scene.
         if self.bridge_checkbox.isChecked():
             self.bridge_checkbox.setChecked(False)
+        if self.argb_fade_supported and scene_name != "Off":
+            mask=sum(1 << (ch-1) for ch in channels)
+            if not self.send(f"FXFADE 1200 {mask}"):return
         for command in commands:
             if not self.send(command):
                 QMessageBox.warning(self, "ARGB", "З'єднання втрачено під час застосування сцени")

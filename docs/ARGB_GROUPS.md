@@ -43,3 +43,8 @@ stale event, disconnected controller or other active RGB owner. Cooling and
 NVS are unaffected. Only CS2 has a built-in live-event adapter; other games
 need a process profile or an external event adapter. Requires desktop GUI
 running (may be minimized); no headless-agent game integration in this version.
+
+Ordinary desktop scene changes and offline RGB profile changes use a 1200 ms
+crossfade with the new firmware. Explicit Off remains immediate outside a
+profile transition. Fan cooling retains existing asymmetric PWM ramps and
+thermal safety overrides. Group slots allow custom transition durations.
