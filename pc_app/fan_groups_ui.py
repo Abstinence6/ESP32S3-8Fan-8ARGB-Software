@@ -25,7 +25,7 @@ except ImportError:
     from protocol import DEFAULT_CURVE, validate_curve, make_curve_command
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QGridLayout,
     QListWidget, QLineEdit, QCheckBox, QPushButton, QLabel, QMessageBox, QInputDialog,
-    QComboBox, QSpinBox, QDialogButtonBox, QWidget, QFrame, QSlider)
+    QComboBox, QSpinBox, QDialogButtonBox, QWidget, QFrame, QSlider, QSizePolicy)
 
 class FanGroupsDialog(QDialog):
     groups_changed = Signal()
@@ -365,17 +365,22 @@ class FanGroupBoard(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(6)
         header = QHBoxLayout()
-        label = QLabel("Вентилятори та групи")
-        label.setProperty("role", "labelTitle")
-        header.addWidget(label, 1)
+        self.header_title = QLabel("Вентилятори та групи")
+        self.header_title.setProperty("role", "labelTitle")
+        header.addWidget(self.header_title, 1)
         self.new_button = QPushButton("+ Створити групу")
         self.new_button.setProperty("role", "primary")
         self.new_button.clicked.connect(lambda: self.begin())
         header.addWidget(self.new_button)
         root.addLayout(header)
-        self.chips = QGridLayout()
+        self.chip_panel=QWidget()
+        self.chips=QGridLayout(self.chip_panel)
+        self.chips.setContentsMargins(0,0,0,0)
         self.chips.setSpacing(5)
-        root.addLayout(self.chips)
+        self.chips.setAlignment(Qt.AlignmentFlag.AlignLeft)
+        self._chip_buttons={}
+        self._chip_choices=None
+        root.addWidget(self.chip_panel)
         self.toolbar_layout = toolbar_layout
         toolbar_layout.insertWidget(0, self)
         self.step = QWidget()
@@ -513,24 +518,46 @@ class FanGroupBoard(QWidget):
             self.index=-1
         if self.index>=0 and self.active_group() is None:
             self.index=-1
-        while self.chips.count():
-            item=self.chips.takeAt(0)
-            if item.widget():item.widget().deleteLater()
-        choices=[(-1,"Окремий FAN")]
+        choices=[]
         for i,group in enumerate(self.model.groups):
             visible=[ch for ch in group.channels if self.shell.is_channel_installed(ch)]
             if visible:
                 choices.append((i,group.name+"\nFAN "+" · ".join(f"{ch:02d}" for ch in visible)))
-        for pos,(i,caption) in enumerate(choices):
-            button=QPushButton(caption.replace("&","&&"))
-            button.setCheckable(True)
+        # A FAN tile already selects the individual editor. Do not allocate
+        # an extra full-width chip if the user has not created any groups.
+        if choices:
+            choices.insert(0,(-1,"Окремий FAN"))
+        # Reuse the current controls during telemetry and selection refreshes.
+        # A removed-but-not-deleted Qt child can otherwise cover the header
+        # during offscreen grabs or fast switches before DeferredDelete runs.
+        key=tuple(choices)
+        if key!=self._chip_choices:
+            self._chip_choices=key
+            while self.chips.count():
+                item=self.chips.takeAt(0)
+                widget=item.widget()
+                if widget is not None:
+                    widget.hide()
+                    widget.setParent(None)
+                    widget.deleteLater()
+            self._chip_buttons={}
+            for pos,(i,caption) in enumerate(choices):
+                button=QPushButton(caption.replace("&","&&"),self.chip_panel)
+                button.setCheckable(True)
+                button.setToolTip(caption)
+                button.setAccessibleName(caption)
+                button.setSizePolicy(QSizePolicy.Policy.Maximum,QSizePolicy.Policy.Fixed)
+                button.setMaximumWidth(225)
+                if i>=0:
+                    color=GROUP_COLORS[i%len(GROUP_COLORS)]
+                    button.setStyleSheet(f"QPushButton {{border-left:3px solid {color};}} QPushButton:checked {{border:1px solid {color};border-left:3px solid {color};}}")
+                button.clicked.connect(lambda _=False,j=i:self.select(j))
+                self.chips.addWidget(button,pos//3,pos%3,alignment=Qt.AlignmentFlag.AlignLeft)
+                self._chip_buttons[i]=button
+        self.chip_panel.setVisible(bool(choices))
+        for i,button in self._chip_buttons.items():
             button.setChecked(not self.editing and self.index==i)
-            if i>=0:
-                color=GROUP_COLORS[i%len(GROUP_COLORS)]
-                button.setStyleSheet(f"QPushButton {{border-left:3px solid {color};}} QPushButton:checked {{border:1px solid {color};border-left:3px solid {color};}}")
-            button.clicked.connect(lambda _=False,j=i:self.select(j))
             button.setEnabled(not self.editing)
-            self.chips.addWidget(button,pos//4,pos%4)
         self.new_button.setEnabled(not self.editing and len(self.model.groups)<8)
         self.group_actions.setVisible(not self.editing and self.index>=0)
         self.step.setVisible(self.editing)

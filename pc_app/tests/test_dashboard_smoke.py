@@ -1139,15 +1139,18 @@ class DashboardSmokeTests(unittest.TestCase):
         case.select_fan(3)
         for key in ("overview", "fans", "sensors", "argb", "pc", "esp32", "service", "logs", "case"):
             self.window.dashboard.show_page(key)
-            self.app.processEvents()
-            if key == "case":
+            if key=="argb":case.select_fan(3)
+            elif key=="case":
+                case.edit_group(1)
+                case.preview_draft.setChecked(True)
                 case._preview()
+            self.app.processEvents()
             target = output / f"{key}.png"
             self.assertTrue(self.window.grab().save(str(target), "PNG"))
             self.assertGreater(target.stat().st_size, 10_000)
         panel = self.window.dashboard.device_settings
         self.window.dashboard.show_page("esp32")
-        for tab_key in ("wifi", "mqtt"):
+        for tab_key in ("wifi", "mqtt", "local"):
             self.assertTrue(panel.select_tab(tab_key))
             self.app.processEvents()
             target = output / f"esp32-{tab_key}.png"
@@ -1159,9 +1162,12 @@ class DashboardSmokeTests(unittest.TestCase):
             self.app.processEvents()
             for key in ("overview", "fans", "argb", "esp32", "service", "case"):
                 self.window.dashboard.show_page(key)
-                self.app.processEvents()
-                if key == "case":
+                if key=="argb":case.select_fan(3)
+                elif key=="case":
+                    case.edit_group(1)
+                    case.preview_draft.setChecked(True)
                     case._preview()
+                self.app.processEvents()
                 file = output / f"{key}-{width}.png"
                 self.assertTrue(self.window.grab().save(str(file), "PNG"))
                 self.assertGreater(file.stat().st_size, 10_000)
@@ -1172,8 +1178,12 @@ class DashboardSmokeTests(unittest.TestCase):
         self.app.processEvents()
         self.assertTrue(self.window.grab().save(str(output/"overview-light.png"),"PNG"))
         shell.show_page("argb")
+        case.select_fan(3)
         self.app.processEvents()
         self.assertTrue(self.window.grab().save(str(output/"argb-light.png"),"PNG"))
+        case.edit_group(1)
+        self.app.processEvents()
+        self.assertTrue(self.window.grab().save(str(output/"case-light.png"),"PNG"))
         shell.apply_dashboard_theme("dark",persist=False)
 
     def test_workspaces_are_focused_and_responsive(self):
@@ -1844,6 +1854,43 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertEqual(saved["channels"][0]["curve"][0],[25,25])
             self.assertIsNone(saved["channels"][1])
             self.assertTrue(all(call.args[0] in replies for call in send.call_args_list))
+
+    def test_v34_compact_group_chips_and_case_artwork(self):
+        from unittest.mock import patch
+        shell=self.window.dashboard
+        board=shell.fan_group_board
+        case=shell.case_layout
+        self.window.resize(1510,930)
+        self.window.show()
+        shell.show_page("fans")
+        self.app.processEvents()
+        self.assertTrue(board.header_title.isVisible())
+        self.assertTrue(board.chip_panel.isHidden())
+        with patch.object(self.window,"send") as send:
+            board.begin()
+            board.name.setText("Радіатор")
+            shell.fan_channel_buttons[1].click()
+            shell.fan_channel_buttons[3].click()
+            board.finish()
+            self.app.processEvents()
+            chip=board._chip_buttons[0]
+            board.refresh()
+            self.assertIs(board._chip_buttons[0],chip)
+            self.assertTrue(board.chip_panel.isVisible())
+            self.assertLessEqual(chip.width(),225)
+            shell.show_page("argb")
+            case.edit_group(1)
+            self.app.processEvents()
+            self.assertLessEqual(case.view.width(),610)
+            self.assertLessEqual(case.view.height(),542)
+            self.assertLessEqual(case.group_buttons[1].width(),215)
+            self.assertFalse(shell.theme_button.icon().isNull())
+            self.assertFalse(shell.refresh_ports_button.icon().isNull())
+            self.window.resize(1080,760)
+            self.app.processEvents()
+            self.assertTrue(case._stacked)
+            self.assertLessEqual(case.view.width(),610)
+            send.assert_not_called()
 
     def test_fan_groups_are_created_directly_on_channel_tiles_without_writes(self):
         from unittest.mock import patch

@@ -102,7 +102,7 @@ QFrame#zonePixels { background-color: transparent; border: none; border-radius: 
 QFrame#zonePixels[selected="true"] { background-color: transparent; }
 QFrame#settingsActionFooter { background-color: palette(base); border: 1px solid palette(mid); }
 QLabel[role="brand"] { font-size: 13pt; font-weight: 700; }
-QLabel[role="pageTitle"] { font-size: 20pt; font-weight: 650; }
+QLabel[role="pageTitle"] { font-size: 20pt; font-weight: bold; }
 QLabel[role="bannerTitle"] { font-size: 15pt; font-weight: 650; }
 QLabel[role="bigNumber"] { font-size: 19pt; font-weight: 650; }
 QLabel[role="metricValue"] { font-size: 14pt; font-weight: 650; }
@@ -123,7 +123,7 @@ QSlider::handle:horizontal:disabled { border-color: palette(mid); }
 QTableWidget, QListWidget { background: palette(base); alternate-background-color: palette(button); border: 1px solid palette(mid); border-radius: 6px; gridline-color: palette(mid); }
 QTableWidget::item { padding: 4px; }
 QGroupBox::title { font-weight: 600; }
-QLabel[role="labelTitle"] { font-weight: 600; }
+QLabel[role="labelTitle"] { font-weight: bold; }
 QLabel[role="sectionLabel"] { font-size: 9pt; font-weight: 600; }
 QLabel[role="minor"] { font-size: 9pt; }
 QLabel[role="positive"] { color: #259363; font-weight: 600; }
@@ -203,6 +203,9 @@ _NAV_PATHS = {
     "service": '<path d="m14 7 3-4 4 1 1 4-4 3-3-1-9 10a2 2 0 1 1-3-3l10-9Z"/>',
     "logs": '<path d="m4 6 5 6-5 6m8 0h8"/>',
     "case": '<rect x="4" y="3" width="16" height="18" rx="2"/><circle cx="12" cy="9" r="3"/><circle cx="12" cy="16" r="3"/>',
+    "moon": '<path d="M20.5 14.2A8.8 8.8 0 0 1 9.8 3.5 9 9 0 1 0 20.5 14.2Z"/>',
+    "sun": '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>',
+    "refresh": '<path d="M20 7v5h-5M4 17v-5h5M5 10a7 7 0 0 1 12-4l3 6M19 14a7 7 0 0 1-12 4l-3-6"/>',
 }
 
 def _nav_icon(key,color):
@@ -654,8 +657,9 @@ class DashboardShell(QWidget):
         names.addWidget(_label("FanARGB", "brand"))
         names.addWidget(_label("ESP32-S3 · 8 + 8", "minor"))
         brand.addLayout(names, 1)
-        self.theme_button = QPushButton("☾")
+        self.theme_button = QPushButton()
         self.theme_button.setFixedSize(32, 32)
+        self.theme_button.setIconSize(QSize(18,18))
         self.theme_button.setAccessibleName("Змінити тему")
         self.theme_button.setToolTip("Світла / темна тема")
         self.theme_button.clicked.connect(self._toggle_dashboard_theme)
@@ -706,7 +710,10 @@ class DashboardShell(QWidget):
         self.connection_text = _label("ESP32 · не підключено", "caution", True)
         self.sidebar_connection_hint = self.connection_text
         row.addWidget(self.connection_text, 1)
-        refresh_ports.setText("↻")
+        self.refresh_ports_button=refresh_ports
+        refresh_ports.setText("")
+        refresh_ports.setAccessibleName("Оновити список портів")
+        refresh_ports.setIconSize(QSize(18,18))
         refresh_ports.setFixedWidth(32)
         refresh_ports.setToolTip("Оновити список USB / COM портів")
         row.addWidget(refresh_ports)
@@ -755,7 +762,8 @@ class DashboardShell(QWidget):
         self.controller.setPalette(palette)
         self.controller.setStyleSheet(STYLE)
         self._refresh_navigation_icons()
-        self.theme_button.setText("☾" if dark else "☀")
+        self.theme_button.setIcon(_nav_icon("moon" if dark else "sun",fg))
+        self.refresh_ports_button.setIcon(_nav_icon("refresh",fg))
         self.case_layout.set_theme(dark)
         for chart in (self.controller.curve_plot, self.fan_group_board.plot,
                       self.controller.rpm_plot, self.controller.sensor_charts.plot,

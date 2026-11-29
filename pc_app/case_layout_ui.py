@@ -266,10 +266,10 @@ class CaseView(QGraphicsView):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
     def sizeHint(self):
-        return QSize(CASE_W,CASE_H)
+        return QSize(610,round(610*CASE_H/CASE_W))
 
     def heightForWidth(self,width):
-        return round(width*CASE_H/CASE_W)
+        return round(min(width,610)*CASE_H/CASE_W)
 
     def resizeEvent(self,event):
         super().resizeEvent(event)
@@ -444,9 +444,10 @@ class CaseLayoutPanel(QWidget):
         self.route.toggled.connect(self._route_changed)
         self.view=CaseView(self.scene)
         self.view.setMinimumHeight(300)
-        self.view.setMaximumHeight(900)
+        self.view.setMaximumHeight(round(610*CASE_H/CASE_W))
         self.view.setMinimumWidth(260)
-        canvas_box.addWidget(self.view,1)
+        self.view.setMaximumWidth(610)
+        canvas_box.addWidget(self.view,alignment=Qt.AlignmentFlag.AlignHCenter)
         self.fans={}
         for ch,pos in enumerate(self.data["positions"],1):
             item=FanItem(self,ch)
@@ -535,8 +536,7 @@ class CaseLayoutPanel(QWidget):
         self.fan_summary=_label("Позиція / група")
         selected_info.addWidget(self.fan_summary,1)
         fan_box.addLayout(selected_info)
-        fan_box.addWidget(_label("Поворот","sectionLabel"))
-        row=QHBoxLayout()
+        angle_label=_label("Поворот","sectionLabel")
         self.angle=QSpinBox();self.angle.setRange(0,359);self.angle.setSuffix("°");self.angle.setWrapping(True)
         self.angle.setAccessibleName("Кут повороту LED")
         self.angle.valueChanged.connect(self._rotate)
@@ -546,17 +546,18 @@ class CaseLayoutPanel(QWidget):
         self.angle_slider.valueChanged.connect(self.angle.setValue)
         self.angle.valueChanged.connect(self.angle_slider.setValue)
         angle_row=QHBoxLayout()
+        angle_row.addWidget(angle_label)
         angle_row.addWidget(self.angle_slider,1)
         angle_row.addWidget(self.angle)
         fan_box.addLayout(angle_row)
+        # A single angle control matches the approved layout. Shift+wheel
+        # and the numeric spinbox remain available for exact adjustment.
         self.rotate_buttons=[]
-        for name,delta in (("−90°",-90),("+90°",90)):
-            btn=QPushButton(name);btn.clicked.connect(lambda _=False,d=delta:self.angle.setValue((self.angle.value()+d)%360))
-            self.rotate_buttons.append(btn)
-        row.addWidget(self.rotate_buttons[0]);row.addStretch(1);row.addWidget(self.rotate_buttons[1])
-        fan_box.addLayout(row)
-        self.reverse=QCheckBox("Реверс LED");self.reverse.toggled.connect(self._reverse);fan_box.addWidget(self.reverse)
-        self.membership=QPushButton("Додати до групи");self.membership.clicked.connect(self._toggle_member);fan_box.addWidget(self.membership)
+        group_member_row=QHBoxLayout()
+        self.reverse=QCheckBox("Реверс LED");self.reverse.toggled.connect(self._reverse);group_member_row.addWidget(self.reverse)
+        group_member_row.addStretch(1)
+        self.membership=QPushButton("Додати до групи");self.membership.clicked.connect(self._toggle_member);group_member_row.addWidget(self.membership)
+        fan_box.addLayout(group_member_row)
         side.addWidget(fan_card)
 
         effects_card,effect_box=_card()
@@ -565,27 +566,36 @@ class CaseLayoutPanel(QWidget):
         # Keep the original slot combo as the canonical state (profiles/readback).
         self.group.setParent(effects_card)
         self.group.hide()
-        self.group_chips=QGridLayout()
-        self.group_chips.setSpacing(5)
+        self.group_chip_panel=QWidget()
+        self.group_chips=QGridLayout(self.group_chip_panel)
+        self.group_chips.setContentsMargins(0,0,0,0)
+        self.group_chips.setSpacing(6)
+        self.group_chips.setAlignment(Qt.AlignmentFlag.AlignRight)
         self.group_buttons={}
         for slot in range(1,9):
-            button=QPushButton(self.group_names[slot-1])
+            button=QPushButton(self.group_names[slot-1],self.group_chip_panel)
             button.setCheckable(True)
+            button.setSizePolicy(QSizePolicy.Policy.Maximum,QSizePolicy.Policy.Fixed)
+            button.setMaximumWidth(215)
             button.setStyleSheet(f"QPushButton {{border-left:3px solid {GROUP_COLORS[slot-1]};}} "
                                  f"QPushButton:checked {{border:1px solid {GROUP_COLORS[slot-1]};border-left:3px solid {GROUP_COLORS[slot-1]};}}")
             button.clicked.connect(lambda _=False,s=slot:self.edit_group(s))
             self.group_buttons[slot]=button
-        self.new_group_button=QPushButton("+ Група")
+        self.new_group_button=QPushButton("+ Група",self.group_chip_panel)
+        self.new_group_button.setSizePolicy(QSizePolicy.Policy.Maximum,QSizePolicy.Policy.Fixed)
         self.new_group_button.clicked.connect(self._new_group)
         self.return_to_channel=QPushButton("Повернутись до каналу")
         self.return_to_channel.clicked.connect(lambda:self.select_fan(self.selected))
-        group_bar=QHBoxLayout()
-        group_bar.setSpacing(8)
+        self.group_bar=QGridLayout()
+        self.group_bar.setSpacing(8)
         self.target_title=_label("ARGB 01","labelTitle")
-        group_bar.addWidget(self.target_title,1)
-        group_bar.addWidget(self.return_to_channel)
-        outer.addLayout(group_bar)
-        outer.addLayout(self.group_chips)
+        self.target_title.setMinimumWidth(0)
+        self.target_title.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Preferred)
+        self.group_bar.addWidget(self.target_title,0,0)
+        self.group_bar.addWidget(self.group_chip_panel,1,0,1,2)
+        self.group_bar.addWidget(self.return_to_channel,0,1)
+        self.group_bar.setColumnStretch(0,1)
+        outer.addLayout(self.group_bar)
         form=QFormLayout();form.setSpacing(5)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.group_name=QLineEdit();self.group_name.setMaxLength(48);self.group_name.editingFinished.connect(self._rename_group)
@@ -702,6 +712,7 @@ class CaseLayoutPanel(QWidget):
             self.workspace.setStretch(0,0 if stacked else 7)
             self.workspace.setStretch(1,0 if stacked else 4)
             self.inspector.setMaximumWidth(16777215 if stacked else 560)
+        self._refresh_group_buttons()
 
     def resizeEvent(self,event):
         super().resizeEvent(event)
@@ -842,21 +853,36 @@ class CaseLayoutPanel(QWidget):
         slots = tuple(slot for slot,g in enumerate(self.data["groups"],1)
                       if slot==self.slot or g["channels"] or self.active_masks.get(slot)
                       or self.group_names[slot-1]!=f"Група {slot:02d}")
-        if slots != getattr(self,"_shown_group_slots",None):
+        width=self.width() if self._workspace_width_limit is None else min(self.width(),self._workspace_width_limit)
+        inline=width>=1040 and len(slots)<=3
+        columns=4 if width>=1040 else 3 if width>=740 else 2
+        key=(slots,inline,columns)
+        if key!=getattr(self,"_group_bar_layout_key",None):
+            self._group_bar_layout_key=key
             self._shown_group_slots=slots
+            self.group_bar.removeWidget(self.group_chip_panel)
+            self.group_bar.removeWidget(self.return_to_channel)
+            if inline:
+                self.group_bar.addWidget(self.group_chip_panel,0,1,alignment=Qt.AlignmentFlag.AlignRight)
+                self.group_bar.addWidget(self.return_to_channel,0,2)
+            else:
+                self.group_bar.addWidget(self.group_chip_panel,1,0,1,2,Qt.AlignmentFlag.AlignLeft)
+                self.group_bar.addWidget(self.return_to_channel,0,1)
             for button in (*self.group_buttons.values(),self.new_group_button):
                 self.group_chips.removeWidget(button)
                 button.hide()
             for i,slot in enumerate(slots):
                 button=self.group_buttons[slot]
-                self.group_chips.addWidget(button,i//2,i%2)
+                self.group_chips.addWidget(button,i//columns,i%columns)
                 button.show()
-            self.group_chips.addWidget(self.new_group_button,len(slots)//2,len(slots)%2)
+            self.group_chips.addWidget(self.new_group_button,len(slots)//columns,len(slots)%columns)
             self.new_group_button.show()
-            self.group_chips.setColumnStretch(0,1);self.group_chips.setColumnStretch(1,1)
         for slot,button in self.group_buttons.items():
-            name=self.group_names[slot-1].replace("&","&&")
-            if button.text()!=name:button.setText(name)
+            name=self.group_names[slot-1]
+            display=button.fontMetrics().elidedText(name,Qt.TextElideMode.ElideRight,185).replace("&","&&")
+            if button.text()!=display:button.setText(display)
+            button.setToolTip(name)
+            button.setAccessibleName(name)
             button.setChecked(self.group_editor_active and slot==self.slot)
             button.setEnabled(self.pending is None)
         self.new_group_button.setEnabled(self.pending is None and bool(self._free_slots()))
@@ -970,9 +996,11 @@ class CaseLayoutPanel(QWidget):
 
     def _update_swatches(self):
         for i,button in enumerate(self.swatches):
-            color=QColor(*self.colors[i]);fg="#0c1821" if color.lightness()>135 else "#ffffff"
+            color=QColor(*self.colors[i])
             button.setText(f"{i+1} · {color.name().upper()}")
-            button.setStyleSheet(f"QPushButton {{background:{color.name()};color:{fg};font-weight:600;}}")
+            # Keep the actual two protocol colors editable without turning
+            # the entire settings row into two oversized saturated blocks.
+            button.setStyleSheet(f"QPushButton {{border-left:14px solid {color.name()};text-align:left;}}")
 
     def _reset_positions(self):
         self.loading=True
