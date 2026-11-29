@@ -723,6 +723,24 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertNotIn("LED · команду надіслано", shell.argb_owner.text())
             self.assertIn("невідомий", shell.argb_owner.text())
 
+    def test_studio_selection_does_not_redirect_active_stream(self):
+        from unittest.mock import patch
+        shell=self.window.dashboard
+        shell.set_connected(True,"COM5")
+        shell.set_channel_mask(255)
+        self.window.led_counts=[24]*8
+        shell.sync_zone(0)
+        studio=shell.studio
+        with patch.object(self.window,"port",object()), patch.object(self.window,"queue_rgb",return_value=True) as queue:
+            studio.start()
+            studio.timer.stop()
+            shell.sync_zone(5)
+            studio.mode.setCurrentIndex((studio.mode.currentIndex()+1)%studio.mode.count())
+            studio._tick()
+            self.assertEqual(queue.call_args.args[0],1)
+            self.assertEqual(studio.active_config["channels"],[1])
+            studio.stop()
+
     def test_argb_effect_scope_all_uses_only_visible_physical_channels(self):
         from unittest.mock import patch
         shell=self.window.dashboard

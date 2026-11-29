@@ -79,13 +79,9 @@ class ProfileOperation(QObject):
 
     def host(self,wire=None):
         s=self.shell
-        if s.studio.active:
-            panel=s.studio
-            return dict(kind="studio",mode=panel.mode.currentText(),
-                        colors=[list(x) for x in panel.colors],brightness=panel.brightness.value(),
-                        speed=panel.speed.value(),all_zones=panel.scope_all.isChecked(),
-                        channel=s.zone_box.currentData())
-        if s.temperature_argb.active:return {"kind":"temperature"}
+        if s.studio.active and s.studio.active_config:
+            return copy.deepcopy(s.studio.active_config)
+        if s.temperature_argb.active:return {"kind":"temperature","channels":list(s.temperature_argb._stream_targets)}
         if s.native_checkbox.isChecked():return {"kind":"sdk"}
         if self.controller.bridge_checkbox.isChecked():return {"kind":"e131"}
         if wire and any(k[0]=="rgb" and v["mode"]==3 for k,v in wire.values.items()):
@@ -169,9 +165,7 @@ class ProfileOperation(QObject):
             hardware=self.shell.hardware_channel_mask
             keys={("rgb",ch) for ch in range(1,9) if hardware&(1<<(ch-1))}
             self.tasks.append(("ARGBSTATE?",keys|{("rgb_end",0)}))
-            desired=self.expected if phase=="verify" else self.requested
-            self.with_temp=cap["temperature"] and (self.host()["kind"]=="temperature" or
-                isinstance(desired,dict) and any(r and r.get("temperature") is not None for r in desired.get("channels",[])))
+            self.with_temp=cap["temperature"]
         self.next_read()
 
     def next_read(self):
@@ -354,8 +348,8 @@ class ProfileOperation(QObject):
                 panel.brightness.setValue(host["brightness"]);panel.speed.setValue(host["speed"])
                 panel.scope_all.setChecked(host["all_zones"])
                 if host["channel"] in self.targets:s.sync_zone(host["channel"]-1)
-                panel.start()
-            elif kind=="temperature":s.temperature_argb.start()
+                panel.start(channels=host.get("channels"))
+            elif kind=="temperature":s.temperature_argb.start(channels=host.get("channels"))
             elif kind=="sdk":s.native_checkbox.setChecked(True)
             elif kind=="e131":c.bridge_checkbox.setChecked(True)
         c.settings.sync()

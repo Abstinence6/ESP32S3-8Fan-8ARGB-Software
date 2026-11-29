@@ -172,6 +172,13 @@ def validate_snapshot(kind,data):
             if not isinstance(host,dict) or host.get("kind") not in ("none","sdk","e131","temperature","studio","unmanaged"):
                 raise ValueError("Невідомий власник RGB-потоку")
             result["host"]=studio(host) if host["kind"]=="studio" else {"kind":host["kind"]}
+            if host["kind"] in ("studio","temperature") and "channels" in host:
+                channels=host["channels"]
+                if not isinstance(channels,list) or not channels or len(channels)>8:
+                    raise ValueError("Некоректні цілі RGB-потоку")
+                channels=[integer(ch,1,8) for ch in channels]
+                if len(set(channels))!=len(channels):raise ValueError("Повторені цілі RGB-потоку")
+                result["host"]["channels"]=channels
             if host["kind"]=="studio" and len(result["host"]["colors"])!=2:raise ValueError("Потрібно два кольори Studio")
             slots=data["reactive_slots"]
             if not isinstance(slots,list) or len(slots)!=8:raise ValueError("Потрібно 8 слотів RFX")
@@ -473,4 +480,7 @@ def profile_matches(kind,expected,actual,targets):
     for a,b in zip(want["groups"],got["groups"]):
         if a and not a["config"]["channels"] and b and not b["active"] and not b["config"]["boot"]:continue
         if a!=b:return False
-    return want["host"]==got["host"] and want["reactive_slots"]==got["reactive_slots"] and want["audio_capture"]==got["audio_capture"]
+    expected_host=copy.deepcopy(want["host"])
+    actual_host=copy.deepcopy(got["host"])
+    if "channels" not in expected_host:actual_host.pop("channels",None)
+    return expected_host==actual_host and want["reactive_slots"]==got["reactive_slots"] and want["audio_capture"]==got["audio_capture"]

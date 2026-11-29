@@ -2034,6 +2034,9 @@ class DashboardShell(QWidget):
             self.argb_effect_panels[key] = panel
             control.addWidget(panel)
         self.studio = ArgbStudioPanel(self.controller)
+        self.studio.scope_all.hide()
+        self.scope_all.toggled.connect(self.studio.scope_all.setChecked)
+        self.studio.scope_all.toggled.connect(self.scope_all.setChecked)
         self.scene_box.addItem("Власний ефект (Studio)", "studio")
         self.argb_effect_panels["studio"] = self.studio
         control.addWidget(self.studio)
@@ -2808,7 +2811,7 @@ class DashboardShell(QWidget):
             panel.setVisible(bool(self.argb_installed_mask) and family == key)
         self.static_panel.setVisible(family=="static")
         basic=family=="static" or family.startswith("preset:")
-        scoped=basic or family in ("native","sensors","audio","temperature")
+        scoped=basic or family in ("native","sensors","audio","temperature","studio")
         for control in (self.scope_one,self.scope_all,self.argb_scene_target):
             control.setVisible(bool(scoped))
         self.argb_apply_button.setVisible(bool(basic))

@@ -28,6 +28,7 @@ class ArgbStudioPanel(QGroupBox):
         self.controller = controller
         self.colors = ((20, 160, 255), (255, 50, 140))
         self.active = False
+        self.active_config=None
         self.started = 0.0
         self.next_zone = 1
         layout = QVBoxLayout(self)
@@ -87,47 +88,53 @@ class ArgbStudioPanel(QGroupBox):
             colors[index] = (chosen.red(), chosen.green(), chosen.blue())
             self.colors = tuple(colors)
 
-    def start(self) -> None:
+    def start(self, *, channels=None) -> None:
         if not self.controller.port or not self.controller.led_counts:
-            QMessageBox.warning(self, "ARGB Studio",
-                                "Підключи ESP32 та дочекайся LEDCOUNTS")
+            QMessageBox.warning(self,"ARGB Studio","Підключи ESP32 та дочекайся LEDCOUNTS")
             return
-        self.controller.stop_host_argb(except_source="studio")
-        self.started = time.monotonic()
-        self.next_zone = 1
-        self.active = True
+        shell=self.controller.dashboard
+        channels=tuple(shell.argb_targets(self.scope_all.isChecked()) if channels is None else channels)
+        if not channels or any(not shell.is_argb_available(ch) for ch in channels):
+            self.status.setText("Немає доступних цільових зон")
+            return
+        config=dict(kind="studio",mode=self.mode.currentText(),colors=[list(x) for x in self.colors],
+                    brightness=self.brightness.value(),speed=self.speed.value(),
+                    all_zones=self.scope_all.isChecked(),channel=shell.zone_box.currentData(),
+                    channels=list(channels))
+        self.controller.stop_host_argb()
+        self.active_config=config
+        self.started=time.monotonic()
+        self.next_zone=channels[0]
+        self.active=True
         self.timer.start()
-        self.status.setText("Активний · RGB кадри")
+        self.status.setText("Активний · ARGB "+", ".join(f"{ch:02d}" for ch in channels))
 
     def stop(self) -> None:
         self.timer.stop()
-        self.active = False
+        self.active=False
+        self.active_config=None
         self.status.setText("Зупинено · останній кадр залишається на стрічці")
 
     def _tick(self) -> None:
-        if not self.active or not self.controller.port or not self.controller.led_counts:
-            self.stop()
-            return
-        if self.controller.bridge_checkbox.isChecked():  # external OpenRGB owns LEDs
-            self.stop()
-            return
-        channels = self.controller.dashboard.argb_targets(self.scope_all.isChecked())
+        if not self.active or not self.active_config or not self.controller.port or not self.controller.led_counts:
+            self.stop();return
+        if self.controller.bridge_checkbox.isChecked():
+            self.stop();return
+        cfg=self.active_config
+        hardware=self.controller.dashboard.hardware_channel_mask
+        channels=[ch for ch in cfg["channels"] if hardware&(1<<(ch-1))]
         if not channels:
-            self.stop()
-            return
-        channel = next((ch for ch in channels if ch >= self.next_zone), channels[0]) if self.scope_all.isChecked() else channels[0]
-        if self.scope_all.isChecked():
-            self.next_zone = channel % 8 + 1
-        count = min(170, self.controller.led_counts[channel - 1])
+            self.stop();return
+        channel=next((ch for ch in channels if ch>=self.next_zone),channels[0])
+        self.next_zone=channel%8+1
+        count=min(170,self.controller.led_counts[channel-1])
         try:
-            frame = render_effect(
-                self.mode.currentText(), count, time.monotonic() - self.started,
-                *self.colors, self.brightness.value(), self.speed.value() / 50.0,
-            )
-            packet = encode_rgb_frame(channel, frame)
-            if not self.controller.queue_rgb(channel, packet, source="Студія ARGB"):
+            frame=render_effect(cfg["mode"],count,time.monotonic()-self.started,
+                                *cfg["colors"],cfg["brightness"],cfg["speed"]/50.0)
+            packet=encode_rgb_frame(channel,frame)
+            if not self.controller.queue_rgb(channel,packet,source="Студія ARGB"):
                 raise IOError("ARGB queue rejected frame")
-        except (ValueError, OSError) as exc:
+        except (ValueError,OSError) as exc:
             self.stop()
             self.controller.log(f"ARGB Studio: {exc}")
             self.controller.disconnect()
