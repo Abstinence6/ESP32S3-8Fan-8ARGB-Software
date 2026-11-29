@@ -1518,7 +1518,7 @@ class DashboardShell(QWidget):
         hardware_page.setLayout(self._fan_hardware_slot)
         self._fan_hardware_slot.setContentsMargins(0, 10, 0, 0)
         self._fan_hardware_slot.setSpacing(10)
-        self._fan_hardware_slot.addWidget(_label("Тип підключення вибраного FAN", "labelTitle", True))
+        # The per-channel table is the primary hardware editor.
         self._fan_hardware_slot.addWidget(self.controller.type_box)
         if type_apply is not None:
             self._fan_hardware_slot.addWidget(type_apply)
@@ -2584,8 +2584,10 @@ class DashboardShell(QWidget):
             if idx<0:continue
             self._sensor_mapping_drafts.pop(ch,None)
             c._inline_source_drafts.pop(ch,None)
-            source.setCurrentIndex(idx)
-            c.source_changed(ch)
+            if idx==source.currentIndex():
+                c.source_changed(ch)
+            else:
+                source.setCurrentIndex(idx)
         c.settings.sync()
         self.refresh_sensor_mapping()
 
@@ -2636,11 +2638,11 @@ class DashboardShell(QWidget):
         # instead of duplicating widgets or retaining two channel selectors.
         self.fan_hardware_toggle = self._expandable_panel(
             self._fan_hardware_slot, "Параметри FAN / TACH",
-            self.device_settings.fan_box, expanded=True
+            self.device_settings.fan_box, expanded=False
         )
         self.argb_hardware_toggle = self._expandable_panel(
             self._argb_hardware_slot, "Параметри стрічки · вибрана ARGB-зона",
-            self.device_settings.rgb_box, expanded=True
+            self.device_settings.rgb_box, expanded=False
         )
         self.controller.fan_box.currentIndexChanged.connect(
             self.device_settings.fan_zone.setCurrentIndex

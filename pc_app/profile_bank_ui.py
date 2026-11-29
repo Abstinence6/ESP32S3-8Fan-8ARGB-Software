@@ -306,6 +306,8 @@ class ProfileOperation(QObject):
                 idx=box.findData(row["source"])
                 if idx<0:
                     box.addItem("Датчик: "+row["source"],row["source"]);idx=box.count()-1
+                c._inline_source_drafts.pop(ch,None)
+                s._sensor_mapping_drafts.pop(ch,None)
                 box.setCurrentIndex(idx);c.source_changed(ch)
                 c.curves[ch]=[tuple(p) for p in row["curve"]]
                 c.secondary_curves[ch]=[tuple(p) for p in row["curve2"]]
@@ -348,8 +350,8 @@ class ProfileOperation(QObject):
                 panel.brightness.setValue(host["brightness"]);panel.speed.setValue(host["speed"])
                 panel.scope_all.setChecked(host["all_zones"])
                 if host["channel"] in self.targets:s.sync_zone(host["channel"]-1)
-                panel.start(channels=host.get("channels"))
-            elif kind=="temperature":s.temperature_argb.start(channels=host.get("channels"))
+                panel.start(channels=host.get("channels") or [ch for ch in self.targets if data["channels"][ch-1]["mode"]=="external"])
+            elif kind=="temperature":s.temperature_argb.start(channels=host.get("channels") or [ch for ch in self.targets if data["channels"][ch-1]["mode"]=="external"])
             elif kind=="sdk":s.native_checkbox.setChecked(True)
             elif kind=="e131":c.bridge_checkbox.setChecked(True)
         c.settings.sync()
@@ -393,17 +395,33 @@ class ProfileOperation(QObject):
         if self.busy:self.fail("ESP32 відключено; перевір стан після підключення")
 
     def dirty(self,selector):
-        if not selector.baseline or not self.shell.is_connected:return False
+        if not selector.baseline:return None
+        if not self.shell.is_connected:return None
         targets=selector._targets()
-        if not targets:return False
+        if not targets:return None
+        baseline=selector.baseline
+        c=self.controller;s=self.shell
+        if any(baseline["channels"][ch-1] is None for ch in targets):return True
+        if selector.kind=="fan":
+            local=self.local_fan(targets)
+            if local["smoothing"]!=baseline["smoothing"]:return True
+            for ch in targets:
+                row=baseline["channels"][ch-1]
+                if any(row[key]!=value for key,value in local[ch].items()):return True
+                for secondary,key,curves in ((False,"curve",c.curves),(True,"curve2",c.secondary_curves)):
+                    if (ch,secondary) in c._curve_dirty and [list(p) for p in curves[ch]]!=row[key]:return True
+                if any(drafts.get(ch,row["source"])!=row["source"] for drafts in
+                       (getattr(c,"_inline_source_drafts",{}),getattr(s,"_sensor_mapping_drafts",{}))):return True
+        else:
+            if list(s.reactive_argb.host_slots)!=baseline["reactive_slots"]:return True
+            if s.audio_reactive.capture.isChecked()!=baseline["audio_capture"]:return True
         try:
             with_temp=selector.kind=="rgb" and any(r and r.get("temperature") is not None for r in selector.baseline["channels"])
             actual=self.capture(selector.kind,self.cache,targets,with_temp)
             return not profile_matches(selector.kind,selector.baseline,actual,targets)
         except (ValueError,KeyError,TypeError,AttributeError,IndexError):
-            # A new effect may be selected before its configuration readback;
-            # do not certify a match, but do not invent missing parameters.
-            return False
+            # No false clean indicator when controller evidence is incomplete.
+            return None
 
 
 class GlobalProfileSelector(QWidget):
@@ -469,7 +487,9 @@ class GlobalProfileSelector(QWidget):
         if index<0:return
         base=self.builtins.get(self.current[1],self.current[1]) if self.current[0]=="builtin" else self.current[1]
         op=getattr(self.shell,"profile_operation",None)
-        label=base+(" *" if op is not None and not op.busy and op.dirty(self) else "")
+        dirty=op.dirty(self) if op is not None and not op.busy else None
+        label=base+(" *" if dirty is True else " ?" if dirty is None else "")
+        self.combo.setToolTip("Є зміни" if dirty is True else "Стан профілю ще не підтверджено зчитуванням" if dirty is None else "Профіль відповідає зчитаним параметрам")
         if self.combo.itemText(index)!=label:self.combo.setItemText(index,label)
 
     def _store(self):

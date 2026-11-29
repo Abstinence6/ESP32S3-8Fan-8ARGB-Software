@@ -2532,8 +2532,10 @@ class FanArgbWindow(QMainWindow):
         index=box.findData(self.fan_source_draft.currentData())
         if index<0:return
         self._inline_source_drafts.pop(self.current_fan,None)
-        box.setCurrentIndex(index)
-        self.source_changed(self.current_fan)
+        if index==box.currentIndex():
+            self.source_changed(self.current_fan)
+        else:
+            box.setCurrentIndex(index)
         self.settings.sync()
         self.dashboard.fan_curve_status.setText("Джерело температури збережено на ПК")
 

@@ -1380,24 +1380,33 @@ class DashboardSmokeTests(unittest.TestCase):
         self.window.show()
         shell.open_fan(1)
         box1, box4 = self.window.source_boxes[0], self.window.source_boxes[3]
-        self.assertTrue(box1.isVisible())
+        draft=self.window.fan_source_draft
+        box1.setCurrentIndex(box1.findData(MAX_ALL))
+        box4.setCurrentIndex(box4.findData(MAX_ALL))
+        self.assertTrue(draft.isVisible())
+        self.assertFalse(box1.isVisible())
         self.assertFalse(box4.isVisible())
         with patch.object(self.window.settings, "setValue") as save, patch.object(self.window, "send") as send:
-            box1.setCurrentIndex(box1.findData(MAX_ALL))
-            box4.setCurrentIndex(box4.findData(MAX_ALL))
-            save.reset_mock()
             shell.fan_channel_buttons[4].click()
-            self.assertFalse(box1.isVisible())
-            self.assertTrue(box4.isVisible())
+            idx=draft.findData(GROUP_MAX)
+            draft.setCurrentIndex(idx)
+            draft.activated.emit(idx)
+            self.assertEqual(box4.currentData(),MAX_ALL)
             save.assert_not_called()
-            box4.setCurrentIndex(box4.findData(GROUP_MAX))
+            self.window.source_save_button.click()
+            self.assertEqual(box4.currentData(),GROUP_MAX)
             shell.fan_channel_buttons[1].click()
-            self.assertEqual(box1.currentData(), MAX_ALL)
-            box1.setCurrentIndex(box1.findData(GROUP_AVG))
-            self.assertEqual([entry.args for entry in save.call_args_list],
+            self.assertEqual(box1.currentData(),MAX_ALL)
+            idx=draft.findData(GROUP_AVG)
+            draft.setCurrentIndex(idx)
+            draft.activated.emit(idx)
+            self.assertEqual(box1.currentData(),MAX_ALL)
+            self.window.source_save_button.click()
+            self.assertEqual(box1.currentData(),GROUP_AVG)
+            self.assertEqual([entry.args for entry in save.call_args_list if entry.args[0] in ("source1","source4")],
                              [("source4", GROUP_MAX), ("source1", GROUP_AVG)])
             send.assert_not_called()
-        self.assertEqual(box4.currentData(), GROUP_MAX)
+        self.assertEqual(box4.currentData(),GROUP_MAX)
 
     def test_curve_operating_point_separates_reported_duty_and_draft_model(self):
         from unittest.mock import patch

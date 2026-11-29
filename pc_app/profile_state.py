@@ -384,6 +384,8 @@ def rgb_plan(current,desired,targets,cap):
         merged["channels"][ch-1]=copy.deepcopy(want["channels"][ch-1])
         merged["reactive_slots"][ch-1]=want["reactive_slots"][ch-1]
     if want["host"]["kind"]=="unmanaged":raise ValueError("Невідомий зовнішній потік неможливо відновити з профілю")
+    if any(ch not in targets for ch in want["host"].get("channels",[])):
+        raise ValueError("Профіль потоку містить приховані або недоступні канали")
     merged["host"]=copy.deepcopy(want["host"])
     merged["audio_capture"]=want["audio_capture"]
     changed=[]
