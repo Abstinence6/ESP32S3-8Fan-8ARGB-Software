@@ -132,7 +132,7 @@ class DashboardSmokeTests(unittest.TestCase):
         shell = self.window.dashboard
         panel = shell.device_settings
         self.assertEqual([panel.tabs.tabText(i) for i in range(panel.tabs.count())],
-                         ["Wi-Fi", "MQTT / HA"])
+                         ["Wi-Fi", "MQTT / HA", "GPIO", "CPU/GPU Power"])
         self.assertTrue(shell.fan_control_panel.isAncestorOf(panel.fan_ppr))
         self.assertTrue(shell.stack.widget(shell.page_index["argb"])
                         .isAncestorOf(panel.rgb_count))
@@ -1754,26 +1754,51 @@ class DashboardSmokeTests(unittest.TestCase):
             self.window.port=None
             panel.set_supported(False)
 
-    def test_ota_dialog_pairs_explicitly_and_keeps_key_out_of_settings(self):
+    def test_ota_dialog_prepares_without_manual_key_and_stores_only_after_ack(self):
+        from types import SimpleNamespace
         from unittest.mock import patch
+        from PySide6.QtWidgets import QLineEdit, QMessageBox
+        from ota_credentials import SETTING
         panel = self.window.dashboard.maintenance_panel
-        with patch.object(self.window, "send", return_value=True) as send:
+        settings = self.window.settings
+        key = "12" * 32
+        protected = "encrypted-by-windows"
+        with patch.object(self.window, "send", return_value=True) as send, \
+             patch("lan_ota_ui.secrets.token_hex", return_value=key), \
+             patch("lan_ota_ui.protect", return_value=protected), \
+             patch("lan_ota_ui.unprotect", return_value=key):
             panel.open_ota()
             dialog = panel.ota_dialog
-            send.assert_not_called()
-            dialog.generate()
-            key = dialog.key.text()
-            self.assertEqual(len(key), 64)
+            self.assertEqual(dialog.findChildren(QLineEdit), [dialog.ip])
             send.assert_not_called()
             dialog.provision()
-            send.assert_any_call("OTA KEY " + key)
-            send.assert_any_call("OTA?")
-            self.window.handle_line("OTA READY=1 ENABLED=1 TARGET=FANARGB-OTA-V1:N16R8-R2-DC IP=192.168.1.9 PORT=8765 ACTIVE=65536")
+            send.assert_not_called()  # USB is mandatory for provisioning
+            with patch.object(self.window, "port", SimpleNamespace(is_lan=False)):
+                dialog.provision()
+                send.assert_called_once_with("OTA KEY " + key)
+                self.assertFalse(settings.value(SETTING, ""))
+                self.assertFalse(dialog.upload.isEnabled())
+                self.window.handle_line("OK OTA_KEY")
+                send.assert_any_call("OTA?")
+                self.assertEqual(settings.value(SETTING), protected)
+                self.assertTrue(dialog.upload.isEnabled())
+                self.window.handle_line("OTA READY=1 ENABLED=1 TARGET=FANARGB-OTA-V1:N16R8-R2-DC IP=192.168.1.9 PORT=8765 ACTIVE=65536")
             self.assertEqual(dialog.ip.text(), "192.168.1.9")
-            self.assertFalse(any(key in str(self.window.settings.value(k))
-                                 for k in self.window.settings.allKeys()))
+            self.assertFalse(any(key in str(settings.value(k)) for k in settings.allKeys()))
+            dialog.path = "firmware.bin"
+            with patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Yes), \
+                 patch("lan_ota_ui.OtaWorker") as worker:
+                dialog.start(False)
+                worker.assert_called_once_with("192.168.1.9", key, "firmware.bin", panel)
+                worker.return_value.start.assert_called_once()
+                panel.worker = None
+                dialog._ota_finished(True, "OK")
+            with patch.object(self.window, "port", SimpleNamespace(is_lan=False)):
+                dialog.disable()
+                self.assertEqual(settings.value(SETTING), protected)
+                self.window.handle_line("OK OTA_KEY")
+            self.assertFalse(settings.value(SETTING, ""))
             dialog.reject()
-            self.assertFalse(dialog.key.text())
 
     def test_safe_pid_autotune_requires_verified_esp_reply(self):
         from main import time
@@ -2116,7 +2141,7 @@ class DashboardSmokeTests(unittest.TestCase):
 
     def test_esp32_tabs_preserve_safe_readback_and_password_masking(self):
         panel = self.window.dashboard.device_settings
-        self.assertEqual(panel.tabs.count(), 2)
+        self.assertEqual(panel.tabs.count(), 4)
         self.assertFalse(panel.tabs.tabBar().drawBase())
         self.assertTrue(panel.select_tab("mqtt"))
         self.assertFalse(panel.select_tab("unsupported"))
@@ -2226,7 +2251,7 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertTrue(shell.fan_control_tabs.widget(1).isAncestorOf(panel.fan_ppr))
         self.assertTrue(shell.fan_control_tabs.widget(1).isAncestorOf(self.window.type_box))
         self.assertIn("усі вентилятори", panel.fan_pwm_box.title().lower())
-        self.assertEqual(panel.tabs.count(), 2)
+        self.assertEqual(panel.tabs.count(), 4)
         sent = []
         self.window.send = lambda command: sent.append(command) or True
         shell.set_connected(True, "COM7")
@@ -2595,6 +2620,8 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertTrue(window.sensor_table.isVisible())
             status = shell.hardware_sensor.status
             self.assertTrue(status.isVisible())
+            scroller.ensureWidgetVisible(status)
+            self.app.processEvents()
             self.assertTrue(viewport.rect().contains(
                 status.mapTo(viewport, status.rect().bottomRight())
             ))

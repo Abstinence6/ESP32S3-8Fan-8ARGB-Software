@@ -12,16 +12,22 @@ A new image must be a compatible application BIN.
    the active application slot and existing partition map are verified. A full
    flash at address 0 erases NVS; save settings first.
 2. Configure Wi-Fi through the existing USB settings. In Service → OTA through
-   Wi-Fi, generate a random 32-byte key (64 hex characters), copy it into a
-   password manager, and explicitly provision it over USB. No OTA listener is
-   created on fresh NVS. The key is not sent over the network or printed in
-   responses. `OTA KEY OFF` over USB disables the listener; `OTA?` reports
-   support, IP, port and target. Do not put keys into command history/logs.
-3. From a separate computer on the trusted LAN, choose the verified application
-   BIN (release downloader supports extracting the app from the existing
-   firmware ZIP) and enter the IP and key. The Windows app requires explicit
-   confirmation of isolated/PC-off maintenance and physical fail-ON. A matching
-   official GitHub release is still user-selected; no silent updates occur.
+   Wi-Fi, click **Prepare OTA over USB** (Підготувати OTA через USB) once.
+   The desktop generates a random 32-byte key, provisions it over USB, and
+   stores only a Windows-user DPAPI-encrypted credential after ESP32 ACK.
+   No manual key entry or clipboard step is needed. No OTA listener is created
+   on fresh NVS. The key is not sent over the network, included in portable
+   backups or printed in responses. `OTA KEY OFF` over USB disables the
+   listener and removes the local credential after ACK; `OTA?` reports support,
+   IP, port and target. Preparing OTA again rotates the previous key.
+3. On the same Windows account and PC, choose the verified application BIN
+   (release downloader supports extracting the app from the existing firmware
+   ZIP) and enter the IP. The app uses the protected credential automatically.
+   One paired controller is supported per app configuration; re-pair via USB
+   after NVS reset, moving to a different Windows user/PC or switching controllers.
+   Explicit confirmation of isolated/PC-off maintenance and physical fail-ON
+   remains required. A matching official GitHub release is still user-selected;
+   no silent updates occur.
 4. The controller accepts a short-lived random challenge and HMAC-SHA256 over
    operation, target, length and SHA256 of the exact image. The authenticated
    request is one-use. The SHA, build marker and ESP image validation must all

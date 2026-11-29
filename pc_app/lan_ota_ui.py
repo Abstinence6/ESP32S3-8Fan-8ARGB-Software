@@ -1,15 +1,17 @@
-"""Explicit OTA pairing and update dialog; key is kept only in memory."""
+"""Explicit authenticated OTA, without manual credential entry."""
 from __future__ import annotations
 import secrets
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import QSettings, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QDialog, QDialogButtonBox, QFormLayout, QLabel, QLineEdit, QPushButton,
-    QMessageBox, QFileDialog, QHBoxLayout, QVBoxLayout, QApplication,
+    QMessageBox, QFileDialog, QHBoxLayout, QVBoxLayout,
 )
 try:
-    from .lan_ota import address, key_bytes, perform
+    from .lan_ota import address, perform
+    from .ota_credentials import SETTING, protect, unprotect
 except ImportError:
-    from lan_ota import address, key_bytes, perform
+    from lan_ota import address, perform
+    from ota_credentials import SETTING, protect, unprotect
 
 
 class OtaWorker(QThread):
@@ -37,26 +39,30 @@ class OtaDialog(QDialog):
         self.controller = panel.controller
         self.setWindowTitle("ESP32 · OTA через Wi-Fi")
         self.path = ""
+        self._pending = None
+        self._pair_timer = QTimer(self)
+        self._pair_timer.setSingleShot(True)
+        self._pair_timer.timeout.connect(self._pair_timeout)
         layout = QVBoxLayout(self)
         note = QLabel("N16R8 Native USB: тільки application firmware.bin, не FULL. "
-                      "Один раз встанови випадковий ключ через USB, збережи його у своєму менеджері паролів. "
-                      "Подальші оновлення — через локальну мережу, USB не потрібен. "
+                      "Одноразово підготуй OTA через USB. Windows автоматично збереже "
+                      "захищені дані доступу для одного контролера. Надалі достатньо "
+                      "IPv4 та BIN; після скидання NVS або зміни контролера повтори підготовку. "
                       "Автоматичний bootloader rollback не гарантований.")
         note.setWordWrap(True)
         layout.addWidget(note)
         form = QFormLayout()
         self.ip = QLineEdit(str(self.controller.settings.value("otaLanIp", "")))
-        self.key = QLineEdit()
-        self.key.setEchoMode(QLineEdit.EchoMode.Password)
         form.addRow("IPv4 ESP32:", self.ip)
-        form.addRow("Ключ (64 hex):", self.key)
         layout.addLayout(form)
         row = QHBoxLayout()
-        for label, fn in (("Новий ключ", self.generate), ("Копіювати ключ", self.copy_key),
-                          ("Зберегти ключ через USB", self.provision), ("Вимкнути OTA (USB)", self.disable)):
-            button = QPushButton(label)
-            button.clicked.connect(fn)
-            row.addWidget(button)
+        self.pair_button = QPushButton("Підготувати OTA через USB")
+        self.pair_button.clicked.connect(self.provision)
+        row.addWidget(self.pair_button)
+        self.disable_button = QPushButton("Вимкнути OTA (USB)")
+        self.disable_button.clicked.connect(self.disable)
+        row.addWidget(self.disable_button)
+        row.addStretch(1)
         layout.addLayout(row)
         self.file = QLabel("OTA BIN не вибрано")
         self.file.setWordWrap(True)
@@ -72,7 +78,10 @@ class OtaDialog(QDialog):
         row2.addWidget(self.upload)
         row2.addWidget(self.rollback)
         layout.addLayout(row2)
-        self.status = QLabel("Для USB-парування спочатку підключи ESP32.")
+        self.status = QLabel(
+            "OTA підготовлено на цьому ПК." if self.controller.settings.value(SETTING, "")
+            else "Для першого OTA підключи ESP32 через USB і натисни «Підготувати OTA через USB»."
+        )
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         footer = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
@@ -86,37 +95,95 @@ class OtaDialog(QDialog):
             self.path = self.panel.firmware_path
             self.file.setText(self.path)
 
-    def generate(self):
-        self.key.setText(secrets.token_hex(32))
+    def _usb_ready(self):
+        port = self.controller.port
+        if not port or getattr(port, "is_lan", False):
+            self.status.setText("Для підготовки або вимкнення OTA потрібне USB-підключення.")
+            return False
+        if self._pending is not None or (self.panel.worker is not None and self.panel.worker.isRunning()):
+            return False
+        return True
 
-    def copy_key(self):
-        try:
-            key_bytes(self.key.text().strip())
-        except ValueError as exc:
-            self.status.setText(str(exc))
-            return
-        QApplication.clipboard().setText(self.key.text().strip())
-        self.status.setText("Ключ скопійовано. Збережи його в безпечному місці.")
+    def _pair_busy(self, busy):
+        for button in (self.pair_button, self.disable_button, self.upload, self.rollback):
+            button.setEnabled(not busy)
+        if busy:
+            self._pair_timer.start(5000)
+        else:
+            self._pair_timer.stop()
+
+    def _pair_timeout(self):
+        self._pending = None
+        self._pair_busy(False)
+        self.status.setText("ESP32 не підтвердив зміни. Перевір USB і повтори підготовку OTA.")
 
     def provision(self):
-        if getattr(self.controller.port,"is_lan",False):
-            self.status.setText("Парування OTA потребує USB");return
-        key = self.key.text().strip().lower()
-        try:
-            key_bytes(key)
-        except ValueError as exc:
-            self.status.setText(str(exc))
+        if not self._usb_ready():
             return
-        if self.controller.send("OTA KEY " + key):
-            self.controller.send("OTA?")
-            self.status.setText("Ключ надіслано через USB; перевір підтвердження ESP32.")
-        else:
-            self.status.setText("Потрібне підключення USB.")
+        try:
+            key = secrets.token_hex(32)
+            protected = protect(key)
+        except (ValueError, OSError):
+            self.status.setText("Не вдалося захистити дані OTA у Windows. Налаштування ESP32 не змінено.")
+            return
+        # Generate and protect before sending, persist only after ESP32 ACK.
+        self._pending = ("pair", protected)
+        self._pair_busy(True)
+        self.status.setText("Підготовка OTA через USB…")
+        if not self.controller.send("OTA KEY " + key):
+            self._pair_timeout()
 
     def disable(self):
-        if self.controller.send("OTA KEY OFF"):
-            self.controller.send("OTA?")
-            self.status.setText("Команду вимкнення надіслано; перевір підтвердження ESP32.")
+        if not self._usb_ready():
+            return
+        self._pending = ("off", "")
+        self._pair_busy(True)
+        self.status.setText("Вимкнення OTA через USB…")
+        if not self.controller.send("OTA KEY OFF"):
+            self._pair_timeout()
+
+    def handle_line(self, line):
+        if line == "OK OTA_KEY":
+            if self._pending is None:
+                return
+            operation, protected = self._pending
+            self._pending = None
+            self._pair_busy(False)
+            settings = self.controller.settings
+            if operation == "pair":
+                settings.setValue(SETTING, protected)
+            else:
+                settings.remove(SETTING)
+            settings.sync()
+            if settings.status() != QSettings.Status.NoError:
+                self.status.setText("Windows не зберіг стан OTA. Повтори підготовку через USB.")
+            else:
+                self.status.setText(
+                    "OTA підготовлено. Тепер USB не потрібен." if operation == "pair"
+                    else "OTA вимкнено."
+                )
+                self.controller.send("OTA?")
+            return
+        if line.startswith("ERR OTA"):
+            if self._pending is not None:
+                self._pending = None
+                self._pair_busy(False)
+            self.status.setText("ESP32 відхилив налаштування OTA.")
+            return
+        if line.startswith("OTA "):
+            fields = dict(x.split("=", 1) for x in line.split() if "=" in x)
+            if fields.get("IP") not in (None, "-"):
+                self.ip.setText(fields["IP"])
+            if self._pending is not None:
+                return
+            if fields.get("READY") != "1":
+                self.status.setText("OTA недоступне у поточній прошивці.")
+            elif fields.get("ENABLED") == "1" and self.controller.settings.value(SETTING, ""):
+                self.status.setText("OTA активне · дані доступу збережено у Windows.")
+            elif fields.get("ENABLED") == "1":
+                self.status.setText("OTA активне · підготуй доступ на цьому ПК через USB.")
+            else:
+                self.status.setText("OTA вимкнено · підготуй через USB.")
 
     def choose(self):
         path, _ = QFileDialog.getOpenFileName(self, "OTA application BIN", "", "ESP application (*.bin)")
@@ -125,12 +192,11 @@ class OtaDialog(QDialog):
             self.file.setText(path)
 
     def start(self, rollback: bool):
-        if self.panel.worker is not None and self.panel.worker.isRunning():
+        if self._pending is not None or (self.panel.worker is not None and self.panel.worker.isRunning()):
             return
         try:
             ip = address(self.ip.text())
-            key = self.key.text().strip()
-            key_bytes(key)
+            key = unprotect(str(self.controller.settings.value(SETTING, "")))
             if not rollback and not self.path:
                 raise ValueError("Вибери application BIN")
         except ValueError as exc:
@@ -147,6 +213,8 @@ class OtaDialog(QDialog):
         self.controller.settings.setValue("otaLanIp", ip)
         self.upload.setEnabled(False)
         self.rollback.setEnabled(False)
+        self.pair_button.setEnabled(False)
+        self.disable_button.setEnabled(False)
         self.panel.flash_button.setEnabled(False)
         self.status.setText("OTA: перевірка і передавання…")
         self.panel.worker = OtaWorker(ip, key, None if rollback else self.path, self.panel)
@@ -156,6 +224,8 @@ class OtaDialog(QDialog):
     def _ota_finished(self, ok, message):
         self.upload.setEnabled(True)
         self.rollback.setEnabled(True)
+        self.pair_button.setEnabled(True)
+        self.disable_button.setEnabled(True)
         self.panel.flash_button.setEnabled(True)
         self.status.setText(message)
         self.controller.log("OTA: " + message)
@@ -164,5 +234,7 @@ class OtaDialog(QDialog):
         if self.panel.worker is not None and self.panel.worker.isRunning():
             self.status.setText("Оновлення триває.")
             return
-        self.key.clear()
+        if self._pending is not None:
+            self.status.setText("Очікуємо підтвердження ESP32.")
+            return
         super().reject()

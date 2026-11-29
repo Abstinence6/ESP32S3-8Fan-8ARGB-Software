@@ -23,6 +23,7 @@ class BackupTests(unittest.TestCase):
             "groupWeights1": '{"gpu":1.0}',
             "mqttPassword": "secret",
             "wifiPassword": "secret2",
+            "otaCredentialDpapiV1": "protected-ota-blob",
             "sacnEnabled": True,
             "fanGroupsV1": '{"version":1,"groups":[{"name":"Front","channels":[1,2]}]}',
             "appProfileRulesV1": '{"version":1,"rules":[{"executable":"game.exe","profile":"Performance","priority":50}]}',
@@ -34,6 +35,8 @@ class BackupTests(unittest.TestCase):
         serialized = str(backup)
         self.assertNotIn("secret", serialized)
         self.assertNotIn("attacker", serialized)
+        self.assertNotIn("protected-ota-blob", serialized)
+        self.assertNotIn("otaCredentialDpapiV1", backup["settings"])
         dst = Settings()
         self.assertEqual(restore_settings(dst, backup), 7)
         self.assertEqual(dst.data["source1"], src.data["source1"])

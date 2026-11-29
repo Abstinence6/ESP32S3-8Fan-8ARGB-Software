@@ -125,11 +125,7 @@ class MaintenancePanel(QGroupBox):
             except (KeyError, ValueError):
                 self.ota_active_offset = None
         if self.ota_dialog is not None:
-            self.ota_dialog.status.setText(line)
-            if line.startswith("OTA "):
-                fields = dict(x.split("=", 1) for x in line.split() if "=" in x)
-                if fields.get("IP") not in (None, "-"):
-                    self.ota_dialog.ip.setText(fields["IP"])
+            self.ota_dialog.handle_line(line)
 
     def export_settings(self) -> None:
         path, _ = QFileDialog.getSaveFileName(
