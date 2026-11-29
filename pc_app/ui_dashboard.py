@@ -743,8 +743,8 @@ class DashboardShell(QWidget):
             chart.setBackground(panel)
             for axis_name in ("left", "bottom"):
                 axis = chart.getAxis(axis_name)
-                axis.setPen(pg.mkPen(muted))
-                axis.setTextPen(pg.mkPen(muted))
+                axis.setPen(QPen(QColor(muted)))
+                axis.setTextPen(QPen(QColor(muted)))
         if persist:
             self.controller.settings.setValue("dashboardThemeA8", self.dashboard_theme)
 
