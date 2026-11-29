@@ -307,6 +307,7 @@ class CaseLayoutPanel(QWidget):
         try: self.data=loads(str(controller.settings.value(KEY,"")))
         except (ValueError,TypeError): self.data=loads("")
         self.installed_mask=255
+        self.fan_installed_mask=255
         self.channel_names=None
         self._display_order=[]
         outer=QVBoxLayout(self)
@@ -521,7 +522,7 @@ class CaseLayoutPanel(QWidget):
             self.select_fan(selected[0].channel)
 
     def select_fan(self,ch):
-        if self.loading or not ch or not hasattr(self,"fans") or ch not in self.fans or not hasattr(self,"angle") or not self.installed_mask&(1<<(ch-1)):return
+        if self.loading or not ch or not hasattr(self,"fans") or ch not in self.fans or not hasattr(self,"angle") or not (self.installed_mask|self.fan_installed_mask)&(1<<(ch-1)):return
         self.loading=True
         self.selected=ch
         self.selection.setCurrentIndex(ch-1)
@@ -557,7 +558,7 @@ class CaseLayoutPanel(QWidget):
         ch=self.selected;channels=self._channels()
         if ch in channels:channels.remove(ch)
         else:
-            if not self.mask&(1<<(ch-1)):
+            if not self.mask&self.installed_mask&(1<<(ch-1)):
                 self.status.setText("Канал недоступний");return
             channels.append(ch)
         self._order(channels);self._changed();self.select_fan(ch)
@@ -596,15 +597,18 @@ class CaseLayoutPanel(QWidget):
             name=self.channel_names.title("ARGB",ch) if self.channel_names else f"ARGB {ch:02d}"
             number=f"{visible.index(ch)+1:02d}" if ch in visible else "—"
             n=f"{counts[ch-1]} LED" if counts and len(counts)==8 else "— LED"
-            item.setText(f"{number}    {name}    ·    {n}")
-        previous=self.add_channel.currentData()
-        self.add_channel.clear()
+            label=f"{number}    {name}    ·    {n}"
+            if item.text()!=label:item.setText(label)
+        entries=[]
         for ch in range(1,9):
             if self.mask&(1<<(ch-1)) and self.installed_mask&(1<<(ch-1)) and ch not in self._channels():
                 name=self.channel_names.title("ARGB",ch) if self.channel_names else f"ARGB {ch:02d}"
-                self.add_channel.addItem(name,ch)
-        if previous is not None:
-            self.add_channel.setCurrentIndex(max(0,self.add_channel.findData(previous)))
+                entries.append((name,ch))
+        if entries!=[(self.add_channel.itemText(i),self.add_channel.itemData(i)) for i in range(self.add_channel.count())]:
+            previous=self.add_channel.currentData()
+            self.add_channel.clear()
+            for name,ch in entries:self.add_channel.addItem(name,ch)
+            if previous is not None:self.add_channel.setCurrentIndex(max(0,self.add_channel.findData(previous)))
 
     def _move_order(self,delta):
         row=self.order.currentRow()
@@ -664,9 +668,9 @@ class CaseLayoutPanel(QWidget):
 
     def _update_inspector(self):
         if self.loading or not hasattr(self,"membership"):return
-        present=bool(self.installed_mask&(1<<(self.selected-1)))
+        present=bool((self.installed_mask|self.fan_installed_mask)&(1<<(self.selected-1)))
         member=self.selected in self._visible_channels()
-        available=present and bool(self.mask&(1<<(self.selected-1)))
+        available=bool(self.installed_mask&self.mask&(1<<(self.selected-1)))
         for w in (self.angle,*self.rotate_buttons):w.setEnabled(present)
         self.membership.setEnabled(available or member)
         self.reverse.setEnabled(member)
@@ -682,7 +686,7 @@ class CaseLayoutPanel(QWidget):
             pwm=f"{status.pwm}% PWM" if fresh else "— PWM"
             self.fan_summary.setText(name+"\n"+rpm+" · "+pwm+"\n"+("у цій групі" if member else "поза групою"))
         else:self.fan_summary.setText("Усі вентилятори приховано. Налаштування ESP32 → Канали.")
-        self.selection.setEnabled(bool(self.installed_mask))
+        self.selection.setEnabled(bool(self.installed_mask|self.fan_installed_mask))
         counts=self.controller.led_counts
         members=self._visible_channels()
         total=sum(counts[ch-1] for ch in members) if counts and len(counts)==8 else None
@@ -740,7 +744,12 @@ class CaseLayoutPanel(QWidget):
         self._update_inspector()
 
     def set_installed_mask(self,mask):
-        self.installed_mask=mask
+        self.set_installed_masks(mask,mask)
+
+    def set_installed_masks(self,fan_mask,argb_mask):
+        self.fan_installed_mask=fan_mask
+        self.installed_mask=argb_mask
+        mask=fan_mask|argb_mask
         self.loading=True
         for ch,fan in self.fans.items():
             present=bool(mask&(1<<(ch-1)))
@@ -751,7 +760,7 @@ class CaseLayoutPanel(QWidget):
             if item:item.setEnabled(present)
         for i in range(self.order.count()):
             item=self.order.item(i)
-            item.setHidden(not bool(mask&(1<<(item.data(Qt.ItemDataRole.UserRole)-1))))
+            item.setHidden(not bool(argb_mask&(1<<(item.data(Qt.ItemDataRole.UserRole)-1))))
         self.loading=False
         if mask:
             ch=self.selected if mask&(1<<(self.selected-1)) else next(c for c in range(1,9) if mask&(1<<(c-1)))
@@ -763,7 +772,7 @@ class CaseLayoutPanel(QWidget):
 
     def set_mask(self,mask):
         self.mask=mask
-        for ch,fan in self.fans.items():fan.setOpacity(1.0 if mask&(1<<(ch-1)) else .35)
+        for ch,fan in self.fans.items():fan.setOpacity(1.0 if (mask|self.fan_installed_mask)&(1<<(ch-1)) else .35)
         self._update_inspector()
 
     def set_supported(self,value):

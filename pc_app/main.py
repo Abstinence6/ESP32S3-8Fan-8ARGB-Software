@@ -1284,7 +1284,7 @@ class FanArgbWindow(QMainWindow):
                 self.dashboard.case_layout.set_identify_supported(fields.get("IDENTIFY") == "1")
                 self.argb_fade_supported = fields.get("FXFADE") == "1"
                 if self.game_sync is not None:self.game_sync.set_supported(fields.get("FXGAME")=="1")
-                self.dashboard.case_layout.set_mask(self.dashboard.available_channel_mask)
+                self.dashboard.case_layout.set_mask(self.dashboard.available_argb_mask)
                 self.offline_supported = fields.get("OFFLINE") == "1"
                 self.airflow_supported = fields.get("AIRFLOW") == "1"
                 self.audio_supported = fields.get("AUDIO") == "1"
@@ -1818,7 +1818,6 @@ class FanArgbWindow(QMainWindow):
         if not 0 <= index < 8:
             return
         self.current_fan = index + 1
-        self.dashboard.sync_zone(index)
         self.fan_source_stack.setCurrentIndex(index)
         self._update_targets()
         self._update_rpm_plot()
@@ -2518,7 +2517,7 @@ class FanArgbWindow(QMainWindow):
         if self.dashboard.temperature_argb.active:
             self.dashboard.temperature_argb.stop()
         color = QColorDialog.getColor(parent=self, title=f"ARGB {channel:02d} — колір стрічки")
-        if color.isValid() and self.dashboard.is_channel_available(channel):
+        if color.isValid() and self.dashboard.is_argb_available(channel):
             self.send(f"LED {channel} {color.red()} {color.green()} {color.blue()}")
 
     def pick_brightness(self) -> None:
@@ -2540,7 +2539,7 @@ class FanArgbWindow(QMainWindow):
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
-        if dialog.exec() == QDialog.DialogCode.Accepted and self.dashboard.is_channel_available(channel):
+        if dialog.exec() == QDialog.DialogCode.Accepted and self.dashboard.is_argb_available(channel):
             self.send(f"BRIGHT {channel} {brightness.value()}")
 
     def start_calibration(self) -> None:

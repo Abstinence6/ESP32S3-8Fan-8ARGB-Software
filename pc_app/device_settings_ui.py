@@ -378,60 +378,78 @@ class DeviceSettingsPanel(QWidget):
         self.channel_page = QWidget()
         channel_layout = QVBoxLayout(self.channel_page)
         channel_layout.setContentsMargins(12, 12, 12, 12)
-        note = QLabel("Позначення каналу визначає його видимість. Фізичне керування FAN / ARGB — окремо нижче.")
-        note.setWordWrap(True)
-        channel_layout.addWidget(note)
-        self.channel_checks = {}
-        self.channel_name_fields = {}
-        self.output_status = {}
-        self._output_hardware = 0
-        self.fallback_supported = False
-        self._fallback_confirmed = False
-        grid = QGridLayout()
-        for col, title in enumerate(("Показувати", "Назва вентилятора", "Назва ARGB", "Фізичний стан")):
-            grid.addWidget(QLabel(title), 0, col)
-        for ch in range(1, 9):
-            check = QCheckBox(f"{ch:02d}")
-            check.setChecked(True)
-            check.toggled.connect(self._save_channels)
-            self.channel_checks[ch] = check
-            grid.addWidget(check, ch, 0)
-            for col, kind in ((1, "FAN"), (2, "ARGB")):
-                field = QLineEdit()
+        self.channel_checks={}
+        self.argb_channel_checks={}
+        self.channel_name_fields={}
+        self.output_status={}
+        self.rgb_output_status={}
+        self._output_hardware=0
+        self.fallback_supported=False
+        self._fallback_confirmed=False
+        self.rgb_channel_page=QWidget()
+        rgb_layout=QVBoxLayout(self.rgb_channel_page)
+        rgb_layout.setContentsMargins(12,12,12,12)
+        self.channel_row_buttons=[]
+        for kind,target,checks,statuses in (
+                ("FAN",channel_layout,self.channel_checks,self.output_status),
+                ("ARGB",rgb_layout,self.argb_channel_checks,self.rgb_output_status)):
+            title=QLabel("Канали "+kind)
+            title.setProperty("role","labelTitle")
+            target.addWidget(title)
+            grid=QGridLayout()
+            grid.setHorizontalSpacing(7)
+            for col,caption in enumerate(("Канал","Назва","Показувати","Стан","Налаштування","Вихід")):
+                grid.addWidget(QLabel(caption),0,col)
+            for ch in range(1,9):
+                grid.addWidget(QLabel(f"{ch:02d}"),ch,0)
+                field=QLineEdit()
                 field.setMaxLength(32)
                 field.setMinimumWidth(0)
                 field.setPlaceholderText(f"{kind} {ch:02d}")
                 field.setAccessibleName(f"Назва {kind} {ch:02d}")
-                field.editingFinished.connect(lambda k=kind, c=ch: self._save_channel_name(k, c))
-                self.channel_name_fields[kind, ch] = field
-                grid.addWidget(field, ch, col)
-            label = QLabel("—")
-            label.setMinimumWidth(0)
-            self.output_status[ch] = label
-            grid.addWidget(label, ch, 3)
-        grid.setColumnStretch(1, 1)
-        grid.setColumnStretch(2, 1)
-        channel_layout.addLayout(grid)
-        controls = QHBoxLayout()
-        for caption, mask in (("Усі", 255), ("Жодного", 0)):
-            button = QPushButton(caption)
-            button.clicked.connect(lambda _=False, m=mask: self.controller.dashboard.set_installed_mask(m))
-            controls.addWidget(button)
-        controls.addStretch(1)
-        channel_layout.addLayout(controls)
-        output_row = QHBoxLayout()
-        self.output_channel = QComboBox()
-        for ch in range(1, 9):
-            self.output_channel.addItem(f"FAN / ARGB {ch:02d}", ch)
-        output_row.addWidget(self.output_channel, 1)
-        self.output_buttons = []
-        for caption, action in (("FAN 0%", "stop"), ("FAN авто", "auto"), ("ARGB вимкнути", "off")):
-            button = QPushButton(caption)
-            button.clicked.connect(lambda _=False, a=action: self._control_output(a))
-            button.setEnabled(False)
-            self.output_buttons.append(button)
-            output_row.addWidget(button)
-        channel_layout.addLayout(output_row)
+                field.editingFinished.connect(lambda k=kind,c=ch:self._save_channel_name(k,c))
+                self.channel_name_fields[kind,ch]=field
+                grid.addWidget(field,ch,1)
+                check=QCheckBox()
+                check.setAccessibleName(f"Показувати {kind} {ch:02d}")
+                check.setChecked(True)
+                check.toggled.connect(lambda _=False,k=kind:self._save_channels(kind=k))
+                checks[ch]=check
+                grid.addWidget(check,ch,2)
+                label=QLabel("—");label.setMinimumWidth(0);label.setWordWrap(True)
+                statuses[ch]=label
+                grid.addWidget(label,ch,3)
+                edit=QPushButton("Параметри")
+                edit.clicked.connect(lambda _=False,k=kind,c=ch:self._select_channel(k,c))
+                edit.setEnabled(False)
+                self.channel_row_buttons.append((ch,edit))
+                grid.addWidget(edit,ch,4)
+                actions=QHBoxLayout()
+                actions.setSpacing(4)
+                for caption,action in ((("0%","stop"),("Авто","auto")) if kind=="FAN" else (("Вимкнути","off"),)):
+                    button=QPushButton(caption)
+                    button.clicked.connect(lambda _=False,a=action,c=ch:self._control_output(a,channel=c))
+                    button.setEnabled(False)
+                    self.channel_row_buttons.append((ch,button))
+                    actions.addWidget(button)
+                grid.addLayout(actions,ch,5)
+            grid.setColumnStretch(1,2);grid.setColumnStretch(3,1)
+            target.addLayout(grid)
+            buttons=QHBoxLayout()
+            for caption,mask in (("Усі",255),("Жодного",0)):
+                button=QPushButton(caption)
+                button.clicked.connect(lambda _=False,m=mask,k=kind:self._set_visibility(k,m))
+                buttons.addWidget(button)
+            buttons.addStretch(1)
+            target.addLayout(buttons)
+            note=QLabel("Видимість — локально, фізичний вихід — окремою командою.")
+            note.setWordWrap(True)
+            target.addWidget(note)
+        self.output_channel=QComboBox(self)
+        for ch in range(1,9):
+            self.output_channel.addItem(f"FAN / ARGB {ch:02d}",ch)
+        self.output_channel.hide()
+        self.output_buttons=[]
         self.output_channel.currentIndexChanged.connect(self._update_output_buttons)
         fallback_row = QHBoxLayout()
         fallback_row.addWidget(QLabel("Резервний PWM"))
@@ -554,9 +572,11 @@ class DeviceSettingsPanel(QWidget):
         ready = self.connected and ch is not None and bool(self._output_hardware & (1 << (ch-1)))
         for button in self.output_buttons:
             button.setEnabled(ready)
+        for channel,button in self.channel_row_buttons:
+            button.setEnabled(self.connected and bool(self._output_hardware & (1 << (channel-1))))
 
-    def _control_output(self, action: str) -> None:
-        ch = self.output_channel.currentData()
+    def _control_output(self, action: str, *, channel=None) -> None:
+        ch=self.output_channel.currentData() if channel is None else channel
         if not self.connected or not self._output_hardware & (1 << (ch-1)):
             return
         if action == "stop":
@@ -577,10 +597,26 @@ class DeviceSettingsPanel(QWidget):
             text += " · захист"
         self.output_status[status.channel].setText(text)
 
-    def _save_channels(self, *_args) -> None:
-        shell = getattr(self.controller, "dashboard", None)
+    def _set_visibility(self,kind,mask):
+        shell=getattr(self.controller,"dashboard",None)
         if shell is not None:
-            shell.set_installed_mask(sum(1 << (ch-1) for ch, box in self.channel_checks.items() if box.isChecked()))
+            (shell.set_fan_installed_mask if kind=="FAN" else shell.set_argb_installed_mask)(mask)
+
+    def _save_channels(self,*_args,kind="FAN"):
+        checks=self.channel_checks if kind=="FAN" else self.argb_channel_checks
+        self._set_visibility(kind,sum(1 << (ch-1) for ch,box in checks.items() if box.isChecked()))
+
+    def _select_channel(self,kind,ch):
+        shell=self.controller.dashboard
+        if kind=="FAN":
+            self.controller.fan_box.setCurrentIndex(ch-1)
+            self.fan_zone.setCurrentIndex(ch-1)
+            shell.fan_hardware_toggle.setChecked(True)
+        else:
+            shell.sync_zone(ch-1)
+            self.rgb_zone.setCurrentIndex(ch-1)
+            shell.argb_hardware_toggle.setChecked(True)
+        shell.stack.currentWidget().ensureWidgetVisible(self.fan_box if kind=="FAN" else self.rgb_box)
 
     def _save_channel_name(self, kind: str, channel: int) -> None:
         shell = getattr(self.controller, "dashboard", None)
@@ -590,21 +626,22 @@ class DeviceSettingsPanel(QWidget):
                 shell.refresh_channel_names()
             field.setText(shell.channel_names.names[kind, channel])
 
-    def sync_installed_channels(self, mask: int, hardware: int, names=None) -> None:
-        self._output_hardware = hardware if self.connected else 0
+    def sync_installed_channels(self,mask,hardware,names=None,argb_mask=None):
+        self._output_hardware=hardware if self.connected else 0
         self._update_output_buttons()
-        for ch, box in self.channel_checks.items():
-            blocked = box.blockSignals(True)
-            box.setChecked(bool(mask & (1 << (ch-1))))
-            if names is not None:
-                for kind in ("FAN", "ARGB"):
-                    field = self.channel_name_fields[kind, ch]
+        argb_mask=mask if argb_mask is None else argb_mask
+        for kind,checks,visible in (("FAN",self.channel_checks,mask),("ARGB",self.argb_channel_checks,argb_mask)):
+            for ch,box in checks.items():
+                blocked=box.blockSignals(True)
+                box.setChecked(bool(visible & (1 << (ch-1))))
+                if names is not None:
+                    field=self.channel_name_fields[kind,ch]
                     if not field.hasFocus():
-                        field.setText(names.names[kind, ch])
-            box.setToolTip("Доступний фізичний канал" if hardware & (1 << (ch-1)) else "Фізичний канал недоступний у цій прошивці")
-            box.blockSignals(blocked)
+                        field.setText(names.names[kind,ch])
+                box.setToolTip("Доступний фізичний канал" if hardware & (1 << (ch-1)) else "Фізичний канал недоступний")
+                box.blockSignals(blocked)
         if names is not None:
-            self.fan_groups.sync_channels(mask, hardware, names)
+            self.fan_groups.sync_channels(mask,hardware,names)
 
     def detach_operational_tabs(self) -> None:
         """Move the actual editors to the v28 operational workspaces."""
@@ -704,7 +741,7 @@ class DeviceSettingsPanel(QWidget):
         self._update_output_buttons()
         if not connected:
             self.set_fallback_supported(False)
-            for label in self.output_status.values():
+            for label in (*self.output_status.values(), *self.rgb_output_status.values()):
                 label.setText("—")
         self.gpio_dialog.set_connected(connected)
         self.assist_dialog.set_connected(connected)

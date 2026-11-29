@@ -19,6 +19,7 @@ import feature_flags as features
 from argb_studio_ui import ArgbStudioPanel
 from case_layout_ui import CaseLayoutPanel
 from case_layout import INSTALLED_KEY, load_installed_mask, validate_installed_mask
+ARGB_INSTALLED_KEY = "installedArgbMaskV1"
 from argb_effects import render_effect
 from config_presets import RGB_SCENES
 from profiles import PRESETS
@@ -226,6 +227,42 @@ class _PixelStrip(QFrame):
             p.drawRoundedRect(QRectF(i*step+1,1,max(1.,step-2),max(1.,self.height()-2)),2,2)
 
 
+class _RingPreview(_PixelStrip):
+    """Discrete preview ring; colours describe known requests, not readback."""
+    def __init__(self, parent=None):
+        super().__init__(parent, height=82, pixels=24)
+
+    def paintEvent(self, event):
+        QFrame.paintEvent(self, event)
+        p=QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.translate(self.width()/2,self.height()/2)
+        scale=min(self.width(),self.height())/90
+        p.scale(scale,scale)
+        p.setPen(QPen(QColor("#435269"),1))
+        p.setBrush(QColor("#121b25"))
+        p.drawEllipse(QPointF(),38,38)
+        p.setBrush(QColor("#303d4d"))
+        for i in range(7):
+            p.save();p.rotate(i*360/7);p.drawEllipse(QRectF(-6,-25,12,22));p.restore()
+        p.setBrush(QColor("#18232e"));p.drawEllipse(QPointF(),7,7)
+        p.setPen(Qt.PenStyle.NoPen)
+        colors=self._colors
+        for i in range(self.pixels):
+            a=math.radians(i*360/self.pixels-90)
+            rgb=colors[i*len(colors)//self.pixels] if colors else (52,64,78)
+            p.setBrush(QColor(*rgb))
+            p.drawEllipse(QPointF(33*math.cos(a),33*math.sin(a)),3.4,3.4)
+        p.end()
+
+    def mousePressEvent(self,event):
+        tile=self.parentWidget()
+        button=tile.findChild(QPushButton) if tile is not None else None
+        if button is not None and button.isEnabled():
+            button.click()
+        super().mousePressEvent(event)
+
+
 class _TelemetrySpark(QWidget):
     """Tiny graph of real local temperature samples, with no demo values."""
     def __init__(self):
@@ -370,7 +407,12 @@ class DashboardShell(QWidget):
         self._cooling_sources: dict[int, tuple[FanHealth, float]] = {}
         self.hardware_channel_mask = 0xFF  # unknown firmware -> legacy 8-channel behavior
         self.installed_channel_mask = load_installed_mask(controller.settings)
+        try:
+            self.argb_installed_mask=validate_installed_mask(controller.settings.value(ARGB_INSTALLED_KEY,self.installed_channel_mask))
+        except (ValueError,TypeError):
+            self.argb_installed_mask=self.installed_channel_mask
         self.available_channel_mask = self.hardware_channel_mask & self.installed_channel_mask
+        self.available_argb_mask = self.hardware_channel_mask & self.argb_installed_mask
         self._channel_mask_known = False
         self._last_fan_update: dict[int, float] = {}
         self._expired_fan_channels: set[int] = set()
@@ -676,7 +718,7 @@ class DashboardShell(QWidget):
         page = QWidget()
         page.setMinimumWidth(0)
         outside = QVBoxLayout(page)
-        outside.setContentsMargins(18, 0, 18, 0)
+        outside.setContentsMargins(9, 0, 9, 0)
         outside.setSpacing(0)
         # Never stretch a fan card to 700px on ultrawide monitors.
         # All pages share this same centered readable canvas.
@@ -686,7 +728,7 @@ class DashboardShell(QWidget):
         body.setMaximumWidth(1650)
         body.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         layout = QVBoxLayout(body)
-        layout.setContentsMargins(10, 24, 10, 30)
+        layout.setContentsMargins(6, 18, 6, 24)
         layout.setSpacing(14)
         layout.addWidget(_page_header(title, subtitle))
         center = QHBoxLayout()
@@ -991,7 +1033,7 @@ class DashboardShell(QWidget):
         layout.addLayout(extras)
 
     def _open_overview_zone(self,ch):
-        if self.is_channel_available(ch):
+        if self.is_argb_available(ch):
             self.zone_box.setCurrentIndex(ch-1)
             self.show_page("argb")
 
@@ -1038,7 +1080,7 @@ class DashboardShell(QWidget):
                 self.argb_zone_counts[ch].setText(caption)
 
     def _reflow_overview_zones(self):
-        visible=[ch for ch in range(1,9) if self.is_channel_installed(ch)]
+        visible=[ch for ch in range(1,9) if self.is_argb_installed(ch)]
         for grid,tiles in ((self.overview_rgb_grid,self.overview_rgb_tiles),
                            (self.argb_zone_grid,self.argb_zone_tiles)):
             for tile,_ in tiles.values():
@@ -1049,7 +1091,7 @@ class DashboardShell(QWidget):
                 grid.addWidget(tile,i//4,i%4)
                 tile.show()
                 if grid is self.overview_rgb_grid:
-                    self.overview_rgb_buttons[ch].setEnabled(self.is_channel_available(ch))
+                    self.overview_rgb_buttons[ch].setEnabled(self.is_argb_available(ch))
 
     def _edit_channel_names(self) -> None:
         if self.channel_names.edit(self):
@@ -1062,7 +1104,7 @@ class DashboardShell(QWidget):
         self._refresh_fan_name(self.controller.fan_box.currentData())
         self._refresh_argb_names()
         self._refresh_argb_targets()
-        self.device_settings.sync_installed_channels(self.installed_channel_mask, self.hardware_channel_mask, self.channel_names)
+        self.device_settings.sync_installed_channels(self.installed_channel_mask, self.hardware_channel_mask, self.channel_names, self.argb_installed_mask)
         self.case_layout.set_channel_names(self.channel_names)
 
     def _toggle_sources(self, checked: bool) -> None:
@@ -1321,8 +1363,8 @@ class DashboardShell(QWidget):
         if curve_actions is None or regulation_actions is None:
             raise RuntimeError("Fan editor controls were not found")
         curve_box.setTitle("Температура → швидкість вентилятора (PWM)")
-        self.controller.curve_plot.setMinimumHeight(250)
-        curve_box.setMaximumHeight(480)
+        self.controller.curve_plot.setMinimumHeight(230)
+        curve_box.setMaximumHeight(315)
         curve_box.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
         )
@@ -1511,7 +1553,7 @@ class DashboardShell(QWidget):
         cooling_tools.hide()
         all_auto = QPushButton("Усі → Авто")
         all_auto.clicked.connect(lambda: self.controller.send("ALLAUTO"))
-        bar.addWidget(all_auto)
+        editor_layout.addWidget(all_auto)
         page_layout.addStretch(1)
         self.controller.fan_box.currentIndexChanged.connect(
             lambda _index: self._refresh_fan_detail()
@@ -1773,7 +1815,7 @@ class DashboardShell(QWidget):
                     self.zone_box.setCurrentIndex(channel - 1)
             )
             cell.addWidget(pick)
-            strip = _PixelStrip()
+            strip = _RingPreview()
             strip.setObjectName("zonePixels")
             strip.setProperty("selected", False)
             cell.addWidget(strip)
@@ -1950,37 +1992,33 @@ class DashboardShell(QWidget):
     def _arrange_argb_workspace(self):
         if not hasattr(self,"_argb_workspace") or not hasattr(self,"argb_effect_panels"):
             return
-        # Qt native editors sometimes need more width than the HTML controls.
-        # Respect their measured minimum sizes; narrow windows stack the panels.
-        available=min(1280,max(0,self.width()-266))
-        need=self._argb_left.minimumSizeHint().width()+self._argb_right.minimumSizeHint().width()+12
-        wide=available>=max(1050,need)
-        if wide!=self._argb_wide:
-            self._argb_wide=wide
+        # v28: rings above the effect editor, without a duplicate preview.
+        if self._argb_wide is not False:
+            self._argb_wide=False
             for widget in (self._argb_left,self._argb_right):
                 self._argb_workspace.removeWidget(widget)
             self._argb_workspace.addWidget(self._argb_left,0,0)
-            self._argb_workspace.addWidget(self._argb_right,0 if wide else 1,1 if wide else 0)
-            self._argb_workspace.setColumnStretch(0,5 if wide else 1)
-            self._argb_workspace.setColumnStretch(1,7 if wide else 0)
-        self.argb_preview_card.setVisible(wide and bool(self.installed_channel_mask))
+            self._argb_workspace.addWidget(self._argb_right,1,0)
+            self._argb_workspace.setColumnStretch(0,1)
+            self._argb_workspace.setColumnStretch(1,0)
+        self.argb_preview_card.hide()
 
     def _refresh_argb_zone_tiles(self) -> None:
         selected = self.zone_box.currentData()
         for ch, (tile, strip) in self.argb_zone_tiles.items():
             active = selected == ch
             self.argb_channel_buttons[ch].setChecked(active)
-            active = active and self.is_channel_available(ch)
+            active = active and self.is_argb_available(ch)
             for widget in (tile, strip):
                 if widget.property("selected") != active:
                     widget.setProperty("selected", active)
                     widget.style().unpolish(widget)
                     widget.style().polish(widget)
 
-        available = self.is_channel_available(selected)
+        available = self.is_argb_available(selected)
         for panel in (self.native_effects, self.reactive_argb, self.audio_reactive):
             panel.set_channel(selected, available)
-        self.temperature_argb.set_channel(selected, self.available_channel_mask)
+        self.temperature_argb.set_channel(selected, self.available_argb_mask)
         key = self.controller.settings.value(f"argb/editor/{selected}", "")
         index = self.scene_box.findData(key)
         blocked = self.scene_box.blockSignals(True)
@@ -1993,7 +2031,7 @@ class DashboardShell(QWidget):
     def argb_targets(self, all_zones: bool) -> list[int]:
         selected = self.zone_box.currentData()
         return [ch for ch in range(1, 9)
-                if (all_zones or ch == selected) and self.is_channel_available(ch)]
+                if (all_zones or ch == selected) and self.is_argb_available(ch)]
 
     def _refresh_argb_names(self) -> None:
         for channel, button in self.argb_channel_buttons.items():
@@ -2013,7 +2051,7 @@ class DashboardShell(QWidget):
         target = ("ARGB " + ", ".join(f"{ch:02d}" for ch in targets)
                   if self.scope_all.isChecked() else name)
         self.argb_scene_target.setText(f"Ціль сцени: {target}" if targets else "Ціль сцени недоступна")
-        available = self.is_channel_available(selected)
+        available = self.is_argb_available(selected)
         self.argb_effect_target_hint.setText(
             f"Налаштування вибраного каналу · {name}" if available
             else f"{name} · канал недоступний на цій платі"
@@ -2035,18 +2073,20 @@ class DashboardShell(QWidget):
         self._refresh_zone_previews()
 
     def note_argb_state(self, channel: int, mode: int, brightness: int) -> None:
-        if not self.is_connected or self._demo or not self.is_channel_available(channel):
+        if not self.is_connected or self._demo or not self.is_argb_available(channel):
             return
         labels = ("Вимкнено", "Статичний колір", "Веселка", "Зовнішній потік",
                   "Ефект ESP32", "Датчики", "Звук")
         self._argb_readback[channel] = (f"{labels[mode]} · {round(brightness*100/255)}%", time.monotonic())
         self._argb_request.pop(channel, None)
         self._argb_brightness[channel] = brightness
+        if hasattr(self,"device_settings"):
+            self.device_settings.rgb_output_status[channel].setText(labels[mode]+f" · {round(brightness*100/255)}%")
         if channel == self.zone_box.currentData():
             self._refresh_argb_owner()
 
     def note_argb_readback(self, channel: int, source: str, active: bool) -> None:
-        if not self.is_connected or self._demo or not self.is_channel_available(channel):
+        if not self.is_connected or self._demo or not self.is_argb_available(channel):
             return
         if active:
             self._argb_readback[channel] = (source, time.monotonic())
@@ -2058,7 +2098,7 @@ class DashboardShell(QWidget):
             self._refresh_argb_owner()
 
     def note_argb_request(self, channel: int, text: str, ttl: float = ARGB_EVIDENCE_TTL) -> None:
-        if not self.is_connected or self._demo or not self.is_channel_available(channel):
+        if not self.is_connected or self._demo or not self.is_argb_available(channel):
             return
         self._argb_readback.pop(channel, None)
         self._argb_request[channel] = (text, time.monotonic(), ttl)
@@ -2073,7 +2113,7 @@ class DashboardShell(QWidget):
         key = self.scene_box.currentData() or ""
         colors, brightness, animated = (), 255, False
         caption = "Чернетка · локально"
-        if not self.is_channel_available(channel):
+        if not self.is_argb_available(channel):
             caption = "Чернетка · зона недоступна"
         elif key.startswith("preset:"):
             preset = RGB_SCENES.get(key.removeprefix("preset:"), {})
@@ -2112,7 +2152,7 @@ class DashboardShell(QWidget):
         owner = "невідомий"
         detail = ""
         now = time.monotonic()
-        if not self.is_channel_available(channel):
+        if not self.is_argb_available(channel):
             detail = "канал недоступний"
         elif not self.is_connected or self._demo:
             detail = "немає зв’язку з ESP32"
@@ -2162,7 +2202,7 @@ class DashboardShell(QWidget):
             channel, *values = map(int, tokens[1:])
         except ValueError:
             return
-        if not self.is_channel_available(channel) or not all(0 <= value <= 255 for value in values):
+        if not self.is_argb_available(channel) or not all(0 <= value <= 255 for value in values):
             return
         if mode == "BRIGHT":
             self._argb_brightness[channel] = values[0]
@@ -2337,6 +2377,7 @@ class DashboardShell(QWidget):
         self._assist_slot.addWidget(self.device_settings.assist_dialog)
         self._assist_slot.addStretch(1)
         self._fan_hardware_slot.insertWidget(0, self.device_settings.channel_page)
+        self._argb_hardware_slot.addWidget(self.device_settings.rgb_channel_page)
         # Shared hardware frequency belongs in FAN / TACH, not the curve tab.
         # It remains a controller-wide setting, independent of FAN selection.
         self._fan_hardware_slot.addWidget(self.device_settings.fan_pwm_box)
@@ -2471,7 +2512,6 @@ class DashboardShell(QWidget):
 
     def _zone_changed(self, index: int) -> None:
         if 0 <= index < 8:
-            self.controller.fan_box.setCurrentIndex(index)
             self._refresh_argb_zone_tiles()
 
     def _argb_effect_changed(self) -> None:
@@ -2486,9 +2526,9 @@ class DashboardShell(QWidget):
 
     def _show_argb_effect_panel(self) -> None:
         family = self.scene_box.currentData()
-        self.argb_effect_target_hint.setVisible(bool(self.installed_channel_mask) and family in self.argb_effect_panels)
+        self.argb_effect_target_hint.setVisible(bool(self.argb_installed_mask) and family in self.argb_effect_panels)
         for key, panel in self.argb_effect_panels.items():
-            panel.setVisible(bool(self.installed_channel_mask) and family == key)
+            panel.setVisible(bool(self.argb_installed_mask) and family == key)
         for control in (self.scope_one, self.scope_all,
                         self.argb_scene_target, self.argb_apply_button):
             control.setVisible(bool(family and family.startswith("preset:")))
@@ -2572,6 +2612,7 @@ class DashboardShell(QWidget):
             self._channel_mask_known = False
             self.hardware_channel_mask = 0xFF
             self.available_channel_mask = self.installed_channel_mask
+            self.available_argb_mask = self.argb_installed_mask
             for labels in self.fan_cards.values():
                 labels["settings_button"].setEnabled(True)
                 labels["rpm"].setText("— RPM")
@@ -2646,15 +2687,33 @@ class DashboardShell(QWidget):
     def open_installed_channels(self) -> None:
         self._open_device_tab("channels")
 
+    def is_argb_installed(self, channel: int) -> bool:
+        return isinstance(channel,int) and 1<=channel<=8 and bool(self.argb_installed_mask & (1 << (channel-1)))
+
+    def is_argb_available(self, channel: int) -> bool:
+        return isinstance(channel,int) and 1<=channel<=8 and bool(self.available_argb_mask & (1 << (channel-1)))
+
     def set_installed_mask(self, mask: int) -> None:
-        mask = validate_installed_mask(mask)
-        self.installed_channel_mask = mask
-        self.controller.settings.setValue(INSTALLED_KEY, mask)
+        """Compatibility for previous combined visibility callers."""
+        mask=validate_installed_mask(mask)
+        self.installed_channel_mask=self.argb_installed_mask=mask
+        self._save_installed_masks()
+
+    def set_fan_installed_mask(self, mask: int) -> None:
+        self.installed_channel_mask=validate_installed_mask(mask)
+        self._save_installed_masks()
+
+    def set_argb_installed_mask(self, mask: int) -> None:
+        self.argb_installed_mask=validate_installed_mask(mask)
+        self._save_installed_masks()
+
+    def _save_installed_masks(self):
+        self.controller.settings.setValue(INSTALLED_KEY,self.installed_channel_mask)
+        self.controller.settings.setValue(ARGB_INSTALLED_KEY,self.argb_installed_mask)
         self.controller.settings.sync()
         self._apply_channel_masks()
-        if getattr(self.controller, "tray_icon", None) is not None:
+        if getattr(self.controller,"tray_icon",None) is not None:
             self.controller._update_tray_tooltip()
-
 
     def set_channel_mask(self, mask: int) -> None:
         """Apply firmware-reported capabilities without changing the 8-channel protocol."""
@@ -2666,9 +2725,10 @@ class DashboardShell(QWidget):
 
     def _apply_channel_masks(self) -> None:
         self.available_channel_mask = self.hardware_channel_mask & self.installed_channel_mask
-        self.device_settings.sync_installed_channels(self.installed_channel_mask, self.hardware_channel_mask, self.channel_names)
+        self.available_argb_mask = self.hardware_channel_mask & self.argb_installed_mask
+        self.device_settings.sync_installed_channels(self.installed_channel_mask, self.hardware_channel_mask, self.channel_names, self.argb_installed_mask)
         active = self.available_channel_mask.bit_count()
-        self.sidebar_channel_hint.setText(f"{self.installed_channel_mask.bit_count()} FAN / {self.installed_channel_mask.bit_count()} ARGB")
+        self.sidebar_channel_hint.setText(f"{self.installed_channel_mask.bit_count()} FAN / {self.argb_installed_mask.bit_count()} ARGB")
         self.channel_availability.setText(f"Доступно {active}/8 каналів" if self.installed_channel_mask == 255 else f"Встановлено {self.installed_channel_mask.bit_count()}/8")
         self.channel_availability.setToolTip(
             "Локально встановлені канали; доступність GPIO визначає ESP32. Приховування не змінює роботу контролера."
@@ -2676,13 +2736,19 @@ class DashboardShell(QWidget):
         for channel in range(1, 9):
             installed = self.is_channel_installed(channel)
             enabled = self.is_channel_available(channel)
+            rgb_installed=self.is_argb_installed(channel)
+            rgb_enabled=self.is_argb_available(channel)
             self.fan_channel_buttons[channel].setVisible(installed)
-            self.argb_zone_tiles[channel][0].setVisible(installed)
-            for combo in (self.controller.fan_box, self.zone_box, self.device_settings.fan_zone, self.device_settings.rgb_zone):
-                combo.view().setRowHidden(channel-1, not installed)
-                combo_item = combo.model().item(channel-1)
+            self.argb_zone_tiles[channel][0].setVisible(rgb_installed)
+            for combo, visible, usable in (
+                (self.controller.fan_box,installed,enabled),
+                (self.device_settings.fan_zone,installed,enabled),
+                (self.zone_box,rgb_installed,rgb_enabled),
+                (self.device_settings.rgb_zone,rgb_installed,rgb_enabled)):
+                combo.view().setRowHidden(channel-1,not visible)
+                combo_item=combo.model().item(channel-1)
                 if combo_item is not None:
-                    combo_item.setEnabled(enabled)
+                    combo_item.setEnabled(usable)
             self._fan_frames[channel].setProperty("state", "idle" if enabled else "disabled")
             self._fan_frames[channel].setToolTip(
                 f"Вентилятор {channel}" if enabled
@@ -2691,17 +2757,13 @@ class DashboardShell(QWidget):
             self.fan_cards[channel]["settings_button"].setEnabled(enabled)
             self.fan_channel_buttons[channel].setEnabled(enabled)
             self._refresh_fan_channel_telemetry(channel)
-            self.argb_channel_buttons[channel].setEnabled(enabled)
+            self.argb_channel_buttons[channel].setEnabled(rgb_enabled)
             if not enabled:
                 if not installed:
                     self._fan_statuses.pop(channel, None)
                     self._last_fan_update.pop(channel, None)
                     self._expired_fan_channels.discard(channel)
                 self._cooling_sources.pop(channel, None)
-                self.clear_argb_preview(channel)
-                self._argb_brightness.pop(channel, None)
-                self._argb_readback.pop(channel, None)
-                self._argb_request.pop(channel, None)
                 labels = self.fan_cards[channel]
                 labels["rpm"].setText("— RPM")
                 labels["metrics"].setText("Фізичний вихід вимкнено")
@@ -2710,6 +2772,11 @@ class DashboardShell(QWidget):
                 labels["bar"].setValue(0)
                 labels["rotor"].set_rpm(0)
                 labels["bar"].setProperty("state", "idle")
+            if not rgb_enabled:
+                self.clear_argb_preview(channel)
+                self._argb_brightness.pop(channel,None)
+                self._argb_readback.pop(channel,None)
+                self._argb_request.pop(channel,None)
             for widget in (self._fan_frames[channel], self.fan_cards[channel]["state"]):
                 widget.style().unpolish(widget)
                 widget.style().polish(widget)
@@ -2718,18 +2785,18 @@ class DashboardShell(QWidget):
                 row.setEnabled(enabled)
             zone = self.zone_box.model().item(channel - 1)
             if zone is not None:
-                zone.setEnabled(enabled)
-            tile = self.argb_zone_tiles[channel][0]
-            tile.setProperty("disabled", not enabled)
+                zone.setEnabled(rgb_enabled)
+            tile=self.argb_zone_tiles[channel][0]
+            tile.setProperty("disabled",not rgb_enabled)
             for button in tile.findChildren(QPushButton):
-                button.setEnabled(enabled)
+                button.setEnabled(rgb_enabled)
             tile.style().unpolish(tile)
             tile.style().polish(tile)
         self._reflow_overview_zones()
         self._refresh_zone_previews()
         self.case_layout.set_channel_names(self.channel_names)
-        self.case_layout.set_installed_mask(self.installed_channel_mask)
-        self.case_layout.set_mask(self.available_channel_mask)
+        self.case_layout.set_installed_masks(self.installed_channel_mask,self.argb_installed_mask)
+        self.case_layout.set_mask(self.available_argb_mask)
         self.diagnostics.set_installed_mask(self.installed_channel_mask)
         # Keep fixed protocol indices. Select only a present slot after the
         # complete dashboard is attached to the controller.
@@ -2738,13 +2805,17 @@ class DashboardShell(QWidget):
             index = next(i for i in range(8) if choices & (1 << i))
             if getattr(self.controller, "dashboard", None) is self:
                 self.controller.fan_box.setCurrentIndex(index)
-        present = bool(self.installed_channel_mask)
-        for widget in (self.fan_curve_editor, self.fan_history_panel,
-                       self.argb_zone_map,
-                       self.argb_owner, self.argb_scene_editor, self.argb_quick_card,
-                       self.argb_hardware_toggle.parentWidget(), self.argb_studio_toggle.parentWidget()):
+        if self.argb_installed_mask and not self.is_argb_installed(self.zone_box.currentData()):
+            choices=self.available_argb_mask or self.argb_installed_mask
+            self.sync_zone(next(i for i in range(8) if choices & (1 << i)))
+        present=bool(self.installed_channel_mask)
+        for widget in (self.fan_curve_editor,self.fan_history_panel):
             widget.setVisible(present)
-        if not present and self.studio.active:
+        rgb_present=bool(self.argb_installed_mask)
+        for widget in (self.argb_zone_map,self.argb_owner,self.argb_scene_editor,
+                       self.argb_quick_card,self.argb_studio_toggle.parentWidget()):
+            widget.setVisible(rgb_present)
+        if not rgb_present and self.studio.active:
             self.studio.stop()
         self._refresh_argb_zone_tiles()
         self._update_cooling_health()
