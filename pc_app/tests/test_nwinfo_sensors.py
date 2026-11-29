@@ -62,7 +62,8 @@ class NwinfoSensorsTests(unittest.TestCase):
         for v in [True, None, -5, 0, 130, float("nan"), float("inf"), "--", "99 W"]:
             self.assertIsNone(_temperature(v))
 
-    def test_backend_is_local_and_never_uses_lhm_provider(self):
+    @patch("pc_app.nwinfo_sensors.standard_user_mode", return_value=False)
+    def test_backend_is_local_and_never_uses_lhm_provider(self, _mode):
         raw = json.dumps({"NWinfo": REPORT}).encode("utf-8")
         success = subprocess.CompletedProcess(args=[], returncode=0, stdout=raw, stderr=b"")
         with (
@@ -76,7 +77,32 @@ class NwinfoSensorsTests(unittest.TestCase):
         self.assertFalse(any("LHM" in flag or "HWINFO" in flag for flag in command))
         self.assertEqual(runner.call_args.kwargs["timeout"], 4.0)
 
-    def test_error_without_backend_and_without_valid_sensor_json(self):
+    def test_standard_user_cpu_metrics_do_not_launch_privileged_cli(self):
+        from pc_app import nwinfo_sensors as ns
+        metric = ns.HardwareMetric("windows/cpu/utilization", "CPU / Windows / Utilization", 25, "%", "load")
+        with patch.object(ns, "standard_user_mode", return_value=True), \
+             patch.object(ns, "_standard_windows_metrics", return_value=[metric]), \
+             patch.object(ns.subprocess, "run") as run:
+            result = ns.fetch_temperatures(providers=("CPU",))
+        run.assert_not_called()
+        self.assertEqual(list(result), [])
+        self.assertEqual(result.metrics, [metric])
+        self.assertTrue(result.warning)
+        self.assertTrue(result.require_cpu_for_cooling)
+
+    def test_standard_user_gpu_and_smart_never_request_low_level_driver(self):
+        from pc_app import nwinfo_sensors as ns
+        success = subprocess.CompletedProcess([], 0, json.dumps(REPORT).encode(), b"")
+        with patch.object(ns, "standard_user_mode", return_value=True), \
+             patch.object(ns, "_standard_windows_metrics", return_value=[]), \
+             patch.object(ns, "locate_nwinfo", return_value=Path("C:/nwinfo/nwinfo.exe")), \
+             patch.object(ns.subprocess, "run", return_value=success) as run:
+            ns.fetch_temperatures(providers=("GPU", "SMART"))
+        self.assertIn("--driver=NONE", run.call_args.args[0])
+        self.assertIn("--sensors=GPU,SMART", run.call_args.args[0])
+
+    @patch("pc_app.nwinfo_sensors.standard_user_mode", return_value=False)
+    def test_error_without_backend_and_without_valid_sensor_json(self, _mode):
         with patch("pc_app.nwinfo_sensors.locate_nwinfo", side_effect=FileNotFoundError("missing")):
             with self.assertRaises(FileNotFoundError):
                 fetch_temperatures()

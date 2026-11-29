@@ -12,12 +12,12 @@ import time
 from typing import Mapping, Sequence
 
 try:
-    from .monitor import MAX_ALL, TemperatureResolution, resolve_temperature_evidence
+    from .monitor import MAX_ALL, MAX_CPU_GPU, TemperatureResolution, resolve_temperature_evidence
     from .protocol import make_temperature_command, make_curve_command
     from .cooling_assist import extract_power_watts, power_payload
     from .profiles import PRESETS
 except ImportError:  # standalone PyInstaller / running pc_app/main.py directly
-    from monitor import MAX_ALL, TemperatureResolution, resolve_temperature_evidence
+    from monitor import MAX_ALL, MAX_CPU_GPU, TemperatureResolution, resolve_temperature_evidence
     from protocol import make_temperature_command, make_curve_command
     from cooling_assist import extract_power_watts, power_payload
     from profiles import PRESETS
@@ -64,6 +64,12 @@ def routes_from_settings(settings) -> tuple[FanSensorRoute, ...]:
 
 def resolve_route_temperature(assignment, sensors, group_ids, weights) -> TemperatureResolution:
     """Expose the same safety-checked resolution to routing and read-only UI."""
+    # In standard-user mode a missing CPU package sensor must not silently
+    # turn a CPU-inclusive cooling route into a GPU-only cooling route.
+    # A user-selected GPU-only route remains valid.
+    if assignment in (MAX_ALL, MAX_CPU_GPU) and getattr(sensors, "require_cpu_for_cooling", False):
+        if not any(s.sensor_id.casefold().startswith("nwinfo/cpu/") for s in sensors):
+            return TemperatureResolution(missing_ids=("CPU temperature",))
     try:
         result = resolve_temperature_evidence(assignment, sensors, group_ids, weights)
     except (ValueError, TypeError, OverflowError):

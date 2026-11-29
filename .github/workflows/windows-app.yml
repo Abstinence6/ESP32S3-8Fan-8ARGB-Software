@@ -28,7 +28,8 @@ jobs:
           name: FanARGBControl-UI-preview
           path: dist/ui-preview/*.png
           if-no-files-found: error
-      - name: Download verified NWinfo local sensor engine
+      - uses: microsoft/setup-msbuild@v2
+      - name: Build verified NWinfo user-mode sensor engine
         shell: pwsh
         run: ./pc_app/prepare_nwinfo.ps1 -OutputDirectory dist/nwinfo
       - name: Bundle EXE

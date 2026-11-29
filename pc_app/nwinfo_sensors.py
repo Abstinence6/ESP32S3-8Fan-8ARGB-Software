@@ -21,8 +21,14 @@ from typing import Any
 
 try:
     from .monitor import TemperatureSensor
+    from .autostart import is_elevated
 except ImportError:
     from monitor import TemperatureSensor
+    from autostart import is_elevated
+
+
+def standard_user_mode() -> bool:
+    return os.name == "nt" and not is_elevated()
 
 
 # Temperatures that can actually drive a fan: never read alarms, historical
@@ -56,9 +62,11 @@ class HardwareMetric:
 
 class SensorBatch(list):
     """Backward compatible list of temperatures with additional live metrics."""
-    def __init__(self, readings=(), metrics=()):
+    def __init__(self, readings=(), metrics=(), *, warning="", require_cpu_for_cooling=False):
         super().__init__(readings)
         self.metrics: list[HardwareMetric] = list(metrics)
+        self.warning = warning
+        self.require_cpu_for_cooling = require_cpu_for_cooling
 
 
 def _metric_type(name: str) -> tuple[str, str] | None:
@@ -255,17 +263,63 @@ def locate_nwinfo() -> Path:
     )
 
 
+def _standard_windows_metrics(providers) -> list[HardwareMetric]:
+    """User-mode Windows counters via psutil; never manufacture temperature."""
+    import psutil
+    metrics = []
+    if "CPU" in providers:
+        try:
+            load = _metric_number(psutil.cpu_percent(interval=0.15), "%")
+            if load is not None:
+                metrics.append(HardwareMetric("windows/cpu/utilization", "CPU / Windows / Utilization", load, "%", "load"))
+            frequency = psutil.cpu_freq()
+            value = _metric_number(frequency.current, "MHz") if frequency else None
+            if value is not None and value > 0:
+                metrics.append(HardwareMetric("windows/cpu/frequency", "CPU / Windows / Frequency", value, "MHz", "frequency"))
+        except (OSError, RuntimeError, psutil.Error, NotImplementedError):
+            pass
+    if "DIMM" in providers:
+        try:
+            load = _metric_number(psutil.virtual_memory().percent, "%")
+            if load is not None:
+                metrics.append(HardwareMetric("windows/dimm/load", "DIMM / Windows / Memory Load", load, "%", "load"))
+        except (OSError, RuntimeError, psutil.Error, NotImplementedError):
+            pass
+    return metrics
+
+
 def fetch_temperatures(
     timeout: float = 4.0,
     providers: tuple[str, ...] = ("CPU", "GPU", "SMART"),
 ) -> list[TemperatureSensor]:
-    """Run local built-in hardware providers in a separate process.
+    """Use only nonprivileged hardware APIs under a standard Windows token.
 
-    Does not use the NWinfo LHM/HWINFO/GPU-Z providers. Running subprocess in
-    the existing executor means a driver/SDK delay never blocks the Qt GUI.
+    The bundled source-built NWinfo CLI runs asInvoker. CPU/DIMM metrics are
+    read with documented Windows counters, not a guessed thermal zone.
     """
     if not providers or any(provider not in _PROVIDERS for provider in providers):
         raise ValueError("NWinfo: невідоме джерело датчиків")
+    if not standard_user_mode():
+        return _fetch_nwinfo(timeout, providers)
+    metrics = _standard_windows_metrics(providers)
+    restricted = tuple(p for p in providers if p in ("CPU", "DIMM", "INTEL", "ZEN"))
+    accessible = tuple(p for p in providers if p not in restricted)
+    warning = ("Температури " + ", ".join(restricted) +
+               " потребують дозволеного низькорівневого драйвера") if restricted else ""
+    if not accessible:
+        return SensorBatch(metrics=metrics, warning=warning, require_cpu_for_cooling=True)
+    try:
+        batch = _fetch_nwinfo(timeout, accessible, no_driver=True)
+    except (OSError, RuntimeError) as exc:
+        if not metrics:
+            raise
+        return SensorBatch(metrics=metrics, warning="; ".join(filter(None, (warning, str(exc)))),
+                           require_cpu_for_cooling=True)
+    return SensorBatch(batch, [*batch.metrics, *metrics], warning=warning,
+                       require_cpu_for_cooling=True)
+
+
+def _fetch_nwinfo(timeout, providers, *, no_driver=False) -> SensorBatch:
     executable = locate_nwinfo()
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     commands = [
@@ -274,7 +328,7 @@ def fetch_temperatures(
     ]
     # AMD/NVIDIA/Intel GPU sensors use vendor drivers and do not need
     # NWinfo's low-level MSR driver. Avoid its slow boot/security path.
-    if providers in (("GPU",), ("DISK",)):
+    if no_driver or providers in (("GPU",), ("DISK",)):
         commands.append("--driver=NONE")
     commands.append("--sensors=" + ",".join(providers))
     try:
@@ -285,7 +339,7 @@ def fetch_temperatures(
         )
     except OSError as exc:
         if isinstance(exc, PermissionError) or getattr(exc, "winerror", None) in (5, 740, 1314):
-            raise RuntimeError(f"NWinfo [{','.join(providers)}]: доступ заборонено. Потрібні права адміністратора / драйвер.") from exc
+            raise RuntimeError(f"NWinfo [{','.join(providers)}]: Windows відхилила запуск (перевір версію вбудованого CLI та дозволи).") from exc
         raise
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(
@@ -324,6 +378,7 @@ class NwinfoSensorSampler:
 
     def __init__(self, executor=None):
         vendor = detect_cpu_vendor()
+        self.unprivileged = standard_user_mode()
         self._permitted_providers = tuple(
             p for p in _PROVIDERS
             if (p != "INTEL" or vendor != "amd")
@@ -407,18 +462,24 @@ class NwinfoSensorSampler:
             try:
                 readings = future.result()
                 metrics = getattr(readings, "metrics", [])
+                warning = getattr(readings, "warning", "")
                 if readings or metrics:
                     self._latest[provider] = (now, readings)
                     self._metric_latest[provider] = (now, metrics)
                     if readings:
                         self._ever_valid = True
-                    self.problems.pop(provider, None)
+                    if warning:
+                        self.problems[provider] = warning
+                    else:
+                        self.problems.pop(provider, None)
                     self._failures.pop(provider, None)
                     self._next_scan[provider] = now + self._frequency[provider]
                 else:
                     # Some platforms do not have Zen, Intel, DIMM thermistors
                     # or supported disk counters; absence is not an error.
-                    if provider in ("DIMM", "INTEL", "ZEN", "DISK"):
+                    if warning:
+                        self.problems[provider] = warning
+                    elif provider in ("DIMM", "INTEL", "ZEN", "DISK"):
                         self.problems.pop(provider, None)
                     else:
                         self.problems[provider] = "показань немає"
@@ -444,7 +505,8 @@ class NwinfoSensorSampler:
             for sensor in values
         ]
         if fresh:
-            return sorted(fresh, key=lambda s: s.name.casefold())
+            return SensorBatch(sorted(fresh, key=lambda s: s.name.casefold()),
+                               require_cpu_for_cooling=self.unprivileged)
         # Only initial discovery is pending; do not mistake it for failure.
         if not self._ever_valid and self._inflight and not self.metrics:
             return None

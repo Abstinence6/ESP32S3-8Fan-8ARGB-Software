@@ -1,12 +1,6 @@
 """Local NWinfo provider controls: no fake sensors, safe stale-data semantics."""
 from __future__ import annotations
-import os
-import sys
-from PySide6.QtWidgets import QCheckBox, QGroupBox, QHBoxLayout, QGridLayout, QLabel, QPushButton, QVBoxLayout, QMessageBox
-try:
-    from .autostart import is_elevated, launch_elevated
-except ImportError:
-    from autostart import is_elevated, launch_elevated
+from PySide6.QtWidgets import QCheckBox, QGroupBox, QHBoxLayout, QGridLayout, QLabel, QPushButton, QVBoxLayout
 
 
 PROVIDERS = {
@@ -49,12 +43,10 @@ class SensorManagerPanel(QGroupBox):
         scan = QPushButton("Повторити опитування всіх")
         scan.clicked.connect(self.force_scan)
         second.addWidget(scan)
-        if os.name == "nt" and getattr(sys, "frozen", False) and not is_elevated():
-            elevate = QPushButton("Запустити від адміністратора…")
-            elevate.setToolTip("CPU/MSR, DIMM і частина SMART потребують доступу до драйвера. GPU може читатися без підвищення.")
-            elevate.clicked.connect(self._elevate)
-            second.addWidget(elevate)
-            note.setText("Без прав адміністратора CPU/MSR та частина SMART/DIMM можуть бути недоступними. GPU опитується окремо.")
+        if getattr(sampler, "unprivileged", False):
+            note.setText("Звичайний режим Windows: GPU, доступні диски та системні показники без UAC. "
+                         "CPU/MSR і температури DIMM недоступні без дозволеного драйвера. "
+                         "Криві MAX не підміняють відсутню CPU-температуру показанням GPU.")
         second.addStretch()
         root.addLayout(second)
         self.status = QLabel("Активні джерела: —")
@@ -72,22 +64,6 @@ class SensorManagerPanel(QGroupBox):
         self.controller.sensor_sampler.set_enabled(selected)
         self.status.setText("Активні: " + (", ".join(sorted(selected)) if selected else "жодного"))
         self.controller.sensor_sampler.refresh_all()
-
-    def _elevate(self) -> None:
-        panel = self.controller.dashboard.maintenance_panel
-        updater = getattr(self.controller, "startup_updater", None)
-        if any(w is not None and w.isRunning() for w in (panel.worker, panel.github_updates.worker)) or (updater and updater.busy()):
-            QMessageBox.warning(self, "NWinfo", "Спочатку заверши оновлення.")
-            return
-        if QMessageBox.question(self, "NWinfo", "Перезапустити FanARGBControl з правами адміністратора через стандартний UAC?") != QMessageBox.StandardButton.Yes:
-            return
-        try:
-            launch_elevated()
-        except (OSError, ValueError) as exc:
-            QMessageBox.warning(self, "NWinfo", str(exc))
-            return
-        self.controller._quit_requested = True
-        self.controller.close()
 
     def force_scan(self) -> None:
         self.controller.sensor_sampler.refresh_all()

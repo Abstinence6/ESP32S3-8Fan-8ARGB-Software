@@ -129,8 +129,18 @@ cannot accidentally become a temperature target.
 Not all motherboard VRM, coolant, DIMM, SSD or GPU hotspot sensors are
 exposed by NWinfo for every device. The program lists only values returned
 by the detected hardware and drivers; absent sensors are not fabricated.
-Additional low-level Intel/AMD/RAM monitoring may require administrator
-permissions and approved drivers. The LHM/HWiNFO/GPU-Z providers are not enabled. GPU temperatures come from graphics-driver APIs (AMD ADL2, NVIDIA NVAPI, Intel IGCL). CPU package/core temperatures require privileged access to MSRs via an allowed hardware-access driver and may require running FanARGBControl as Administrator. Hardware/driver support varies. No temperature is invented or replaced with a guessed WMI thermal-zone reading.
+The single EXE embeds NWinfo v1.6.6 built from pinned upstream source with
+an asInvoker manifest. The original upstream CLI requested Administrator even
+with --driver=NONE. In ordinary Windows sessions, GPU and supported disk
+providers run with --driver=NONE; CPU utilization/frequency and RAM usage use
+Windows counters through psutil. No additional service, installed agent,
+driver installation, or elevation prompt is required. CPU package/core,
+DIMM, Intel PCH and Zen temperatures still require an authorized hardware
+driver; they may be unavailable without elevated access. CPU-inclusive MAX
+cooling routes then withhold temperature instead of substituting a GPU
+reading, preserving ESP safety. Explicit GPU-only routes remain possible.
+No temperature is invented or replaced by an ACPI/WMI thermal-zone guess.
+The LHM/HWiNFO/GPU-Z providers remain disabled.
 
 Connect the **COM port** of the ESP32-S3 at **921600 baud**, or select
 **LAN / Wi-Fi** and enter its IPv4 address (LAN API 2, no key or pairing).
@@ -177,11 +187,12 @@ The GitHub Actions `windows-app.yml` workflow packages the app with PyInstaller 
 ```powershell
 py -3 -m pip install -r requirements.txt pyinstaller
 powershell -ExecutionPolicy Bypass -File .\build_windows.ps1
-# This script downloads the pinned, SHA-256 verified official NWinfoLite zip,
-# bundles its native CLI/drivers in the onefile EXE and checks embedded files.
+# Requires git, NuGet, MSBuild and Visual Studio C++ v145 on PATH.
+# Downloads verified NWinfoLite resources, builds its pinned native CLI
+# asInvoker and checks embedded files.
 ```
 
-Run `dist/FanARGBControl.exe`. No separate monitor or HTTP server is required. The GitHub Actions build verifies both the Python modules and bundled native `nwinfo.exe` inside the final executable. The `prepare_nwinfo.ps1` script pins the official NWinfoLite v1.6.6 SHA-256. Because low-level CPU sensor access depends on an approved Windows driver, the application may need elevated rights; do not disable Windows protections to make readings appear.
+Run `dist/FanARGBControl.exe`. No separate monitor or HTTP server is required. The GitHub Actions build verifies both the Python modules and bundled native `nwinfo.exe` inside the final executable. The `prepare_nwinfo.ps1` script pins the NWinfoLite v1.6.6 resource SHA-256 and source commit, rebuilds the CLI with asInvoker, and verifies the PE manifest before bundling. Low-level CPU sensor access still depends on an approved Windows driver. Do not disable Windows protections to obtain readings.
 
 ## Sensor groups (AVG and MAX)
 

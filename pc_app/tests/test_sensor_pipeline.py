@@ -62,6 +62,20 @@ class SensorPipelineTests(unittest.TestCase):
         self.assertEqual(evidence.missing_ids, ('gpu',))
         self.assertFalse(plan_sensor_telemetry([route] * 8, readings[:1], include_power=False).commands)
 
+    def test_standard_user_does_not_substitute_gpu_for_missing_cpu(self):
+        from pc_app.nwinfo_sensors import SensorBatch
+        from pc_app.sensor_pipeline import resolve_route_temperature
+        gpu = TemperatureSensor("nwinfo/gpu/amd/temperature", "GPU / AMD / Temperature", 55)
+        sensors = SensorBatch([gpu], require_cpu_for_cooling=True)
+        routes = [FanSensorRoute(primary=MAX_CPU_GPU), FanSensorRoute(primary=gpu.sensor_id),
+                  *[FanSensorRoute(primary=MAX_ALL)]*6]
+        result = plan_sensor_telemetry(routes, sensors, include_power=False)
+        self.assertEqual(result.commands, ("TEMP 2 550",))
+        self.assertIsNone(resolve_route_temperature(MAX_ALL, sensors, (), {}).celsius)
+        sensors.append(TemperatureSensor("nwinfo/cpu/intel/package", "CPU / Package Temperature", 70))
+        result = plan_sensor_telemetry(routes, sensors, include_power=False)
+        self.assertIn("TEMP 1 700", result.commands)
+
     def test_missing_sensor_clears_smoothing_and_only_valid_power_is_sent(self):
         routes = [FanSensorRoute(primary='cpu'), *[FanSensorRoute(primary='missing')] * 7]
         smoothing = SafeTemperatureFilter()
