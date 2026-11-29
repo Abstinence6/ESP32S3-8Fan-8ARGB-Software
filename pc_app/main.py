@@ -779,7 +779,7 @@ class FanArgbWindow(QMainWindow):
             self.send("PC STATUS")
             self.send("MQTT?")
             self.send("HTEMP?")
-            if self.dashboard.hardware_sensor.ntc_supported:
+            if self.dashboard.hardware_sensor.available or self.dashboard.hardware_sensor.ntc_supported:
                 self.send("HTLIST?")
             self.dashboard.device_settings.refresh_online()
 
@@ -953,6 +953,8 @@ class FanArgbWindow(QMainWindow):
             panel = self.dashboard.maintenance_panel
             panel.handle_ota_line(line)
             return
+        if self.dashboard.hardware_sensor.handle_ds_line(line):
+            return
         if self.dashboard.hardware_sensor.handle_ntc_line(line):
             return
         if self.dashboard.device_settings.handle_line(line):
@@ -1005,6 +1007,8 @@ class FanArgbWindow(QMainWindow):
                 if maintenance.ota_supported:
                     self.send("OTA?")
                 self.dashboard.hardware_sensor.set_ntc_supported(fields.get("NTC_NVS") == "1")
+                self.dashboard.hardware_sensor.set_ds_supported(
+                    fields.get("DS18B20_NVS") == "1", fields.get("DS18B20") == "1")
                 self.dashboard.firmware_status.setText(
                     f"ESP32 firmware v{version} · "
                     + ("сумісна" if version >= 8 else "оновлення потрібне для налаштувань ESP32")

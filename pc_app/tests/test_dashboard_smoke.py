@@ -2661,7 +2661,7 @@ class DashboardSmokeTests(unittest.TestCase):
         # Global sensor hardware may expose an ADC GPIO selector, but
         # per-FAN mode and probe mapping must remain in the FAN editor.
         panel = shell.hardware_sensor
-        self.assertEqual(panel.findChildren(QComboBox), [panel.ntc_gpio])
+        self.assertCountEqual(panel.findChildren(QComboBox), [panel.ds_gpio, panel.ntc_gpio])
         self.assertTrue(panel.ntc_box.isAncestorOf(panel.ntc_gpio))
         self.assertTrue(panel.ntc_box.isHidden())
         self.assertFalse(panel.ntc_gpio.isVisible())
@@ -2673,9 +2673,11 @@ class DashboardSmokeTests(unittest.TestCase):
             "FW VERSION=13 SERIAL=8 DC_READY=1 NTC_NVS=1 DS18B20=1"
         )
         self.app.processEvents()
+        panel.tabs.setCurrentIndex(panel.ntc_tab)
+        self.app.processEvents()
         self.assertTrue(panel.ntc_box.isVisible())
         self.assertTrue(panel.ntc_gpio.isVisible())
-        self.assertEqual(panel.findChildren(QComboBox), [panel.ntc_gpio])
+        self.assertCountEqual(panel.findChildren(QComboBox), [panel.ds_gpio, panel.ntc_gpio])
         dialog = shell.temperature_source_dialog
         self.assertTrue(dialog.isAncestorOf(dialog.mode))
         self.assertTrue(dialog.isAncestorOf(dialog.probe_box))

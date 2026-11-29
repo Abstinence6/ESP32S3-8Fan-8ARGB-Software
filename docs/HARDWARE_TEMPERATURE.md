@@ -5,14 +5,20 @@ and use it as a local or backup input for any of its eight fan curves.
 
 ## Electrical safety and enablement
 
-Disabled by default. Select a physically **unallocated, verified 3.3 V GPIO**
-of your actual ESP32-S3 module/PCB. Example **GPIO18, only if really free**:
+Disabled by default. In the Windows **Датчики → DS18B20** tab, select a
+physically **unallocated, verified 3.3 V GPIO** and save it to ESP32 NVS.
+The firmware supplies a list of safe, unused candidates from the active
+and saved fan/ARGB maps. On the default N16R8 Prototype R2 this is GPIO38
+(if no other circuitry on your board occupies it). Check the onboard LED
+and all additional wiring first. Legacy compile-time defaults remain
+supported; a saved runtime setting takes precedence.
 
-```ini
-build_flags =
-  -D HARDWARE_TEMP_ENABLED=1
-  -D HARDWARE_TEMP_GPIO=18
-```
+`DS18B20?` reads the active pin and permitted digital/ADC candidates.
+`DS18B20 38` enables a verified GPIO; `DS18B20 0` disables it. The
+`DS18B20_NVS=1` capability advertises runtime support. Configuration and
+re-scanning do not require a reboot. Both sensor pins are reserved against
+future fan map commits. The **Графіки** tab displays the most recent five
+minutes of real local sensor samples, with gaps for invalid readings.
 
 Wiring (normal three-wire supply, NOT parasite power):
 
@@ -24,7 +30,7 @@ Wiring (normal three-wire supply, NOT parasite power):
 
 Do NOT connect DS18B20 data to 5 V; do NOT reuse GPIOs occupied by
 PWM/TACH/ARGB, USB, bootstrapping, flash/PSRAM or PC Power. The firmware
-checks configured pin collisions at compile time, but cannot verify the
+checks configured pin collisions at runtime and on boot, but cannot verify the
 physical board's additional wiring. Max recommended cabling depends on
 topology/noise. v7 reads up to **eight sensors with CRC-checked 64-bit ROM
 addresses**, and can map each fan to its explicit ROM. With more than one

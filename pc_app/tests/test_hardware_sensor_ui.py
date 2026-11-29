@@ -148,7 +148,7 @@ class HardwareSensorPanelTests(unittest.TestCase):
         self.assertEqual(self.sent, ["HTEMP?", "HTLIST?"])
 
         self.panel.handle_status("HTEMP ENABLED=0 VALID=0")
-        self.assertIn("вимкнено у прошивці", self.panel.status.text())
+        self.assertIn("не активовані", self.panel.status.text())
         self.assertFalse(scan.isVisible())
         self.assertTrue(query.isVisible())
 
@@ -160,6 +160,46 @@ class HardwareSensorPanelTests(unittest.TestCase):
         self.assertEqual(self.sent, ["HTSCAN", "HTEMP?", "HTLIST?"])
         self.panel.handle_status("HTEMP ENABLED=1 VALID=1 TEMP=365 AGE_MS=4")
         self.assertIn("36.5", self.panel.status.text())
+
+    def test_ds_gpio_is_filtered_and_write_requires_readback(self):
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QMessageBox
+        self.panel.set_ds_supported(True)
+        self.assertEqual(self.sent[-1], "DS18B20?")
+        self.panel.handle_ds_line("DS18B20 PIN=0 PINS=0,38 ADC=0")
+        self.assertEqual(self.panel.ds_gpio.count(), 2)
+        self.assertEqual(self.panel.ntc_gpio.count(), 1)
+        self.panel.ds_gpio.setCurrentIndex(self.panel.ds_gpio.findData(38))
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            self.panel.save_ds()
+        self.assertEqual(self.sent[-1], "DS18B20 38")
+        self.assertFalse(self.panel.ds_save.isEnabled())
+        self.panel.handle_ds_line("DS18B20 PIN=0 PINS=0,38 ADC=0")
+        self.assertFalse(self.panel.ds_save.isEnabled())
+        self.panel.handle_ds_line("OK DS18B20_SAVED")
+        self.panel.handle_ds_line("DS18B20 PIN=38 PINS=0,38 ADC=0")
+        self.assertTrue(self.panel.ds_save.isEnabled())
+        self.assertEqual(self.panel.ds_gpio.currentData(), 38)
+        self.panel.reset_status()
+        self.assertFalse(self.panel.ds_save.isEnabled())
+
+    def test_graph_keeps_each_sensor_separate_and_missing_samples_are_gaps(self):
+        import math
+        rom = "2800010203040506"
+        ntc = "FE4E544300000001"
+        self.panel.handle_sensor_line(f"1 ROM={rom} VALID=1 TEMP=365")
+        self.panel.handle_sensor_line(f"2 ROM={ntc} VALID=1 KIND=NTC TEMP=250")
+        self.panel.handle_sensor_line("HTSENSOR_END COUNT=2")
+        self.assertEqual(len(self.panel._history), 2)
+        self.assertEqual(self.panel._history[rom][-1][1], 36.5)
+        self.assertEqual(self.panel._history[ntc][-1][1], 25)
+        self.panel.handle_sensor_line(f"1 ROM={rom} VALID=0")
+        self.panel.handle_sensor_line("HTSENSOR_END COUNT=1")
+        self.assertTrue(math.isnan(self.panel._history[rom][-1][1]))
+        self.assertTrue(math.isnan(self.panel._history[ntc][-1][1]))
+        self.panel.reset_status()
+        self.assertFalse(self.panel._history)
+        self.assertFalse(self.panel._curves)
 
     def test_readings_update_on_complete_discovery_and_clear_on_disconnect(self):
         self.panel.handle_status("HTEMP ENABLED=1 VALID=0")

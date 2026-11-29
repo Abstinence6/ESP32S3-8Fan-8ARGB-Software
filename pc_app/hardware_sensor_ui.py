@@ -1,10 +1,14 @@
 """Local ESP32-S3 DS18B20 and NTC temperature inputs."""
 from __future__ import annotations
 import re
-from PySide6.QtCore import Qt, Signal
+import time
+from collections import deque
+import pyqtgraph as pg
+from PySide6.QtCore import Qt, Signal, QTimer
+from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QDialogButtonBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QSpinBox,
-    QMessageBox, QPushButton, QVBoxLayout, QWidget,
+    QMessageBox, QPushButton, QTabWidget, QVBoxLayout, QWidget,
 )
 
 
@@ -21,6 +25,9 @@ class HardwareSensorPanel(QGroupBox):
         self.available = False
         self.probes: dict[str, str] = {}
         self._pending_probes: dict[str, str] = {}
+        self._pending_samples: dict[str, tuple[str, float]] = {}
+        self._history = {}
+        self._curves = {}
         layout = QVBoxLayout(self)
         self.status = QLabel(_UNCHECKED)
         self.status.setWordWrap(True)
@@ -43,9 +50,46 @@ class HardwareSensorPanel(QGroupBox):
         hint = QLabel("Призначення: Охолодження → вибраний FAN → Джерело температури.")
         hint.setWordWrap(True)
         layout.addWidget(hint)
+        self.tabs = QTabWidget()
+        layout.addWidget(self.tabs)
+        self.ds_supported = False
+        self.ds_pending = None
+        self.ds_confirmed = None
+        self._ds_timer = QTimer(self)
+        self._ds_timer.setSingleShot(True)
+        self._ds_timer.timeout.connect(self._ds_timeout)
+        self.ds_box = QWidget()
+        ds_form = QFormLayout(self.ds_box)
+        self.ds_gpio = QComboBox()
+        self.ds_gpio.addItem("Вимкнено", 0)
+        self.ds_gpio.setEnabled(False)
+        ds_form.addRow("GPIO · 1-Wire:", self.ds_gpio)
+        ds_note = QLabel(
+            "DQ → вибраний GPIO; підтягування 4,7 кОм до 3,3 В. "
+            "VDD → 3,3 В, GND → GND. До 8 локальних датчиків загалом. "
+            "Перевір додаткові з'єднання плати (зокрема LED на GPIO38)."
+        )
+        ds_note.setWordWrap(True)
+        ds_form.addRow(ds_note)
+        ds_actions = QHBoxLayout()
+        self.ds_save = QPushButton("Зберегти GPIO")
+        self.ds_save.clicked.connect(self.save_ds)
+        self.ds_save.setEnabled(False)
+        ds_actions.addWidget(self.ds_save)
+        self.ds_read = QPushButton("Прочитати GPIO")
+        self.ds_read.clicked.connect(lambda: self.controller.send("DS18B20?"))
+        self.ds_read.setEnabled(False)
+        ds_actions.addWidget(self.ds_read)
+        ds_actions.addStretch()
+        ds_form.addRow(ds_actions)
+        self.ds_status = QLabel("Вибір GPIO потребує оновленої прошивки ESP32.")
+        self.ds_status.setWordWrap(True)
+        ds_form.addRow(self.ds_status)
+        self.tabs.addTab(self.ds_box, "DS18B20 · цифрові")
+
         self.ntc_supported = False
         self.ntc_pending = None
-        self.ntc_box = QGroupBox("Терморезистор NTC · один аналоговий вхід")
+        self.ntc_box = QWidget()
         form = QFormLayout(self.ntc_box)
         self.ntc_gpio = QComboBox()
         self.ntc_gpio.addItem("Вимкнено", 0)
@@ -77,18 +121,137 @@ class HardwareSensorPanel(QGroupBox):
         self.ntc_save.clicked.connect(self.save_ntc)
         self.ntc_read = QPushButton("Прочитати NTC")
         self.ntc_read.clicked.connect(lambda: self.controller.send("NTC?"))
-        form.addRow(self.ntc_save, self.ntc_read)
+        ntc_actions = QHBoxLayout()
+        ntc_actions.addWidget(self.ntc_save)
+        ntc_actions.addWidget(self.ntc_read)
+        ntc_actions.addStretch()
+        form.addRow(ntc_actions)
         self.ntc_status = QLabel("Очікуємо підтримку NTC")
         self.ntc_status.setWordWrap(True)
         form.addRow(self.ntc_status)
-        layout.addWidget(self.ntc_box)
-        self.ntc_box.hide()
+        self.ntc_tab = self.tabs.addTab(self.ntc_box, "NTC · аналоговий")
+        self.tabs.setTabVisible(self.ntc_tab, False)
+        self.graph_box = QWidget()
+        graph_layout = QVBoxLayout(self.graph_box)
+        graph_hint = QLabel("Температура локальних датчиків · останні 5 хв · прогалини = немає достовірних даних")
+        graph_hint.setWordWrap(True)
+        graph_layout.addWidget(graph_hint)
+        self.graph = pg.PlotWidget()
+        self.graph.setMinimumHeight(210)
+        palette = self.palette()
+        self.graph.setBackground(palette.color(QPalette.ColorRole.Base))
+        for axis in ("left", "bottom"):
+            self.graph.getAxis(axis).setTextPen(palette.color(QPalette.ColorRole.Text))
+        self.graph.setLabel("left", "Температура", units="°C")
+        self.graph.setLabel("bottom", "Час до останнього опитування", units="с")
+        self.graph.showGrid(x=True, y=True, alpha=0.2)
+        self.graph.setXRange(-300, 0, padding=0)
+        self.graph.addLegend()
+        graph_layout.addWidget(self.graph)
+        self.tabs.addTab(self.graph_box, "Графіки")
+
+    def set_ds_supported(self, supported: bool, legacy_enabled: bool = False) -> None:
+        if self.ds_supported == supported:
+            if not supported and legacy_enabled:
+                self.ds_status.setText("DS18B20 активний; GPIO задано в старій прошивці.")
+            return
+        self.ds_supported = supported
+        self.ds_confirmed = self.ds_pending = None
+        self._ds_timer.stop()
+        self.ds_gpio.setEnabled(False)
+        self.ds_save.setEnabled(False)
+        self.ds_read.setEnabled(supported)
+        self.ds_status.setText("Очікуємо карту вільних GPIO від ESP32…" if supported
+                               else "Вибір GPIO потребує оновленої прошивки ESP32.")
+        if supported:
+            self.controller.send("DS18B20?")
+
+    def _ds_timeout(self) -> None:
+        self.ds_pending = None
+        self.ds_status.setText("Немає підтвердження ESP32 — прочитай GPIO ще раз.")
+        self.ds_save.setEnabled(self.ds_supported and self.ds_confirmed is not None)
+
+    def save_ds(self) -> None:
+        pin = self.ds_gpio.currentData()
+        if not self.ds_supported or self.ds_pending is not None or pin is None:
+            return
+        if QMessageBox.question(
+            self, "Зберегти GPIO DS18B20",
+            "Переконайся, що GPIO фізично вільний, а DQ підтягнутий до 3,3 В. "
+            "Змінити GPIO та повторно просканувати датчики?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        if self.controller.send(f"DS18B20 {pin}"):
+            self.ds_pending = pin
+            self.ds_save.setEnabled(False)
+            self.ds_status.setText("Очікуємо підтвердження ESP32…")
+            self._ds_timer.start(5000)
+
+    @staticmethod
+    def _fill_gpio(combo, pins, selected, adc=False) -> None:
+        combo.clear()
+        for pin in sorted(set(pins)):
+            label = "Вимкнено" if pin == 0 else f"GPIO{pin}"
+            if adc and pin:
+                label += f" · ADC{'1' if pin <= 10 else '2'}"
+            combo.addItem(label, pin)
+        combo.setCurrentIndex(combo.findData(selected))
+        if combo.currentIndex() < 0:
+            combo.setCurrentIndex(combo.findData(0))
+
+    def handle_ds_line(self, line: str) -> bool:
+        if line == "OK DS18B20_SAVED":
+            if self.ds_supported:
+                self.controller.send("DS18B20?")
+                self.controller.send("HTEMP?")
+                self.controller.send("HTLIST?")
+            return True
+        if line.startswith("ERR DS18B20"):
+            self._ds_timer.stop()
+            self.ds_pending = None
+            self.ds_status.setText("ESP32 відхилив GPIO: " + line)
+            self.ds_save.setEnabled(self.ds_supported and self.ds_confirmed is not None)
+            return True
+        if not line.startswith("DS18B20 "):
+            return False
+        try:
+            fields = dict(x.split("=", 1) for x in line.split()[1:])
+            pin = int(fields["PIN"])
+            allowed = [int(x) for x in fields["PINS"].split(",")]
+            adc = [int(x) for x in fields["ADC"].split(",")]
+            if pin not in allowed or 0 not in allowed or 0 not in adc:
+                return True
+            if any(not 0 <= p <= 48 for p in allowed) or any(not 0 <= p <= 18 for p in adc):
+                return True
+        except (KeyError, ValueError):
+            return True
+        if not self.ds_supported:
+            return True
+        # Only a matching readback confirms a pending write. Keep the draft
+        # while waiting, even if another delayed query reports the old pin.
+        pending = self.ds_pending
+        selected = pending if pending is not None else pin
+        self._fill_gpio(self.ds_gpio, allowed, selected)
+        self._fill_gpio(self.ntc_gpio, adc, self.ntc_gpio.currentData(), adc=True)
+        self.ds_confirmed = pin
+        self.ds_gpio.setEnabled(True)
+        if pending is not None and pin != pending:
+            return True
+        self.ds_pending = None
+        self._ds_timer.stop()
+        self.ds_save.setEnabled(True)
+        label = f"GPIO{pin} · 1-Wire активний" if pin else "Вимкнено"
+        self.ds_status.setText(label + " · підтверджено ESP32")
+        if len(allowed) == 1:
+            self.ds_status.setText("Немає вільних дозволених GPIO. " + self.ds_status.text())
+        return True
 
     def set_ntc_supported(self, supported: bool) -> None:
         if self.ntc_supported == supported:
             return
         self.ntc_supported = supported
-        self.ntc_box.setVisible(supported)
+        self.tabs.setTabVisible(self.ntc_tab, supported)
         self.ntc_save.setEnabled(False)
         self.ntc_pending = None
         self.support_changed.emit(self.available or self.ntc_supported)
@@ -152,9 +315,16 @@ class HardwareSensorPanel(QGroupBox):
 
     def reset_status(self) -> None:
         self.set_ntc_supported(False)
+        self.set_ds_supported(False)
+        self.ds_status.setText("Вибір GPIO потребує оновленої прошивки ESP32.")
         self._set_available(False)
         self.probes.clear()
         self._pending_probes.clear()
+        self._pending_samples.clear()
+        self._history.clear()
+        for curve in self._curves.values():
+            self.graph.removeItem(curve)
+        self._curves.clear()
         self.readings.clear()
         self.probes_changed.emit()
         self.status.setText(_UNCHECKED)
@@ -162,14 +332,43 @@ class HardwareSensorPanel(QGroupBox):
     def refresh(self) -> None:
         self.controller.send("HTEMP?")
         self.controller.send("HTLIST?")
+        if self.ds_supported:
+            self.controller.send("DS18B20?")
 
     def scan(self) -> None:
         if self.available:
             self.controller.send("HTSCAN")
             self.refresh()
 
+    def _update_graph(self) -> None:
+        now = time.monotonic()
+        for rom in set(self._history) | set(self._pending_samples):
+            sample = self._pending_samples.get(rom)
+            if rom not in self._history:
+                self._history[rom] = deque(maxlen=600)
+                name = sample[0]
+                color = pg.intColor(sum(ord(ch) for ch in rom) % 12, hues=12)
+                self._curves[rom] = self.graph.plot(
+                    name=f"{name} · {rom[-6:]}", pen=pg.mkPen(color, width=2),
+                    symbol="o", symbolSize=3, symbolPen=None, symbolBrush=color,
+                )
+            history = self._history[rom]
+            history.append((now, sample[1] if sample else float("nan")))
+            while history and now - history[0][0] > 300:
+                history.popleft()
+            # Do not retain a permanently missing sensor forever.
+            if rom not in self._pending_samples and not any(v == v for _, v in history):
+                self.graph.removeItem(self._curves.pop(rom))
+                del self._history[rom]
+                continue
+            self._curves[rom].setData(
+                [t - now for t, _ in history], [v for _, v in history], connect="finite")
+        self.graph.setXRange(-300, 0, padding=0)
+        self._pending_samples.clear()
+
     def handle_sensor_line(self, text: str) -> None:
         if text.startswith("HTSENSOR_END"):
+            self._update_graph()
             self.probes = self._pending_probes
             self._pending_probes = {}
             self.readings.setText("\n".join(self.probes.values()))
@@ -182,13 +381,19 @@ class HardwareSensorPanel(QGroupBox):
         rom = match.group(1).upper()
         fields = dict(x.split("=", 1) for x in text.split() if "=" in x)
         reading = "немає свіжого значення"
+        value = float("nan")
         if match.group(2) == "1":
             try:
-                reading = f"{int(fields['TEMP']) / 10:.1f} °C"
+                value = int(fields["TEMP"]) / 10
+                if not 0 <= value <= 125:
+                    value = float("nan")
+                else:
+                    reading = f"{value:.1f} °C"
             except (KeyError, ValueError):
                 pass
         name = "NTC" if fields.get("KIND") == "NTC" else "DS18B20"
         self._pending_probes[rom] = f"{name} · {rom} · {reading}"
+        self._pending_samples[rom] = (name, value)
 
     def handle_status(self, text: str) -> None:
         flags = dict(x.split("=", 1) for x in text.split() if "=" in x)
