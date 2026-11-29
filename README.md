@@ -379,3 +379,9 @@ Known N16R8 Native USB operational builds support explicitly paired, authenticat
 application-only OTA on the local network. Pair once over USB; updates preserve
 NVS and the current slot until the new image is verified. See [LAN OTA](docs/LAN_OTA.md)
 for supported targets, manual rollback and hardware safety limits.
+
+## PC case map, group effects and game synchronization
+
+The PC map supports eight draggable fan icons, 0–359° ring orientation, ordered
+virtual LED groups and autonomous effects. See [case layout and games](docs/ARGB_GROUPS.md)
+and [authenticated LAN console](docs/LAN_CONTROL.md).

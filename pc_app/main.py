@@ -61,6 +61,7 @@ from application_profiles import (
     runtime_commands, scan_processes,
 )
 from application_profiles_ui import ApplicationProfilesDialog
+from game_sync_ui import GameSync,GameSyncDialog
 from pid_autotune_ui import PidAutotuneDialog
 from telemetry_store import TelemetryStore
 from sensor_pipeline import (
@@ -89,6 +90,7 @@ class FanArgbWindow(QMainWindow):
         self._reconnect_armed = False
         self._lan_target = None
         self._lan_dialog = None
+        self.game_sync = None
         self.read_buffer = ""
         self.temperatures: list[TemperatureSensor] = []
         self.last_temperature_sample_at = float("-inf")
@@ -165,6 +167,7 @@ class FanArgbWindow(QMainWindow):
         self.rgb_stream = AdaptiveRgbStream()
         self.sacn_forwarded = 0
         self._build_ui()
+        self.game_sync = GameSync(self)
         self._setup_tray()
         self.refresh_ports()
         self._update_targets()
@@ -826,6 +829,7 @@ class FanArgbWindow(QMainWindow):
         self.app_policy.reset()
         if self.pid_tune_dialog is not None:
             self.pid_tune_dialog.set_connected(False)
+        if self.game_sync is not None:self.game_sync.set_supported(False)
         self.dashboard.case_layout.set_supported(False)
         self.dashboard.native_effects.set_supported(False)
         self.dashboard.reactive_argb.set_supported(False)
@@ -925,6 +929,8 @@ class FanArgbWindow(QMainWindow):
         if self.pid_tune_dialog is not None and self.pid_tune_dialog.handle_line(line):
             return
         if self.dashboard.temperature_argb.handle_line(line):
+            return
+        if self.game_sync is not None and self.game_sync.handle_line(line):
             return
         if self.dashboard.case_layout.handle_line(line):
             return
@@ -1026,6 +1032,7 @@ class FanArgbWindow(QMainWindow):
                 self.dashboard.native_effects.set_max_mode(int(fields.get("FXMAX", "4")))
                 self.dashboard.native_effects.set_supported(fields.get("FX") == "1")
                 self.dashboard.case_layout.set_supported(fields.get("FXGROUP") == "1")
+                if self.game_sync is not None:self.game_sync.set_supported(fields.get("FXGAME")=="1")
                 self.dashboard.case_layout.set_mask(self.dashboard.available_channel_mask)
                 self.offline_supported = fields.get("OFFLINE") == "1"
                 self.airflow_supported = fields.get("AIRFLOW") == "1"
@@ -1974,6 +1981,9 @@ class FanArgbWindow(QMainWindow):
         self.settings.setValue("fanHealthRefsV1", self.tach_monitor.export_references())
         self.log(f"Fan Health FAN {self.current_fan}: еталон скинуто")
 
+    def open_game_sync(self) -> None:
+        if self.game_sync is not None:GameSyncDialog(self.game_sync,self).exec()
+
     def open_application_profiles(self) -> None:
         ApplicationProfilesDialog(self.settings, self._application_rules_changed, self).exec()
 
@@ -2410,6 +2420,7 @@ class FanArgbWindow(QMainWindow):
             return
         if self.tray_icon is not None:
             self.tray_icon.hide()
+        if self.game_sync is not None:self.game_sync.close()
         self.dashboard.studio.stop()
         self.audio_capture.stop()
         self.openrgb_native.stop()

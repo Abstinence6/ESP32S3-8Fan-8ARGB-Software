@@ -15,7 +15,7 @@ _ALLOWED = re.compile(
     r"autoProfiles|smoothTemperatures|minimizeToTray|"
     r"sacnEnabled|argbStudioPreset|nwinfoProviders|"
     r"fanGroupsV1|fanHealthRefsV1|appProfileRulesV1|appProfilesEnabled|"
-    r"reactiveHostSourcesV1|caseLayoutV1)$"
+    r"reactiveHostSourcesV1|caseLayoutV1|gameSyncV1)$"
 )
 
 
@@ -48,16 +48,18 @@ def validate_backup(data: object) -> dict[str, str]:
         from .tach_health import load_references
         from .reactive_argb import load_slots
         from .case_layout import loads as case_loads
+        from .game_sync import loads as game_loads
     except ImportError:
         from fan_groups import loads as groups_loads
         from application_profiles import loads as app_loads
         from tach_health import load_references
         from reactive_argb import load_slots
         from case_layout import loads as case_loads
+        from game_sync import loads as game_loads
     for key, reader in (("fanGroupsV1", groups_loads),
                         ("appProfileRulesV1", app_loads),
                         ("fanHealthRefsV1", load_references),
-                        ("reactiveHostSourcesV1", load_slots), ("caseLayoutV1", case_loads)):
+                        ("reactiveHostSourcesV1", load_slots), ("caseLayoutV1", case_loads), ("gameSyncV1", game_loads)):
         if key in values:
             reader(values[key])
     return values
