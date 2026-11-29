@@ -780,6 +780,7 @@ class DeviceSettingsPanel(QWidget):
             elif kind == "argb":
                 self.controller.send(f"STRIPCFG? {self._expected['channel']}")
                 self.controller.send("ARGBSTATUS")
+                self.controller.send("LEDS")
             elif kind == "fan":
                 self.controller.send(f"CONFIG {self._expected['channel']}")
             self._verify = "pending_" + str(kind)
@@ -1085,7 +1086,14 @@ class DeviceSettingsPanel(QWidget):
             brightness = int(data["BRIGHT"])
         except (ValueError, KeyError):
             return
+        if not (1 <= ch <= 8 and 1 <= pixels <= 170 and 0 <= brightness <= 255):
+            return
         self._strip_snapshot[ch] = {"leds": pixels, "reverse": reverse, "brightness": brightness}
+        if self.controller.led_counts is not None:
+            counts = list(self.controller.led_counts)
+            if counts[ch - 1] != pixels:
+                counts[ch - 1] = pixels
+                self.controller.set_led_counts(counts)
         if ch == self.rgb_zone.currentData():
             self._rgb_known = True
             self._update_buttons()

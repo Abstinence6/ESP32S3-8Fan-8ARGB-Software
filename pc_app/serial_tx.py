@@ -58,7 +58,7 @@ class SerialTransmitter:
         if words[0] == "PROFILE" and len(words) >= 2 and words[1] in ("SELECT", "CLEAR"):
             return tuple(range(1, 9))
         token = None
-        if words[0] in ("LED", "OFF", "RAINBOW") and len(words) >= 2:
+        if words[0] in ("LED", "OFF", "RAINBOW", "STRIP", "ARGBCFG", "REVERSE") and len(words) >= 2:
             token = words[1]
         elif (words[0] in ("FX", "RFX", "AUDIOCFG") and len(words) >= 3
               and words[1] in ("SET", "START", "STOP")):

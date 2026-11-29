@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Sequence
 
 PRESETS: dict[str, list[tuple[int, int]]] = {
-    "Silent": [(25, 30), (35, 35), (45, 45), (60, 75), (75, 100)],
+    "Silent": [(15, 20), (40, 20), (55, 30), (75, 75), (100, 100)],
     "Balanced": [(25, 35), (35, 45), (50, 65), (65, 85), (80, 100)],
     "Performance": [(25, 45), (35, 55), (45, 75), (55, 95), (70, 100)],
 }

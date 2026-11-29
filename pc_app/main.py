@@ -385,7 +385,7 @@ class FanArgbWindow(QMainWindow):
         self.curve_plot.setLabel("left", "PWM", units="%")
         self.curve_plot.setLabel("bottom", "Температура", units="°C")
         self.curve_plot.showGrid(x=True, y=True, alpha=0.3)
-        self.curve_plot.setRange(xRange=(-4, 129), yRange=(-4, 104), padding=0)
+        self.curve_plot.setRange(xRange=(11, 104), yRange=(-4, 104), padding=0)
         self.curve_plot.setMouseEnabled(x=False, y=False)
         self.curve_plot.setMenuEnabled(False)
         self.curve_plot.hideButtons()
@@ -876,6 +876,18 @@ class FanArgbWindow(QMainWindow):
             self.disconnect()
             return False
 
+    def set_led_counts(self, counts: list[int]) -> None:
+        if len(counts) != 8 or any(not 0 <= count <= 170 for count in counts):
+            return
+        if self.led_counts != counts:
+            self.led_counts = list(counts)
+            self.rgb_stream.reset()
+            if self.tx is not None:
+                self.tx.clear()
+            self.dashboard._refresh_zone_previews()
+        if self.dashboard.temperature_argb.active:
+            self.dashboard.temperature_argb._tick()
+
     def queue_rgb(self, channel: int, packet: bytes, *, source: str = "USB RGB") -> bool:
         if not self.port or self.tx is None:
             return False
@@ -1123,8 +1135,8 @@ class FanArgbWindow(QMainWindow):
                 counts = [int(item) for item in tokens[1:]]
             except ValueError:
                 counts = []
-            if len(counts) == 8 and all(1 <= number <= 170 for number in counts):
-                self.led_counts = counts
+            if len(counts) == 8 and all(0 <= number <= 170 for number in counts):
+                self.set_led_counts(counts)
                 self.log("ARGB: " + ", ".join(f"{count} LED" for count in counts))
             return
         if len(tokens) == 4 and tokens[0] in ("CAL_POINT", "CAL_RESULT"):
@@ -1729,6 +1741,10 @@ class FanArgbWindow(QMainWindow):
     def _update_curve_line(self) -> None:
         points = self._active_curve()
         self.curve_line.setData([t for t, _ in points], [p for _, p in points])
+        # Normally 15–100 °C. Show legacy ESP readback honestly rather than
+        # silently modifying a previously saved, wider curve.
+        self.curve_plot.setXRange(min(15, points[0][0]) - 4,
+                                  max(100, points[-1][0]) + 4, padding=0)
         self.dashboard._refresh_curve_operating_point()
         self.refresh_curve_feedback()
 
@@ -1740,8 +1756,14 @@ class FanArgbWindow(QMainWindow):
         item = self.target_items[index]
         temp = int(round(item.pos().x()))
         pwm = int(round(item.pos().y()))
-        left_t = 0 if index == 0 else points[index - 1][0] + 1
-        right_t = 125 if index == 4 else points[index + 1][0] - 1
+        left_t = 15 if index == 0 else max(15, points[index - 1][0] + 1)
+        right_t = 100 if index == 4 else min(100, points[index + 1][0] - 1)
+        if left_t > right_t:
+            # A legacy curve can have multiple out-of-range neighbours.
+            # Numeric editing can correct them together.
+            item.setPos(*points[index])
+            self.updating_targets = False
+            return
         left_p = 0 if index == 0 else points[index - 1][1]
         right_p = 100 if index == 4 else points[index + 1][1]
         temp = max(left_t, min(right_t, temp))
@@ -1783,16 +1805,16 @@ class FanArgbWindow(QMainWindow):
             grid.addWidget(QLabel(str(row)), row, 0)
             pair = []
             for column, (value, maximum, name) in enumerate(
-                ((temp, 125, "Температура"), (pwm, 100, "PWM")), start=1,
+                ((temp, 100, "Температура"), (pwm, 100, "PWM")), start=1,
             ):
                 spin = QSpinBox()
-                spin.setRange(0, maximum)
+                spin.setRange(15 if column == 1 else 0, maximum)
                 spin.setValue(value)
                 spin.setAccessibleName(f"Точка {row} · {name}")
                 grid.addWidget(spin, row, column)
                 pair.append(spin)
             editors.append(tuple(pair))
-        rule = QLabel("Температура має зростати, PWM не може спадати.")
+        rule = QLabel("Температура 15–100 °C має зростати, PWM не може спадати.")
         layout.addWidget(rule)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         apply = buttons.button(QDialogButtonBox.StandardButton.Ok)
@@ -1807,7 +1829,7 @@ class FanArgbWindow(QMainWindow):
             valid = validate_curve(points())
             apply.setEnabled(valid)
             rule.setText(("" if valid else "Виправ порядок: ") +
-                         "температура має зростати, PWM не може спадати.")
+                         "температура 15–100 °C має зростати, PWM не може спадати.")
 
         def update_draft():
             values = points()
@@ -1823,6 +1845,7 @@ class FanArgbWindow(QMainWindow):
                 spin.valueChanged.connect(validate)
         buttons.accepted.connect(update_draft)
         buttons.rejected.connect(dialog.reject)
+        validate()
         dialog.open()
 
     def _request_curve_readback(self, key: tuple[int, bool], expected: list[tuple[int, int]] | None = None) -> None:

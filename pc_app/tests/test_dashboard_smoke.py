@@ -149,7 +149,11 @@ class DashboardSmokeTests(unittest.TestCase):
         shell.argb_channel_buttons[7].click()
         self.assertEqual(panel.rgb_zone.currentData(), 7)
         self.window.handle_line("STRIPCFG CH=1 LEDS=30 REVERSE=0 BRIGHT=64")
+        self.window.handle_line("LEDCOUNTS 30 30 30 30 30 30 30 30")
         self.window.handle_line("STRIPCFG CH=7 LEDS=66 REVERSE=1 BRIGHT=180")
+        self.assertEqual(self.window.led_counts[6], 66)
+        self.assertEqual(shell.argb_zone_counts[7].text(), "66 LED")
+        self.assertEqual(shell.overview_rgb_counts[7].text(), "66 LED")
         # Changing selection mid-write must not redirect verification to a
         # different fan / strip; transaction remains bound to its saved channel.
         shell.fan_channel_buttons[4].click()
@@ -1240,7 +1244,7 @@ class DashboardSmokeTests(unittest.TestCase):
         shell.set_connected(False)
         self.assertIn("Немає", shell.fan_live_state.text())
 
-    def test_compact_curve_axes_are_visible_and_allow_125_c_and_100_pwm(self):
+    def test_compact_curve_axes_are_visible_and_allow_15_to_100_c(self):
         from PySide6.QtCore import QPoint
         shell = self.window.dashboard
         self.window.resize(1080, 760)
@@ -1252,8 +1256,10 @@ class DashboardSmokeTests(unittest.TestCase):
         bottom_right = plot.mapTo(scroll.viewport(), QPoint(plot.width() - 1, plot.height() - 1))
         self.assertTrue(scroll.viewport().rect().contains(bottom_right))
         (x_min, x_max), (y_min, y_max) = plot.viewRange()
-        self.assertLess(x_min, 0)
-        self.assertGreater(x_max, 125)
+        self.assertLessEqual(x_min, 15)
+        self.assertGreaterEqual(x_max, 100)
+        self.assertGreater(x_min, 0)
+        self.assertLess(x_max, 125)
         self.assertLess(y_min, 0)
         self.assertGreater(y_max, 100)
 

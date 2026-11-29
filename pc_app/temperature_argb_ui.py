@@ -126,7 +126,7 @@ class TemperatureArgbPanel(QGroupBox):
         root = QVBoxLayout(self)
         help_label = QLabel(
             "Призначення датчиків, групи й пороги записуються до NVS ESP32 "
-            "та відновлюються після перезапуску. Потрібні ПК, NWinfo й USB, "
+            "та відновлюються після перезапуску. Потрібні ПК, NWinfo й USB або LAN, "
             "щоб передавати поточні температури. "
             "Синій → зелений → жовтий → червоний. "
             "Якщо датчик втрачено — помаранчевий колір."
@@ -730,7 +730,7 @@ class TemperatureArgbPanel(QGroupBox):
     def stop(self) -> None:
         self.timer.stop()
         self.active = False
-        self.status.setText("Зупинено · останні USB-кадри згаснуть через 3 с")
+        self.status.setText("Зупинено · останні RGB-кадри згаснуть через 3 с")
 
     def _tick(self) -> None:
         if not self.active:
@@ -752,6 +752,8 @@ class TemperatureArgbPanel(QGroupBox):
             if color is None:
                 continue
             num_leds = min(170, self.controller.led_counts[ch - 1])
+            if num_leds <= 0:
+                continue
             try:
                 if not self.controller.queue_rgb(
                     ch, encode_rgb_frame(ch, bytes(color) * num_leds), source="Температура ПК"
