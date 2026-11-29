@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import os
+from datetime import datetime
 from pathlib import Path
 import re
 import tempfile
@@ -108,6 +109,20 @@ def _download_bytes(url: str, limit: int) -> bytes:
     except HTTPError as exc:
         if exc.code == 404 and url == API_URL:
             raise ValueError("На GitHub ще немає опублікованих Releases.") from exc
+        if exc.code == 403 and url == API_URL:
+            remaining = exc.headers.get("X-RateLimit-Remaining", "")
+            reset = exc.headers.get("X-RateLimit-Reset", "")
+            if remaining == "0":
+                retry = ""
+                try:
+                    retry = datetime.fromtimestamp(int(reset)).strftime("%H:%M")
+                except (TypeError, ValueError, OverflowError, OSError):
+                    pass
+                suffix = (f" Спробуй після {retry} за місцевим часом."
+                          if retry else " Спробуй пізніше.")
+                raise ValueError(
+                    "GitHub тимчасово обмежив запити до Releases API для цієї мережі." + suffix
+                ) from exc
         raise ValueError(f"GitHub HTTP {exc.code}") from exc
     except (URLError, TimeoutError, OSError) as exc:
         raise ValueError(f"Не вдалося зв'язатися з GitHub: {exc}") from exc

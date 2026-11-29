@@ -107,7 +107,9 @@ def main() -> int:
     if not any(x.endswith("/nwinfo.exe") or x == "nwinfo.exe" for x in entries):
         print("FAIL: NWinfo sensor engine is missing from Windows EXE", file=sys.stderr)
         return 1
-    helper_embedded = any(x.endswith("/sensorhelper/sensorhelper.exe") for x in entries)
+    helper_embedded = any(
+        x.rsplit("/", 1)[-1] == "sensorhelper.exe" for x in entries
+    )
     if not helper_embedded:
         print("FAIL: Protected sensor helper payload is missing from Windows EXE", file=sys.stderr)
         return 1
