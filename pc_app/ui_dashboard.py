@@ -2160,6 +2160,14 @@ class DashboardShell(QWidget):
             button.setAccessibleName(f"Вибрати {name}")
             button.setToolTip(plain_tooltip(f"{name} · вибір каналу без відправлення команд"))
 
+    def effect_targets(self,family,selected):
+        """Only an explicit all-zones selection in the active family widens writes."""
+        key=self.scene_box.currentData() or ""
+        active="native" if key.startswith("native:") else key
+        if active==family and self.scope_all.isChecked():
+            return self.argb_targets(True)
+        return [selected] if self.is_argb_available(selected) else []
+
     def _refresh_static_swatch(self):
         color=QColor(*self.static_color)
         self.static_color_button.setText(color.name().upper())
@@ -2704,8 +2712,10 @@ class DashboardShell(QWidget):
             panel.setVisible(bool(self.argb_installed_mask) and family == key)
         self.static_panel.setVisible(family=="static")
         basic=family=="static" or family.startswith("preset:")
-        for control in (self.scope_one, self.scope_all,self.argb_scene_target,self.argb_apply_button):
-            control.setVisible(bool(basic))
+        scoped=basic or family in ("native","sensors","audio")
+        for control in (self.scope_one,self.scope_all,self.argb_scene_target):
+            control.setVisible(bool(scoped))
+        self.argb_apply_button.setVisible(bool(basic))
         self._refresh_argb_draft(time.monotonic())
         self._arrange_argb_workspace()
 

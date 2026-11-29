@@ -352,52 +352,62 @@ class ReactiveArgbPanel(QGroupBox):
         if shell.native_checkbox.isChecked(): shell.native_checkbox.setChecked(False)
         if self.controller.bridge_checkbox.isChecked(): self.controller.bridge_checkbox.setChecked(False)
 
-    def preview(self):
-        if not self._ready():
-            return False
-        try:
-            scene=self._make_scene()
-            command=make_set(scene)
-        except (ValueError,TypeError) as exc:
-            QMessageBox.warning(self,"Реактивна підсвітка",str(exc))
-            return False
-        self._stop_external()
-        if not self._send(command):
-            self.status.setText("USB недоступний або ESP32 не підтримує RFX")
-            return False
+    def _targets(self):
+        return self.controller.dashboard.effect_targets("sensors",self.current)
+
+    def _scenes(self):
+        template=self._make_scene()
+        sensor_id=str(self.host_sensor.currentData() or "") if template.source==24+self.current else ""
         slots=self.host_slots.copy()
-        slots[self.current-1]=(str(self.host_sensor.currentData() or "")
-                               if scene.source==24+self.current else "")
+        scenes=[]
+        for ch in self._targets():
+            source=24+ch if template.source==24+self.current else template.source
+            scene=replace(template,channel=ch,source=source)
+            command=make_set(scene)
+            slots[ch-1]=sensor_id
+            scenes.append((scene,command))
+        return scenes,list(load_slots(dump_slots(slots)))
+
+    def preview(self):
+        if not self._ready():return False
+        try:
+            scenes,slots=self._scenes()
+        except (ValueError,TypeError) as exc:
+            QMessageBox.warning(self,"Реактивна підсвітка",str(exc));return False
+        if not scenes:return False
+        self._stop_external()
+        for scene,command in scenes:
+            if not self._send(command):
+                self.status.setText("Передачу перервано · можливе часткове застосування")
+                return False
         if not self._invalid_host_config:
-            self.host_slots=list(load_slots(dump_slots(slots)))
+            self.host_slots=slots
             self.controller.settings.setValue(MAPPING_KEY,dump_slots(self.host_slots))
         else:
-            self.status.setText("RFX надіслано, але попередній запис ПК-датчиків пошкоджено. "
-                                "Для нового збереження потрібне окреме підтвердження.")
+            self.status.setText("RFX надіслано, але запис ПК-датчиків пошкоджено. Для нового збереження потрібне підтвердження.")
             return True
-        self.status.setText("Ефект запущено на ESP32; збереження в NVS окремою кнопкою")
+        self.status.setText(f"Ефект надіслано для {len(scenes)} зон; NVS не змінено")
         return True
 
     def save(self):
-        if not self.preview(): return
+        if not self.preview():return
         if self._invalid_host_config:
             answer=QMessageBox.question(self,"Відновлення налаштувань",
                 "Збережений список ПК-датчиків пошкоджено. Перезаписати його поточними налаштуваннями?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
-            if answer!=QMessageBox.StandardButton.Yes: return
-            slots=self.host_slots.copy()
-            slots[self.current-1]=(str(self.host_sensor.currentData() or "")
-                                   if self.source.currentData()==24+self.current else "")
-            self.host_slots=list(load_slots(dump_slots(slots)))
+                QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No)
+            if answer!=QMessageBox.StandardButton.Yes:return
+            _,self.host_slots=self._scenes()
             self.controller.settings.setValue(MAPPING_KEY,dump_slots(self.host_slots))
             self._invalid_host_config=False
-        if (self._send(f"RFX BOOT {self.current} {int(self.boot.isChecked())}") and
-            self._send("RFX SAVE")):
+        for ch in self._targets():
+            if not self._send(f"RFX BOOT {ch} {int(self.boot.isChecked())}"):return
+        if self._send("RFX SAVE"):
             self.status.setText("Очікування підтвердження збереження RFX_SAVED")
 
     def stop(self):
-        if self._send(f"RFX STOP {self.current}"):
-            self.status.setText("Реактивний ефект вимкнено")
+        for ch in self._targets():
+            if not self._send(f"RFX STOP {ch}"):return
+        self.status.setText("Команду зупинки реактивного ефекту надіслано")
 
     def readback(self, *, replace_draft=False):
         ch=self.current

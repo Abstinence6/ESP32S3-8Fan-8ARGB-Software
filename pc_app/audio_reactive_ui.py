@@ -152,32 +152,35 @@ class AudioReactivePanel(QGroupBox):
     def _send(self,text: str)->bool:
         return self._ready() and self.controller.send(text)
 
+    def _targets(self):
+        return self.controller.dashboard.effect_targets("audio",self._channel)
+
     def preview(self)->bool:
-        if not self._ready():
-            return False
-        ch=self._channel
-        parts=[ch,self.style.currentIndex()+1,self.gain.value(),self.brightness.value(),
-               *self.colors[0],*self.colors[1]]
-        shell=self.controller.dashboard
-        if shell.studio.active: shell.studio.stop()
-        if shell.temperature_argb.active: shell.temperature_argb.stop()
-        if shell.native_checkbox.isChecked(): shell.native_checkbox.setChecked(False)
-        if self.controller.bridge_checkbox.isChecked(): self.controller.bridge_checkbox.setChecked(False)
-        if not self._send("AUDIOCFG SET "+" ".join(map(str,parts))):
-            self.status.setText("Не вдалося надіслати AUDIOCFG")
-            return False
-        self.status.setText("Сцена активна на ESP32 (ще не збережена)")
+        if not self._ready():return False
+        targets=self._targets()
+        if not targets:return False
+        self.controller.stop_host_argb()
+        for ch in targets:
+            parts=[ch,self.style.currentIndex()+1,self.gain.value(),self.brightness.value(),
+                   *self.colors[0],*self.colors[1]]
+            if not self._send("AUDIOCFG SET "+" ".join(map(str,parts))):
+                self.status.setText("Передачу перервано · можливе часткове застосування")
+                return False
+        self.status.setText(f"Аудіосцену надіслано для {len(targets)} зон (ще не збережена)")
         return True
 
     def save(self):
-        if not self.preview(): return
-        ch=self._channel
-        if self._send(f"AUDIOCFG BOOT {ch} {int(self.boot.isChecked())}") and self._send("AUDIOCFG SAVE"):
+        targets=self._targets()
+        if not self.preview():return
+        for ch in targets:
+            if not self._send(f"AUDIOCFG BOOT {ch} {int(self.boot.isChecked())}"):return
+        if self._send("AUDIOCFG SAVE"):
             self.status.setText("Очікування підтвердження AUDIOCFG_SAVED")
 
     def stop(self):
-        if self._send(f"AUDIOCFG STOP {self._channel}"):
-            self.status.setText("Аудіосцену вимкнено")
+        for ch in self._targets():
+            if not self._send(f"AUDIOCFG STOP {ch}"):return
+        self.status.setText("Команду зупинки аудіосцени надіслано")
 
     def readback(self, *, replace_draft=False):
         ch=self._channel

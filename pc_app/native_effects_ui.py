@@ -162,39 +162,46 @@ class NativeEffectsPanel(QGroupBox):
     def _send(self,command):
         return self._ready() and self.controller.send(command)
 
+    def _targets(self):
+        shell=self.controller.dashboard
+        return shell.effect_targets("native",self._channel)
+
     def preview(self):
         if not self._ready():
             return False
+        targets=self._targets()
+        if not targets:return False
         if self.mode.currentIndex() >= self.max_mode:
             self.status.setText("Цей ефект потребує нової прошивки")
             return False
         try:
-            cmd = make_fx_set(self._channel,self.mode.currentIndex()+1,
-                              *self.colors,self.speed.value(),self.brightness.value(),
-                              int(self.direction.isChecked()))
+            commands=[make_fx_set(ch,self.mode.currentIndex()+1,
+                       *self.colors,self.speed.value(),self.brightness.value(),
+                       int(self.direction.isChecked())) for ch in targets]
         except ValueError as exc:
-            QMessageBox.warning(self,"ARGB ESP32",str(exc))
-            return False
-        shell = self.controller.dashboard
-        if shell.studio.active: shell.studio.stop()
-        if shell.temperature_argb.active: shell.temperature_argb.stop()
-        if shell.native_checkbox.isChecked(): shell.native_checkbox.setChecked(False)
-        if self.controller.bridge_checkbox.isChecked(): self.controller.bridge_checkbox.setChecked(False)
+            QMessageBox.warning(self,"ARGB ESP32",str(exc));return False
+        self.controller.stop_host_argb()
         if getattr(self.controller,'argb_fade_supported',False):
-            if not self._send(f"FXFADE 1200 {1 << (self._channel-1)}"):return False
-        ok = self._send(cmd)
-        self.status.setText("Сцену надіслано; NVS не змінено" if ok else "COM недоступний")
-        return ok
+            if not self._send(f"FXFADE 1200 {sum(1<<(ch-1) for ch in targets)}"):return False
+        for cmd in commands:
+            if not self._send(cmd):
+                self.status.setText("Передачу перервано · можливе часткове застосування")
+                return False
+        self.status.setText(f"Сцену надіслано для {len(targets)} зон; NVS не змінено")
+        return True
 
     def save(self):
-        if not self.preview(): return
-        ch = self._channel
-        if self._send(f"FX BOOT {ch} {int(self.boot.isChecked())}") and self._send("FX SAVE"):
+        targets=self._targets()
+        if not self.preview():return
+        for ch in targets:
+            if not self._send(f"FX BOOT {ch} {int(self.boot.isChecked())}"):return
+        if self._send("FX SAVE"):
             self.status.setText("Очікування підтвердження FX_SAVED")
 
     def stop(self):
-        if self._send(f"FX STOP {self._channel}"):
-            self.status.setText("FX STOP надіслано")
+        for ch in self._targets():
+            if not self._send(f"FX STOP {ch}"):return
+        self.status.setText("FX STOP надіслано")
 
     def readback(self, *, replace_draft=False):
         ch = self._channel

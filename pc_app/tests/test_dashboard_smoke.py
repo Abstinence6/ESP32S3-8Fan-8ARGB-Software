@@ -525,9 +525,9 @@ class DashboardSmokeTests(unittest.TestCase):
                         if panel is shell.temperature_argb:
                             self.assertEqual([zone for zone, source in rows.items()
                                               if source.isVisible()], [ch])
-                        for control in (shell.scope_one, shell.scope_all,
-                                        shell.argb_scene_target, shell.argb_apply_button):
-                            self.assertFalse(control.isVisible())
+                        for control in (shell.scope_one,shell.scope_all,shell.argb_scene_target):
+                            self.assertEqual(control.isVisible(), panel is not shell.temperature_argb)
+                        self.assertFalse(shell.argb_apply_button.isVisible())
                     shell._apply_scene()  # The manual handler must also reject family entries.
             shell.scene_box.setCurrentText("Wave")
             self.assertEqual(shell.native_effects.mode.currentText(), "Wave")
@@ -722,6 +722,29 @@ class DashboardSmokeTests(unittest.TestCase):
             shell.set_connected(False)
             self.assertNotIn("LED", shell.argb_owner.text())
             self.assertIn("невідомий", shell.argb_owner.text())
+
+    def test_argb_effect_scope_all_uses_only_visible_physical_channels(self):
+        from unittest.mock import patch
+        shell=self.window.dashboard
+        shell.set_connected(True,"COM5")
+        shell.set_channel_mask(0b00001111)
+        shell.set_argb_installed_mask(0b00001101)
+        shell.argb_channel_buttons[1].click()
+        shell.scope_all.setChecked(True)
+        for title,panel,prefix in (("Wave",shell.native_effects,"FX"),
+             ("За показниками датчиків",shell.reactive_argb,"RFX"),
+             ("За звуком",shell.audio_reactive,"AUDIOCFG")):
+            shell.scene_box.setCurrentText(title)
+            panel.set_supported(True)
+            with patch.object(self.window,"port",object()), patch.object(self.window,"send",return_value=True) as send:
+                self.assertTrue(panel.preview())
+                commands=[x.args[0] for x in send.call_args_list if x.args[0].startswith(prefix+" SET ")]
+                self.assertEqual([int(x.split()[2]) for x in commands],[1,3,4])
+                send.reset_mock()
+                shell.scope_one.setChecked(True)
+                self.assertTrue(panel.preview())
+                self.assertEqual([int(x.args[0].split()[2]) for x in send.call_args_list if x.args[0].startswith(prefix+" SET ")],[1])
+                shell.scope_all.setChecked(True)
 
     def test_argb_advanced_serial_actions_follow_independent_lighting_selection(self):
         from unittest.mock import call, patch
