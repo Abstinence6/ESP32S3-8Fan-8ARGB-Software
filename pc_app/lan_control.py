@@ -1,46 +1,37 @@
-"""Authenticated, replay-protected serial-compatible LAN transport."""
+"""Keyless, serial-compatible LAN v2 transport for a trusted local network."""
 from __future__ import annotations
-import hashlib
-import hmac
 import select
 import socket
 import struct
 try:
-    from .lan_ota import address,key_bytes
+    from .lan_ota import address
 except ImportError:
-    from lan_ota import address,key_bytes
+    from lan_ota import address
 PORT=8766
-HELLO=b"FANARGB-LAN-1\n"
+HELLO=b"FANARGB-LAN-2\n"
 LIMIT=1024
 HEADER=struct.Struct("!HI")
 
-def proof(key,nonce,direction,body=b""):
-    return hmac.new(key,nonce+bytes([direction])+body,hashlib.sha256).digest()
-
-def pack_record(key,nonce,direction,sequence,payload):
+def pack_record(sequence,payload):
     if not 1<=len(payload)<=LIMIT or not 1<=sequence<=0xffffffff:
         raise ValueError("Invalid LAN frame")
-    body=HEADER.pack(len(payload),sequence)+payload
-    return body+proof(key,nonce,direction,body)
+    return HEADER.pack(len(payload),sequence)+payload
 
 class Decoder:
-    def __init__(self,key,nonce,direction):
-        self.key,self.nonce,self.direction=key,nonce,direction
+    def __init__(self):
         self.sequence=0
         self.wire=bytearray()
+
     def feed(self,data):
         self.wire.extend(data)
         if len(self.wire)>32768:raise OSError("LAN frame backlog")
         out=bytearray()
-        while len(self.wire)>=6:
-            n,seq=HEADER.unpack(self.wire[:6])
+        while len(self.wire)>=HEADER.size:
+            n,seq=HEADER.unpack(self.wire[:HEADER.size])
             if not 1<=n<=LIMIT or seq!=self.sequence+1:raise OSError("LAN sequence or length")
-            end=6+n+32
+            end=HEADER.size+n
             if len(self.wire)<end:break
-            body=bytes(self.wire[:6+n]);mac=self.wire[6+n:end]
-            if not hmac.compare_digest(proof(self.key,self.nonce,self.direction,body),mac):
-                raise OSError("LAN authentication failed")
-            out.extend(body[6:])
+            out.extend(self.wire[HEADER.size:end])
             del self.wire[:end];self.sequence=seq
         return bytes(out)
 
@@ -63,23 +54,20 @@ def usb_only(command):
 class LanPort:
     is_lan=True
     is_proxy=False
-    def __init__(self,ip,key):
+    def __init__(self,ip):
         self.ip=address(ip)
-        self.key=key_bytes(key)
         sock=socket.create_connection((self.ip,PORT),timeout=1.5)
         try:
             sock.settimeout(1.5)
-            hello=recv_exact(sock,len(HELLO)+32)
-            if not hello.startswith(HELLO):raise OSError("Не підтримується LAN API")
-            self.nonce=hello[len(HELLO):]
-            sock.sendall(proof(self.key,self.nonce,ord("C")))
-            if not hmac.compare_digest(recv_exact(sock,32),proof(self.key,self.nonce,ord("S"))):
-                raise OSError("ESP32 не підтвердив LAN ключ")
+            hello=recv_exact(sock,len(HELLO))
+            if hello!=HELLO:
+                raise OSError("Потрібна нова прошивка ESP32 з LAN API 2 (без ключа)")
+            sock.sendall(HELLO)
             sock.setblocking(False)
         except Exception:
             sock.close();raise
         self.sock=sock
-        self.decoder=Decoder(self.key,self.nonce,2)
+        self.decoder=Decoder()
         self.sequence=0
         self.pending=bytearray()
     @property
@@ -97,12 +85,10 @@ class LanPort:
     def write(self,payload):
         if not payload:return 0
         self.sequence+=1
-        frame=pack_record(self.key,self.nonce,1,self.sequence,payload)
+        frame=pack_record(self.sequence,payload)
         self.sock.settimeout(.3)
         try:self.sock.sendall(frame)
         finally:self.sock.setblocking(False)
         return len(payload)
     def close(self):
         self.sock.close()
-        self.key=b""
-        self.decoder.key=b""

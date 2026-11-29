@@ -132,7 +132,9 @@ by the detected hardware and drivers; absent sensors are not fabricated.
 Additional low-level Intel/AMD/RAM monitoring may require administrator
 permissions and approved drivers. The LHM/HWiNFO/GPU-Z providers are not enabled. GPU temperatures come from graphics-driver APIs (AMD ADL2, NVIDIA NVAPI, Intel IGCL). CPU package/core temperatures require privileged access to MSRs via an allowed hardware-access driver and may require running FanARGBControl as Administrator. Hardware/driver support varies. No temperature is invented or replaced with a guessed WMI thermal-zone reading.
 
-Connect the **COM port** of the ESP32-S3 at **921600 baud**. The GUI reads all eight stored fan curves, displays current duty/RPM and gives each fan a temperature sensor selector. The default selector is MAX of all available temperatures; an individual CPU, GPU, motherboard or disk sensor may be selected instead. Select a fan on the right and **drag the five dots** to edit the temperature/PWM curve. Click **Save curve in ESP** to store it in flash (NVS).
+Connect the **COM port** of the ESP32-S3 at **921600 baud**, or select
+**LAN / Wi-Fi** and enter its IPv4 address (LAN API 2, no key or pairing).
+See [LAN control and trusted-network restrictions](../docs/LAN_CONTROL.md). The GUI reads all eight stored fan curves, displays current duty/RPM and gives each fan a temperature sensor selector. The default selector is MAX of all available temperatures; an individual CPU, GPU, motherboard or disk sensor may be selected instead. Select a fan on the right and **drag the five dots** to edit the temperature/PWM curve. Click **Save curve in ESP** to store it in flash (NVS).
 
 Calibration: select one fan, click **Calibrate**, confirm temporary stop at low PWM, then watch 21 steps of PWM and measured RPM. On success the calibration is saved in NVS independently for each fan. **No calibration is saved when all RPM samples are zero** (missing TACH). Calibration/curve writes are not continuous, preventing unnecessary flash wear.
 

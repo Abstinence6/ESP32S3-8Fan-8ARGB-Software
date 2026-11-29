@@ -717,11 +717,11 @@ class FanArgbWindow(QMainWindow):
         QTimer.singleShot(2200, self.read_device_state)
         return True
 
-    def connect_to_lan(self,ip,key,quiet=False):
+    def connect_to_lan(self,ip,quiet=False):
         if self.port:return True
         try:
-            self.port=LanPort(ip,key)
-            self._lan_target=(ip,key)
+            self.port=LanPort(ip)
+            self._lan_target=(ip,)
             self.settings.setValue("lanIp",ip)
             return self._attach_port("LAN "+ip,quiet=quiet,lan=True)
         except (OSError,ValueError) as exc:
@@ -731,8 +731,8 @@ class FanArgbWindow(QMainWindow):
             else:QMessageBox.warning(self,"LAN",str(exc))
             return False
 
-    def open_lan_pairing(self):
-        if self._lan_dialog is None:self._lan_dialog=LanDialog(self,self,pairing=True)
+    def open_lan_settings(self):
+        if self._lan_dialog is None:self._lan_dialog=LanDialog(self,self,settings_mode=True)
         self._lan_dialog.open()
         if self.port:self.send("LAN?")
 
@@ -950,7 +950,7 @@ class FanArgbWindow(QMainWindow):
             return
         if self.airflow_dialog and self.airflow_dialog.handle_line(line):
             return
-        if line.startswith("LAN ") or line.startswith("ERR LAN") or line=="OK LAN_KEY":
+        if line.startswith("LAN ") or line.startswith("ERR LAN") or line=="OK LAN_SAVED":
             if self._lan_dialog is not None:self._lan_dialog.handle_line(line)
             return
         if line.startswith("OTA ") or line.startswith("ERR OTA") or line == "OK OTA_KEY":

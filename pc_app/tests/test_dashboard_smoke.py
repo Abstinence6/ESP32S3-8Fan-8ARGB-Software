@@ -1754,6 +1754,30 @@ class DashboardSmokeTests(unittest.TestCase):
             self.window.port=None
             panel.set_supported(False)
 
+    def test_lan_dialog_connects_by_ip_only(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QLineEdit
+        from lan_control_ui import LanDialog
+        dialog=LanDialog(self.window,self.window)
+        self.addCleanup(dialog.close)
+        self.assertEqual(dialog.findChildren(QLineEdit),[dialog.ip])
+        dialog.ip.setText("192.168.1.9")
+        with patch.object(self.window,"connect_to_lan",return_value=True) as connect:
+            dialog.connect_lan()
+            connect.assert_called_once_with("192.168.1.9")
+        settings=LanDialog(self.window,self.window,settings_mode=True)
+        self.addCleanup(settings.close)
+        with patch.object(self.window,"send",return_value=True) as send:
+            settings.set_enabled(True)
+            send.assert_not_called()
+            with patch.object(self.window,"port",SimpleNamespace(is_lan=False)):
+                settings.set_enabled(True)
+                self.assertEqual([call.args[0] for call in send.call_args_list],["LAN ON","LAN?"])
+            settings.handle_line("LAN READY=1 ENABLED=1 AUTH=0 API=2 ACTIVE=0 IP=192.168.1.9 PORT=8766")
+            self.assertEqual(settings.ip.text(),"192.168.1.9")
+            self.assertIn("без ключа",settings.status.text())
+
     def test_ota_dialog_prepares_without_manual_key_and_stores_only_after_ack(self):
         from types import SimpleNamespace
         from unittest.mock import patch

@@ -20,7 +20,8 @@ A new image must be a compatible application BIN.
    backups or printed in responses. `OTA KEY OFF` over USB disables the
    listener and removes the local credential after ACK; `OTA?` reports support,
    IP, port and target. Preparing OTA again rotates the previous key.
-3. On the same Windows account and PC, choose the verified application BIN
+3. LAN/Wi-Fi control uses a separate keyless API 2; OTA remains authenticated.
+   On the same Windows account and PC, choose the verified application BIN
    (release downloader supports extracting the app from the existing firmware
    ZIP) and enter the IP. The app uses the protected credential automatically.
    One paired controller is supported per app configuration; re-pair via USB
