@@ -26,11 +26,13 @@ class GpioMappingTests(unittest.TestCase):
 
     def test_prototype_factory_map_is_distinct_and_valid(self):
         expected = {
-            "PWM": [21, 18, 39, 42, 6, 16, 10, 14],
+            "PWM": [21, 17, 39, 42, 6, 16, 10, 14],
             "TACH": [47, 11, 40, 2, 5, 15, 9, 13],
-            "ARGB": [48, 17, 41, 1, 4, 7, 8, 12],
+            "ARGB": [48, 18, 41, 1, 4, 7, 8, 12],
         }
         self.assertEqual(default_map(prototype=True), expected)
+        old = default_map(prototype=True, prototype_revision=1)
+        self.assertEqual((old['PWM'][1], old['TACH'][1], old['ARGB'][1]), (18, 11, 17))
         validate_map(expected, prototype=True)
         self.assertEqual(len({pin for pins in expected.values() for pin in pins}), 24)
         with self.assertRaises(ValueError):

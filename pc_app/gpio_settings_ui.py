@@ -24,6 +24,7 @@ class GpioSettingsDialog(QDialog):
         self.supported = False
         self._n16r8 = False
         self._prototype = False
+        self._prototype_revision = 2
         self._loaded = False
         self._loading = False
         self._dirty = False
@@ -109,18 +110,20 @@ class GpioSettingsDialog(QDialog):
             self.supported = False
             self._n16r8 = False
             self._prototype = False
+            self._prototype_revision = 2
             self._dirty = False
             self.status.setText("ESP32 відключено — GPIO залишились у NVS.")
         self._update_buttons()
 
-    def set_supported(self, value: bool, *, n16r8: bool = False, prototype: bool = False) -> None:
+    def set_supported(self, value: bool, *, n16r8: bool = False, prototype: bool = False, prototype_revision: int = 2) -> None:
         self.supported = bool(value)
         self._n16r8 = bool(n16r8)
         self._prototype = bool(prototype)
+        self._prototype_revision = prototype_revision
         for (kind, ch), box in self.controls.items():
             for i in range(box.count()):
                 box.model().item(i).setEnabled(allowed_for_slot(box.itemData(i), kind, ch, prototype=self._prototype))
-        self.setWindowTitle("ESP32-S3 · GPIO · макет N16R8" if self._prototype else "ESP32-S3 · GPIO PWM / TACH / ARGB")
+        self.setWindowTitle(f"ESP32-S3 · GPIO · макет N16R8 R{self._prototype_revision}" if self._prototype else "ESP32-S3 · GPIO PWM / TACH / ARGB")
         if self.supported and self.connected:
             self.refresh()
         else:
@@ -224,7 +227,7 @@ class GpioSettingsDialog(QDialog):
         ) != QMessageBox.StandardButton.Yes:
             return
         # GPIO FACTORY restores firmware defaults, which differ on N16R8.
-        self._expected = default_map(n16r8=self._n16r8, prototype=self._prototype)
+        self._expected = default_map(n16r8=self._n16r8, prototype=self._prototype, prototype_revision=self._prototype_revision)
         self._operations = deque([("GPIO FACTORY", "OK GPIO_FACTORY REBOOT_REQUIRED")])
         self._send_next()
 

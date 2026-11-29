@@ -74,8 +74,8 @@ def generate_manifest(
                 "ESP32S3-N16R8-FAN2-REROUTED-SAFE-FULL.bin",
             "esp32s3_n16r8_native_usb_fan2_rerouted_dc_validated":
                 "ESP32S3-N16R8-FAN2-REROUTED-DC-FULL.bin",
-            prototype_envs[0]: "ESP32S3-N16R8-PROTOTYPE-FULL.bin",
-            prototype_envs[1]: "ESP32S3-N16R8-PROTOTYPE-DC-VALIDATED-FULL.bin",
+            prototype_envs[0]: "ESP32S3-N16R8-PROTOTYPE-R2-FULL.bin",
+            prototype_envs[1]: "ESP32S3-N16R8-PROTOTYPE-R2-DC-VALIDATED-FULL.bin",
         }
         required = set(FLASH_OFFSETS)
         if environment in merged_images:
@@ -105,7 +105,7 @@ def generate_manifest(
             manifest["target"].update({
                 "disabled_channels": [],
                 "channel_mask": 255,
-                "fan2_gpio_reroute": ({"pwm": 18, "tach": 11, "argb": 17}
+                "fan2_gpio_reroute": ({"pwm": 17, "tach": 11, "argb": 18}
                                       if environment in prototype_envs else {"pwm": 11, "tach": 8, "argb": 17}),
                 "physical_reroute_required": True,
                 "merged_image": merged_images[environment],
@@ -115,12 +115,12 @@ def generate_manifest(
             })
         if environment in prototype_envs:
             manifest["target"].update({
-                "pin_profile": "N16R8-PROTOTYPE",
+                "pin_profile": "N16R8-PROTOTYPE-R2",
                 "argb7_gpio": 8,
                 "gpio_map": {
-                    "PWM": [21, 18, 39, 42, 6, 16, 10, 14],
+                    "PWM": [21, 17, 39, 42, 6, 16, 10, 14],
                     "TACH": [47, 11, 40, 2, 5, 15, 9, 13],
-                    "ARGB": [48, 17, 41, 1, 4, 7, 8, 12],
+                    "ARGB": [48, 18, 41, 1, 4, 7, 8, 12],
                 },
             })
         if environment in ("esp32s3_n16r8_native_usb_dc_validated",

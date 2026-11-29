@@ -1025,6 +1025,7 @@ class FanArgbWindow(QMainWindow):
                     fields.get("GPIO_NVS") == "1",
                     n16r8=(fields.get("N16R8") == "1" and fields.get("CHMASK") == "255"),
                     prototype=fields.get("N16R8_PROTOTYPE") == "1",
+                    prototype_revision=2 if fields.get("PROTO_REV") == "2" else 1,
                 )
                 self.pid_tune_supported = fields.get("PIDTUNE_NVS") == "1"
                 if self.pid_tune_dialog is not None:

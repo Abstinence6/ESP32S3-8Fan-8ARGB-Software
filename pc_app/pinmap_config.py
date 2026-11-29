@@ -20,9 +20,9 @@ N16R8_DEFAULTS = {
 
 # Separate physical prototype; the existing PCB maps are unchanged.
 PROTOTYPE_DEFAULTS = {
-    "PWM": (21, 18, 39, 42, 6, 16, 10, 14),
+    "PWM": (21, 17, 39, 42, 6, 16, 10, 14),
     "TACH": (47, 11, 40, 2, 5, 15, 9, 13),
-    "ARGB": (48, 17, 41, 1, 4, 7, 8, 12),
+    "ARGB": (48, 18, 41, 1, 4, 7, 8, 12),
 }
 
 
@@ -53,6 +53,10 @@ def validate_map(pins: dict[str, tuple[int, ...] | list[int]], *, prototype: boo
             used.add(pin)
 
 
-def default_map(*, n16r8: bool = False, prototype: bool = False) -> dict[str, list[int]]:
+def default_map(*, n16r8: bool = False, prototype: bool = False, prototype_revision: int = 2) -> dict[str, list[int]]:
     defaults = PROTOTYPE_DEFAULTS if prototype else N16R8_DEFAULTS if n16r8 else DEFAULTS
-    return {key: list(values) for key, values in defaults.items()}
+    result = {key: list(values) for key, values in defaults.items()}
+    if prototype and prototype_revision == 1:
+        # Older prototype firmware reported N16R8_PROTOTYPE without PROTO_REV.
+        result['PWM'][1], result['ARGB'][1] = 18, 17
+    return result

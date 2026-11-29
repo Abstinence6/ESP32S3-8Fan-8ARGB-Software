@@ -226,8 +226,8 @@ class ManifestTests(unittest.TestCase):
     def test_prototype_packages_have_distinct_pin_profile(self):
         from pc_app.pinmap_config import default_map
         for env, image, dc in (
-            ("esp32s3_n16r8_native_usb_prototype", "ESP32S3-N16R8-PROTOTYPE-FULL.bin", False),
-            ("esp32s3_n16r8_native_usb_prototype_dc_validated", "ESP32S3-N16R8-PROTOTYPE-DC-VALIDATED-FULL.bin", True),
+            ("esp32s3_n16r8_native_usb_prototype", "ESP32S3-N16R8-PROTOTYPE-R2-FULL.bin", False),
+            ("esp32s3_n16r8_native_usb_prototype_dc_validated", "ESP32S3-N16R8-PROTOTYPE-R2-DC-VALIDATED-FULL.bin", True),
         ):
             with self.subTest(env=env), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
@@ -236,9 +236,9 @@ class ManifestTests(unittest.TestCase):
                     (root / name).write_bytes(b"prototype")
                 target = generate_manifest(root, component="firmware", commit="a"*40,
                                            filenames=names, environment=env)["target"]
-                self.assertEqual(target["pin_profile"], "N16R8-PROTOTYPE")
+                self.assertEqual(target["pin_profile"], "N16R8-PROTOTYPE-R2")
                 self.assertEqual(target["gpio_map"], default_map(prototype=True))
-                self.assertEqual(target["fan2_gpio_reroute"], {"pwm":18, "tach":11, "argb":17})
+                self.assertEqual(target["fan2_gpio_reroute"], {"pwm":17, "tach":11, "argb":18})
                 self.assertEqual(target["argb7_gpio"], 8)
                 self.assertEqual(target.get("dc_pwm_unlocked", False), dc)
                 self.assertEqual(target["merged_image"], image)

@@ -1574,18 +1574,18 @@ class DashboardSmokeTests(unittest.TestCase):
         self.window.send = lambda _command: True
         self.window.dashboard.set_connected(True, "COM9")
         panel.set_supported(True, n16r8=True, prototype=True)
-        panel.handle_line("GPIO PWM 21 18 39 42 6 16 10 14")
+        panel.handle_line("GPIO PWM 21 17 39 42 6 16 10 14")
         panel.handle_line("GPIO TACH 47 11 40 2 5 15 9 13")
-        panel.handle_line("GPIO ARGB 48 17 41 1 4 7 8 12")
+        panel.handle_line("GPIO ARGB 48 18 41 1 4 7 8 12")
         panel.handle_line("GPIO_END REBOOT=0")
         self.assertTrue(panel._loaded)
         self.assertFalse(panel.controls[("ARGB", 7)].model().item(
             panel.controls[("ARGB", 7)].findData(46)).isEnabled())
         with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
             panel.factory()
-        self.assertEqual(panel._expected["PWM"][1], 18)
+        self.assertEqual(panel._expected["PWM"][1], 17)
         self.assertEqual(panel._expected["TACH"][1], 11)
-        self.assertEqual(panel._expected["ARGB"][1], 17)
+        self.assertEqual(panel._expected["ARGB"][1], 18)
         self.assertEqual(panel._expected["ARGB"][6], 8)
 
     def test_flash_only_needs_explicit_button_not_bench_popup(self):
