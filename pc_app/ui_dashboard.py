@@ -2212,6 +2212,7 @@ class DashboardShell(QWidget):
         self.argb_apply_button.setEnabled(online and bool(targets))
         for button in self.argb_quick_buttons:
             button.setEnabled(online and available)
+        self.temperature_argb._update_buttons()
 
     def clear_argb_preview(self, channel: int | None = None) -> None:
         channels = (channel,) if channel is not None else tuple(self._argb_colors)
@@ -2807,10 +2808,11 @@ class DashboardShell(QWidget):
             panel.setVisible(bool(self.argb_installed_mask) and family == key)
         self.static_panel.setVisible(family=="static")
         basic=family=="static" or family.startswith("preset:")
-        scoped=basic or family in ("native","sensors","audio")
+        scoped=basic or family in ("native","sensors","audio","temperature")
         for control in (self.scope_one,self.scope_all,self.argb_scene_target):
             control.setVisible(bool(scoped))
         self.argb_apply_button.setVisible(bool(basic))
+        self.temperature_argb._update_buttons()
         self._refresh_argb_draft(time.monotonic())
         self._arrange_argb_workspace()
 

@@ -90,6 +90,8 @@ class TemperatureArgbPanel(QGroupBox):
         self.connected = False
         self.supported = False
         self.active = False
+        self._batch_writes=deque()
+        self._stream_targets=()
         self._channel = 1
         self._channel_mask = 0xFF
         self._loading = False
@@ -138,59 +140,53 @@ class TemperatureArgbPanel(QGroupBox):
         )
         help_label.setWordWrap(True)
         root.addWidget(help_label)
-        content = QWidget()
-        self._grid = grid = QGridLayout(content)
-        grid.setContentsMargins(0, 0, 0, 0)
-        headers = (
-            "Зона", "Датчик / група", "Група", "Низ, °C", "Верх, °C",
-            "Яскр.", "Стан", "NVS", "Кольори"
-        )
-        for col, caption in enumerate(headers):
-            grid.addWidget(QLabel(caption), 0, col)
-        for ch in range(1, 9):
-            grid.addWidget(QLabel(f"ARGB {ch:02d}"), ch, 0)
-            source = QComboBox()
+        content=QWidget()
+        stack=QVBoxLayout(content)
+        stack.setContentsMargins(0,0,0,0)
+        self.zone_rows={}
+        self.group_buttons={}
+        for ch in range(1,9):
+            zone=QWidget()
+            grid=QGridLayout(zone)
+            grid.setContentsMargins(0,0,0,0)
+            grid.setHorizontalSpacing(7)
+            grid.addWidget(QLabel(f"ARGB {ch:02d}"),0,0,1,3)
+            group=QPushButton("Датчики…")
+            group.clicked.connect(lambda _=False,channel=ch:self.edit_group(channel))
+            self.group_buttons[ch]=group
+            grid.addWidget(group,0,3)
+            source=QComboBox()
             source.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-            source.setMinimumWidth(130)
-            self.sources[ch] = source
-            grid.addWidget(source, ch, 1)
-            group = QPushButton("Датчики…")
-            group.clicked.connect(lambda _=False, channel=ch: self.edit_group(channel))
-            grid.addWidget(group, ch, 2)
-            low = QSpinBox()
-            low.setRange(0, 124)
-            low.setValue(30)
-            self.lows[ch] = low
-            grid.addWidget(low, ch, 3)
-            high = QSpinBox()
-            high.setRange(1, 125)
-            high.setValue(85)
-            self.highs[ch] = high
-            grid.addWidget(high, ch, 4)
-            bright = BrightnessSlider()
-            bright.setValue(64)
-            self.brightness[ch] = bright
-            grid.addWidget(bright, ch, 5)
-            status = QLabel("Немає відповіді ESP")
-            status.setWordWrap(True)
-            status.setMinimumWidth(80)
-            self.labels[ch] = status
-            grid.addWidget(status, ch, 6)
-            save = QPushButton("Зберегти")
-            save.setToolTip("Зберегти в ESP")
+            source.setMinimumContentsLength(12)
+            self.sources[ch]=source
+            grid.addWidget(QLabel("Джерело"),1,0)
+            grid.addWidget(source,1,1,1,3)
+            low=QSpinBox();low.setRange(0,124);low.setValue(30)
+            self.lows[ch]=low
+            grid.addWidget(QLabel("Низ, °C"),2,0);grid.addWidget(low,2,1)
+            high=QSpinBox();high.setRange(1,125);high.setValue(85)
+            self.highs[ch]=high
+            grid.addWidget(QLabel("Верх, °C"),2,2);grid.addWidget(high,2,3)
+            bright=BrightnessSlider();bright.setValue(64)
+            self.brightness[ch]=bright
+            grid.addWidget(QLabel("Яскравість"),3,0);grid.addWidget(bright,3,1,1,3)
+            status=QLabel("Немає відповіді ESP");status.setWordWrap(True)
+            status.setMinimumWidth(0);self.labels[ch]=status
+            grid.addWidget(status,4,0,1,2)
+            save=QPushButton("Зберегти");save.setToolTip("Зберегти в ESP")
             save.setAccessibleName("Зберегти в ESP")
-            save.clicked.connect(lambda _=False, channel=ch: self.save_zone(channel))
-            self.save_buttons[ch] = save
-            grid.addWidget(save, ch, 7)
-            palette_button = QPushButton("Палітра…")
-            palette_button.clicked.connect(lambda _=False, channel=ch: self.edit_palette(channel))
-            self.palette_buttons[ch] = palette_button
-            grid.addWidget(palette_button, ch, 8)
-            source.currentIndexChanged.connect(lambda _=0, channel=ch: self._mark_dirty(channel))
-            low.valueChanged.connect(lambda _=0, channel=ch: self._mark_dirty(channel))
-            high.valueChanged.connect(lambda _=0, channel=ch: self._mark_dirty(channel))
-            bright.valueChanged.connect(lambda _=0, channel=ch: self._mark_dirty(channel))
-        grid.setColumnStretch(1, 2)
+            save.clicked.connect(lambda _=False,channel=ch:self.save_zone(channel))
+            self.save_buttons[ch]=save;grid.addWidget(save,4,2)
+            palette_button=QPushButton("Палітра…")
+            palette_button.clicked.connect(lambda _=False,channel=ch:self.edit_palette(channel))
+            self.palette_buttons[ch]=palette_button;grid.addWidget(palette_button,4,3)
+            grid.setColumnStretch(1,1);grid.setColumnStretch(3,1)
+            source.currentIndexChanged.connect(lambda _=0,channel=ch:self._mark_dirty(channel))
+            low.valueChanged.connect(lambda _=0,channel=ch:self._mark_dirty(channel))
+            high.valueChanged.connect(lambda _=0,channel=ch:self._mark_dirty(channel))
+            bright.valueChanged.connect(lambda _=0,channel=ch:self._mark_dirty(channel))
+            self.zone_rows[ch]=zone
+            stack.addWidget(zone)
         root.addWidget(content)
         self.gradient_status = QLabel()
         self.gradient_status.setWordWrap(True)
@@ -203,10 +199,10 @@ class TemperatureArgbPanel(QGroupBox):
         self.refresh_button = QPushButton("↻ Зчитати вибрану зону")
         self.refresh_button.clicked.connect(self.refresh_selected)
         actions.addWidget(self.refresh_button)
-        self.start_button = QPushButton("▶ Запустити всі налаштовані зони")
+        self.start_button = QPushButton("▶ Застосувати")
         self.start_button.clicked.connect(self.start)
         actions.addWidget(self.start_button)
-        self.stop_button = QPushButton("■ Зупинити всі термо-зони")
+        self.stop_button = QPushButton("■ Зупинити")
         self.stop_button.clicked.connect(self.stop)
         actions.addWidget(self.stop_button)
         root.addLayout(actions)
@@ -223,10 +219,8 @@ class TemperatureArgbPanel(QGroupBox):
         self._channel = channel
         self._channel_mask = mask
         for ch in self.sources:
-            for col in range(self._grid.columnCount()):
-                widget = self._grid.itemAtPosition(ch, col).widget()
-                widget.setVisible(ch == channel)
-            self._grid.itemAtPosition(ch, 2).widget().setEnabled(self._available(ch))
+            self.zone_rows[ch].setVisible(ch==channel)
+            self.group_buttons[ch].setEnabled(self._available(ch))
         self._update_buttons()
         self.refresh_gradient()
 
@@ -287,10 +281,12 @@ class TemperatureArgbPanel(QGroupBox):
         for ch, palette_button in self.palette_buttons.items():
             palette_button.setEnabled(ready and self._available(ch) and self.palette_supported and
                                       ch in self.palettes and not self._busy())
+        shell=getattr(self.controller,"dashboard",None)
+        all_selected=bool(shell and hasattr(shell,"scene_box") and shell.scene_box.currentData()=="temperature" and shell.scope_all.isChecked())
         for ch, button in self.save_buttons.items():
-            button.setEnabled(
-                ready and self._available(ch) and not self._busy() and ch in self._loaded and ch in self._dirty
-            )
+            targets=shell.effect_targets("temperature",ch) if all_selected else [ch]
+            button.setEnabled(ready and self._available(ch) and not self._busy() and ch in self._loaded
+                and (ch in self._dirty or all_selected) and all(c in self._loaded for c in targets))
 
     def set_connected(self, connected: bool) -> None:
         self.connected = bool(connected)
@@ -305,6 +301,7 @@ class TemperatureArgbPanel(QGroupBox):
             self._palette_ack = False
             self._palette_timer.stop()
             self._loaded.clear()
+            self._batch_writes.clear()
             self._dirty.clear()
             self._read_queue.clear()
             self._reading_ch = None
@@ -487,6 +484,7 @@ class TemperatureArgbPanel(QGroupBox):
         if old is not None and self.connected:
             self.controller.send("TARGB CANCEL")
         self._read_queue.clear()
+        self._batch_writes.clear()
         self._reading_ch = None
         self._read_value = None
         self._await_ack = None
@@ -565,26 +563,32 @@ class TemperatureArgbPanel(QGroupBox):
         if not (self.connected and self.supported and self._available(ch) and ch in self._loaded) or self._busy():
             return
         try:
-            cfg = self._edited_config(ch)
-            if cfg.brightness > 128 and not getattr(self.controller, "targb_full_supported", False):
+            cfg=self._edited_config(ch)
+            if cfg.brightness>128 and not getattr(self.controller,"targb_full_supported",False):
                 raise ValueError("Для яскравості понад 50% онови прошивку ESP32.")
-            if cfg.source in (GROUP_AVG, GROUP_MAX, GROUP_WEIGHTED) and not cfg.group_ids:
+            if cfg.source in (GROUP_AVG,GROUP_MAX,GROUP_WEIGHTED) and not cfg.group_ids:
                 raise ValueError("Обери хоча б один датчик для групи.")
-            commands = [("TARGB BEGIN " + str(ch), "OK TARGB_BEGIN")]
-            commands.append(("TARGB SOURCE " + encode_value(cfg.source, 95), "OK TARGB_SOURCE"))
-            commands.extend(
-                ("TARGB GROUP " + encode_value(ident, 95), "OK TARGB_GROUP")
-                for ident in cfg.group_ids
-            )
-            commands.append((f"TARGB RANGE {cfg.low_c} {cfg.high_c} {cfg.brightness}",
-                             "OK TARGB_RANGE"))
-            commands.append(("TARGB COMMIT", "OK TARGB_SAVED"))
-        except (ValueError, TypeError) as exc:
-            self.status.setText("⚠ " + str(exc))
+            shell=getattr(self.controller,"dashboard",None)
+            targets=shell.effect_targets("temperature",ch) if shell else [ch]
+            if not targets or any(c not in self._loaded for c in targets):
+                raise ValueError("Спочатку зчитай конфігурацію всіх цільових зон.")
+        except (ValueError,TypeError) as exc:
+            self.status.setText("⚠ "+str(exc));return
+        self._batch_writes=deque((c,cfg) for c in targets)
+        self._next_zone_write()
+
+    def _next_zone_write(self):
+        if not self._batch_writes:return
+        ch,cfg=self._batch_writes.popleft()
+        if not self.connected or not self._available(ch):
+            self._fail("Цільова зона недоступна; можливе часткове застосування")
             return
-        self._write_ch = ch
-        self._expected = cfg
-        self._write_queue = deque(commands)
+        commands=[(f"TARGB BEGIN {ch}","OK TARGB_BEGIN"),
+                  ("TARGB SOURCE "+encode_value(cfg.source,95),"OK TARGB_SOURCE")]
+        commands.extend(("TARGB GROUP "+encode_value(ident,95),"OK TARGB_GROUP") for ident in cfg.group_ids)
+        commands.extend([(f"TARGB RANGE {cfg.low_c} {cfg.high_c} {cfg.brightness}","OK TARGB_RANGE"),
+                         ("TARGB COMMIT","OK TARGB_SAVED")])
+        self._write_ch=ch;self._expected=cfg;self._write_queue=deque(commands)
         self._read_queue.clear()
         self.status.setText(f"Запис ARGB {ch} до NVS ESP32…")
         self._write_next()
@@ -704,6 +708,9 @@ class TemperatureArgbPanel(QGroupBox):
                 self._expected = None
                 self._load_readback(ch, cfg)
                 self.status.setText(f"✓ ESP32 підтвердив запис і зчитування ARGB {ch} з NVS.")
+                if self._batch_writes:
+                    self._next_zone_write()
+                    return True
             else:
                 # Never silently discard unsaved edits during unrelated refresh.
                 if ch not in self._dirty:
@@ -713,29 +720,27 @@ class TemperatureArgbPanel(QGroupBox):
             return True
         return False
 
-    def start(self) -> None:
+    def start(self, *, channels=None) -> None:
         if not self.connected or not self.supported or not self.controller.led_counts:
-            QMessageBox.warning(self, "ARGB температура",
-                                "Підключи ESP32 із firmware v9 та дочекайся LEDCOUNTS.")
+            QMessageBox.warning(self,"ARGB температура","Підключи ESP32 та дочекайся LEDCOUNTS.")
             return
-        if not any(self._available(ch) and ch in self._loaded and cfg.source != OFF
-                   for ch, cfg in self.configs.items()):
-            QMessageBox.warning(self, "ARGB температура",
-                                "Спочатку збережи джерело хоча б однієї зони в ESP32.")
+        shell=self.controller.dashboard
+        if channels is None:
+            channels=shell.effect_targets("temperature",self._channel) if shell.scene_box.currentData()=="temperature" else list(range(1,9))
+        targets=tuple(ch for ch in channels if self._available(ch) and ch in self._loaded and self.configs[ch].source!=OFF)
+        if not targets:
+            QMessageBox.warning(self,"ARGB температура","Спочатку збережи джерело цільової зони в ESP32.")
             return
-        if self.controller.dashboard.studio.active:
-            self.controller.dashboard.studio.stop()
-        if self.controller.dashboard.native_checkbox.isChecked():
-            self.controller.dashboard.native_checkbox.setChecked(False)
-        if self.controller.bridge_checkbox.isChecked():
-            self.controller.bridge_checkbox.setChecked(False)
-        self.active = True
+        self.controller.stop_host_argb()
+        self._stream_targets=targets
+        self.active=True
         self.timer.start()
         self._tick()
 
     def stop(self) -> None:
         self.timer.stop()
         self.active = False
+        self._stream_targets=()
         self.status.setText("Зупинено · останні RGB-кадри згаснуть через 3 с")
 
     def _tick(self) -> None:
@@ -751,7 +756,7 @@ class TemperatureArgbPanel(QGroupBox):
         fresh = time.monotonic() - self.controller.last_temperature_sample_at <= TEMPERATURE_SAMPLE_TTL
         sent = 0
         for ch, cfg in self.configs.items():
-            if not self._available(ch) or ch not in self._loaded or cfg.source == OFF:
+            if ch not in self._stream_targets or not self.controller.dashboard.hardware_channel_mask & (1<<(ch-1)) or ch not in self._loaded or cfg.source==OFF:
                 continue
             color = zone_color(cfg, self.controller.temperatures, fresh=fresh,
                                palette=self.palettes.get(ch) if self.palette_supported else None)

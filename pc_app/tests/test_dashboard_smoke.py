@@ -526,7 +526,7 @@ class DashboardSmokeTests(unittest.TestCase):
                             self.assertEqual([zone for zone, source in rows.items()
                                               if source.isVisible()], [ch])
                         for control in (shell.scope_one,shell.scope_all,shell.argb_scene_target):
-                            self.assertEqual(control.isVisible(), panel is not shell.temperature_argb)
+                            self.assertTrue(control.isVisible())
                         self.assertFalse(shell.argb_apply_button.isVisible())
                     shell._apply_scene()  # The manual handler must also reject family entries.
             shell.scene_box.setCurrentText("Wave")
