@@ -245,6 +245,7 @@ class CaseLayoutPanel(QWidget):
         try: self.data=loads(str(controller.settings.value(KEY,"")))
         except (ValueError,TypeError): self.data=loads("")
         self.installed_mask=255
+        self.channel_names=None
         self._display_order=[]
         outer=QVBoxLayout(self)
         outer.setContentsMargins(0,0,0,0)
@@ -388,12 +389,27 @@ class CaseLayoutPanel(QWidget):
         g["reverse"] &= sum(1<<(c-1) for c in g["channels"])
         return g
 
+    def set_channel_names(self, names):
+        self.channel_names = names
+        for ch, fan in self.fans.items():
+            name = names.title("FAN", ch)
+            argb = names.title("ARGB", ch)
+            self.selection.setItemText(ch-1, name)
+            # Escape arbitrary local names in Qt rich-text tooltips.
+            from html import escape
+            fan.setToolTip("<span>" + escape(name + " / " + argb) + "</span>")
+        for i in range(self.order.count()):
+            item = self.order.item(i)
+            item.setText(names.title("FAN", item.data(Qt.ItemDataRole.UserRole)))
+        self._update_inspector()
+
     def _channels(self):
         return [self.order.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.order.count())]
     def _order(self,channels):
         self.order.clear()
         for index,c in enumerate(channels,1):
-            item=QListWidgetItem(f"FAN {c:02d}");item.setData(Qt.ItemDataRole.UserRole,c);self.order.addItem(item)
+            title=self.channel_names.title("FAN",c) if self.channel_names else f"FAN {c:02d}"
+            item=QListWidgetItem(title);item.setData(Qt.ItemDataRole.UserRole,c);self.order.addItem(item)
             item.setHidden(not bool(self.installed_mask&(1<<(c-1))))
 
     def _switch(self):
@@ -508,7 +524,9 @@ class CaseLayoutPanel(QWidget):
         self.membership.setText("Вилучити з групи" if member else "Додати до групи")
         if present:
             p=self.fans[self.selected].pos()
-            self.fan_summary.setText(f"X {round(p.x())} · Y {round(p.y())} · "+("у цій групі" if member else "поза групою"))
+            name = self.channel_names.title("FAN",self.selected) if self.channel_names else f"FAN {self.selected:02d}"
+            self.fan_summary.setTextFormat(Qt.TextFormat.PlainText)
+            self.fan_summary.setText(name+f" · X {round(p.x())} · Y {round(p.y())} · "+("у цій групі" if member else "поза групою"))
         else:self.fan_summary.setText("Усі вентилятори приховано. Налаштування ESP32 → Канали.")
         self.selection.setEnabled(bool(self.installed_mask))
         self.group_summary.setText(f"{len(self._visible_channels())} у групі · {self.installed_mask.bit_count()} встановлено")

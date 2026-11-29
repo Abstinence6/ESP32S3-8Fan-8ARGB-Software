@@ -38,6 +38,19 @@ class ChannelNames:
         name = self.names[kind, channel]
         return f"{number} · {name}" if name else number
 
+    def set_name(self, kind: str, channel: int, value: str) -> bool:
+        slot = (kind, channel)
+        name = _clean(value)
+        if name == self.names[slot]:
+            return False
+        self.names[slot] = name
+        if name:
+            self.settings.setValue(_key(*slot), name)
+        else:
+            self.settings.remove(_key(*slot))
+        self.settings.sync()
+        return True
+
     def edit(self, parent) -> bool:
         dialog = QDialog(parent)
         dialog.setWindowTitle("Назви каналів")
@@ -67,17 +80,7 @@ class ChannelNames:
         changed = False
         if accepted:
             for slot, field in fields.items():
-                name = _clean(field.text())
-                if name == self.names[slot]:
-                    continue
-                self.names[slot] = name
-                if name:
-                    self.settings.setValue(_key(*slot), name)
-                else:
-                    self.settings.remove(_key(*slot))
-                changed = True
-            if changed:
-                self.settings.sync()
+                changed = self.set_name(*slot, field.text()) or changed
         dialog.deleteLater()
         return changed
 

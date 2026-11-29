@@ -258,11 +258,11 @@ class DashboardSmokeTests(unittest.TestCase):
 
                 # Interact with the real dialog without running the USB timers.
                 with patch.object(QDialog, "exec", new=finish):
-                    window.dashboard.channel_names_button.click()
+                    window.dashboard._edit_channel_names()
 
             window = open_window()
             shell = window.dashboard
-            self.assertTrue(shell.channel_names_button.isEnabled())  # offline
+            self.assertTrue(shell.device_settings.channel_name_fields["FAN", 3].isEnabled())  # offline
             shell.open_fan(3)
             with patch.object(window, "send") as send:
                 edit(window, {"channelNameFAN3": "  Радіатор  ", "channelNameARGB3": "Кільце"})
@@ -1704,6 +1704,12 @@ class DashboardSmokeTests(unittest.TestCase):
         shell.show_page("esp32")
         self.assertIs(panel.tabs.currentWidget(), panel.channel_page)
         with patch.object(self.window, "send", return_value=True) as send:
+            field = panel.channel_name_fields["FAN", 5]
+            field.setText("Передній")
+            field.editingFinished.emit()
+            self.assertEqual(shell.channel_names.names["FAN", 5], "Передній")
+            self.assertIn("Передній", shell.case_layout.selection.itemText(4))
+            self.assertIn("Передній", shell.fan_cards[5]["title"].accessibleName())
             panel.channel_checks[5].setChecked(False)
             self.assertFalse(shell.is_channel_installed(5))
             self.assertTrue(shell._fan_frames[5].isHidden())

@@ -834,9 +834,6 @@ class DashboardShell(QWidget):
         self.channel_availability = _label("01–08", "minor")
         heading.addWidget(self.channel_availability)
         heading.addStretch(1)
-        self.channel_names_button = QPushButton("Назви каналів…")
-        self.channel_names_button.clicked.connect(self._edit_channel_names)
-        heading.addWidget(self.channel_names_button)
         details = QCheckBox("Джерела температур")
         details.setToolTip("Показувати джерело температури під RPM")
         self.show_sources = details
@@ -1065,8 +1062,10 @@ class DashboardShell(QWidget):
                     self.overview_rgb_buttons[ch].setEnabled(self.is_channel_available(ch))
 
     def _edit_channel_names(self) -> None:
-        if not self.channel_names.edit(self):
-            return
+        if self.channel_names.edit(self):
+            self.refresh_channel_names()
+
+    def refresh_channel_names(self) -> None:
         for channel, card in self.fan_cards.items():
             card["title"].set_title(self.channel_names.title("FAN", channel))
             self._refresh_fan_channel_telemetry(channel)
@@ -1074,6 +1073,7 @@ class DashboardShell(QWidget):
         self._refresh_argb_names()
         self._refresh_argb_targets()
         self.device_settings.sync_installed_channels(self.installed_channel_mask, self.hardware_channel_mask, self.channel_names)
+        self.case_layout.set_channel_names(self.channel_names)
 
     def _toggle_sources(self, checked: bool) -> None:
         for labels in self.fan_cards.values():
@@ -2648,6 +2648,7 @@ class DashboardShell(QWidget):
             tile.style().polish(tile)
         self._reflow_overview_zones()
         self._refresh_zone_previews()
+        self.case_layout.set_channel_names(self.channel_names)
         self.case_layout.set_installed_mask(self.installed_channel_mask)
         self.case_layout.set_mask(self.available_channel_mask)
         self.diagnostics.set_installed_mask(self.installed_channel_mask)

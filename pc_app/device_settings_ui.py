@@ -380,13 +380,27 @@ class DeviceSettingsPanel(QWidget):
         note.setWordWrap(True)
         channel_layout.addWidget(note)
         self.channel_checks = {}
+        self.channel_name_fields = {}
         grid = QGridLayout()
+        for col, title in enumerate(("Канал", "Назва вентилятора", "Назва ARGB")):
+            grid.addWidget(QLabel(title), 0, col)
         for ch in range(1, 9):
-            check = QCheckBox(f"FAN {ch:02d} / ARGB {ch:02d}")
+            check = QCheckBox(f"{ch:02d}")
             check.setChecked(True)
             check.toggled.connect(self._save_channels)
             self.channel_checks[ch] = check
-            grid.addWidget(check, (ch-1)//2, (ch-1)%2)
+            grid.addWidget(check, ch, 0)
+            for col, kind in ((1, "FAN"), (2, "ARGB")):
+                field = QLineEdit()
+                field.setMaxLength(32)
+                field.setMinimumWidth(0)
+                field.setPlaceholderText(f"{kind} {ch:02d}")
+                field.setAccessibleName(f"Назва {kind} {ch:02d}")
+                field.editingFinished.connect(lambda k=kind, c=ch: self._save_channel_name(k, c))
+                self.channel_name_fields[kind, ch] = field
+                grid.addWidget(field, ch, col)
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(2, 1)
         channel_layout.addLayout(grid)
         controls = QHBoxLayout()
         for caption, mask in (("Усі", 255), ("Жодного", 0)):
@@ -468,12 +482,23 @@ class DeviceSettingsPanel(QWidget):
         if shell is not None:
             shell.set_installed_mask(sum(1 << (ch-1) for ch, box in self.channel_checks.items() if box.isChecked()))
 
+    def _save_channel_name(self, kind: str, channel: int) -> None:
+        shell = getattr(self.controller, "dashboard", None)
+        if shell is not None:
+            field = self.channel_name_fields[kind, channel]
+            if shell.channel_names.set_name(kind, channel, field.text()):
+                shell.refresh_channel_names()
+            field.setText(shell.channel_names.names[kind, channel])
+
     def sync_installed_channels(self, mask: int, hardware: int, names=None) -> None:
         for ch, box in self.channel_checks.items():
             blocked = box.blockSignals(True)
             box.setChecked(bool(mask & (1 << (ch-1))))
             if names is not None:
-                box.setText(f"{names.title('FAN', ch)} / {names.title('ARGB', ch)}")
+                for kind in ("FAN", "ARGB"):
+                    field = self.channel_name_fields[kind, ch]
+                    if not field.hasFocus():
+                        field.setText(names.names[kind, ch])
             box.setToolTip("Доступний фізичний канал" if hardware & (1 << (ch-1)) else "Фізичний канал недоступний у цій прошивці")
             box.blockSignals(blocked)
 
