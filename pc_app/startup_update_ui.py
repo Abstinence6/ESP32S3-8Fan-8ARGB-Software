@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 import sys
 
-from PySide6.QtCore import QObject, QThread, Qt
+from PySide6.QtCore import QObject, QThread, Qt, Slot
 from PySide6.QtWidgets import QApplication, QMessageBox, QProgressDialog
 
 try:
@@ -36,18 +36,23 @@ class StartupUpdater(QObject):
         self.worker = None
         self.progress = None
         self.checked = False
+        self._callback = None
 
     def busy(self):
         return self.worker is not None and self.worker.isRunning()
 
     def _start(self, operation, callback):
+        self._callback = callback
         self.worker = UpdateWorker(operation, self)
-        self.worker.finished.connect(lambda: self._finished(callback))
+        self.worker.finished.connect(self._finished)
         self.worker.start()
 
-    def _finished(self, callback):
-        worker = self.worker
+    @Slot()
+    def _finished(self):
+        # A QObject slot runs on the GUI thread, not the downloading thread.
+        worker, callback = self.worker, self._callback
         self.worker = None
+        self._callback = None
         result, error = worker.result, worker.error
         worker.deleteLater()
         callback(result, error)

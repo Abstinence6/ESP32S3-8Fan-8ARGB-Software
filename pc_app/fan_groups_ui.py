@@ -16,6 +16,7 @@ class FanGroupsDialog(QDialog):
     def __init__(self, settings, send, parent=None, manual_changed=None, *, embedded=False):
         super().__init__(parent)
         self.setWindowTitle("Групи вентиляторів")
+        self.embedded = embedded
         if embedded:
             self.setWindowFlags(Qt.WindowType.Widget)
         else:
@@ -76,6 +77,10 @@ class FanGroupsDialog(QDialog):
         layout.addLayout(control)
         layout.addStretch(1)
         self._refresh(0 if self.groups else -1)
+
+    def reject(self):
+        if not self.embedded:
+            super().reject()
 
     def _new(self):
         self.items.setCurrentRow(-1)
