@@ -428,6 +428,7 @@ class DeviceSettingsPanel(QWidget):
             state_col=3+len(keys)
             for col,caption in enumerate(("Канал","Назва","Видимість",*labels,"Стан","Вихід")):
                 header=QLabel(caption)
+                header.setProperty("role", "sectionLabel")
                 header.setWordWrap(True)
                 grid.addWidget(header,0,col)
             for ch in range(1,9):
@@ -518,6 +519,8 @@ class DeviceSettingsPanel(QWidget):
         self.output_channel.hide()
         self.output_buttons=[]
         self.output_channel.currentIndexChanged.connect(self._update_output_buttons)
+        self.fallback_box = QGroupBox("Fail-safe · втрата температури")
+        fallback_layout = QVBoxLayout(self.fallback_box)
         fallback_row = QHBoxLayout()
         fallback_row.addWidget(QLabel("Резервний PWM"))
         self.fallback_spin = QSpinBox()
@@ -531,10 +534,11 @@ class DeviceSettingsPanel(QWidget):
         fallback_row.addWidget(self.fallback_spin)
         fallback_row.addWidget(self.fallback_save)
         fallback_row.addStretch(1)
-        channel_layout.addLayout(fallback_row)
+        fallback_layout.addLayout(fallback_row)
         self.fallback_status = QLabel("100% при втраті температури. Резерв 70–99% дозволено лише короткочасно після свіжих безпечних показань.")
         self.fallback_status.setWordWrap(True)
-        channel_layout.addWidget(self.fallback_status)
+        fallback_layout.addWidget(self.fallback_status)
+        channel_layout.addWidget(self.fallback_box)
         channel_layout.addStretch(1)
         self.tabs.addTab(self.channel_page, "Канали")
         self.fan_groups = FanGroupsDialog(
@@ -1743,6 +1747,9 @@ class DeviceSettingsPanel(QWidget):
             self._fan_snapshot[ch]["type"]=int(data["TYPE"])
         self._sync_row_readback("FAN",ch,previous,self._fan_snapshot[ch])
         self._update_channel_row_buttons()
+        shell = getattr(self.controller, "dashboard", None)
+        if shell is not None and ch == self.controller.current_fan:
+            shell._refresh_curve_operating_point()
         if ch == self.fan_zone.currentData():
             self._fan_known = True
             self._update_buttons()

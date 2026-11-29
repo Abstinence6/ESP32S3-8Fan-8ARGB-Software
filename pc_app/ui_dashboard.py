@@ -38,6 +38,7 @@ from diagnostics_ui import DiagnosticPanel
 from diagnostics import FanHealth
 from sensor_manager_ui import SensorManagerPanel
 from fan_animation import FanRotor
+from v28_widgets import FanChannelTile, LedRing
 from channel_names_ui import ChannelNames, ChannelTitle, plain_tooltip
 from protocol import FanStatus
 from monitor import resolve_temperature
@@ -107,6 +108,20 @@ QLabel[role="pageTitle"] { font-size: 20pt; font-weight: 650; }
 QLabel[role="bannerTitle"] { font-size: 15pt; font-weight: 650; }
 QLabel[role="bigNumber"] { font-size: 19pt; font-weight: 650; }
 QLabel[role="metricValue"] { font-size: 14pt; font-weight: 650; }
+QLabel[role="tileRpm"] { font-size: 11pt; font-weight: 650; }
+QLabel[role="tileRpm"], QPushButton#coolingChannel QLabel { background: transparent; border: 0; }
+QFrame#inspectorSection { background: transparent; border: 0; border-bottom: 1px solid palette(mid); }
+QPushButton[role="zoneHeader"] { background: transparent; border: 1px solid transparent; font-size: 9pt; padding: 3px 2px; text-align: left; color: palette(placeholder-text); }
+QPushButton[role="zoneHeader"]:checked { color: palette(highlight); font-weight: 650; }
+QPushButton[role="zoneHeader"]:focus { border-color: palette(highlight); }
+QFrame#zoneTile:hover { border-color: palette(highlight); }
+QSlider::groove:horizontal { height: 5px; background: palette(mid); border-radius: 2px; }
+QSlider::sub-page:horizontal { background: palette(highlight); border-radius: 2px; }
+QSlider::handle:horizontal { width: 14px; height: 14px; margin: -5px 0; border: 1px solid palette(highlight); border-radius: 7px; background: palette(base); }
+QSlider::handle:horizontal:disabled { border-color: palette(mid); }
+QTableWidget, QListWidget { background: palette(base); alternate-background-color: palette(button); border: 1px solid palette(mid); border-radius: 6px; gridline-color: palette(mid); }
+QTableWidget::item { padding: 4px; }
+QGroupBox::title { font-weight: 600; }
 QLabel[role="labelTitle"] { font-weight: 600; }
 QLabel[role="sectionLabel"] { font-size: 9pt; font-weight: 600; }
 QLabel[role="minor"] { font-size: 9pt; }
@@ -232,33 +247,10 @@ class _PixelStrip(QFrame):
             p.drawRoundedRect(QRectF(i*step+1,1,max(1.,step-2),max(1.,self.height()-2)),2,2)
 
 
-class _RingPreview(_PixelStrip):
-    """Discrete preview ring; colours describe known requests, not readback."""
+class _RingPreview(LedRing):
+    """Selectable LED ring; never a claim of physical LED readback."""
     def __init__(self, parent=None):
-        super().__init__(parent, height=82, pixels=24)
-
-    def paintEvent(self, event):
-        QFrame.paintEvent(self, event)
-        p=QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.translate(self.width()/2,self.height()/2)
-        scale=min(self.width(),self.height())/90
-        p.scale(scale,scale)
-        p.setPen(QPen(QColor("#435269"),1))
-        p.setBrush(QColor("#121b25"))
-        p.drawEllipse(QPointF(),38,38)
-        p.setBrush(QColor("#303d4d"))
-        for i in range(7):
-            p.save();p.rotate(i*360/7);p.drawEllipse(QRectF(-6,-25,12,22));p.restore()
-        p.setBrush(QColor("#18232e"));p.drawEllipse(QPointF(),7,7)
-        p.setPen(Qt.PenStyle.NoPen)
-        colors=self._colors
-        for i in range(self.pixels):
-            a=math.radians(i*360/self.pixels-90)
-            rgb=colors[i*len(colors)//self.pixels] if colors else (52,64,78)
-            p.setBrush(QColor(*rgb))
-            p.drawEllipse(QPointF(33*math.cos(a),33*math.sin(a)),3.4,3.4)
-        p.end()
+        super().__init__(parent, height=88)
 
     def mousePressEvent(self,event):
         tile=self.parentWidget()
@@ -739,7 +731,9 @@ class DashboardShell(QWidget):
         self._refresh_navigation_icons()
         self.theme_button.setText("☾" if dark else "☀")
         self.case_layout.set_theme(dark)
-        for chart in (self.controller.curve_plot, self.fan_group_board.plot):
+        for chart in (self.controller.curve_plot, self.fan_group_board.plot,
+                      self.controller.rpm_plot, self.controller.sensor_charts.plot,
+                      *self.controller.history_plots.values()):
             chart.setBackground(panel)
             for axis_name in ("left", "bottom"):
                 axis = chart.getAxis(axis_name)
@@ -1128,7 +1122,9 @@ class DashboardShell(QWidget):
             caption=f"{counts[ch-1]} LED" if counts is not None and len(counts)==8 else "— LED"
             self.overview_rgb_counts[ch].setText(caption)
             if hasattr(self,"argb_zone_tiles") and ch in self.argb_zone_tiles:
-                self.argb_zone_tiles[ch][1].set_colors(shown)
+                ring = self.argb_zone_tiles[ch][1]
+                ring.set_colors(shown)
+                ring.set_led_count(counts[ch-1] if counts is not None and len(counts)==8 else None)
                 self.argb_zone_counts[ch].setText(caption)
                 name=self.channel_names.names["ARGB",ch]
                 self.argb_tile_names[ch].setText(name or f"ARGB {ch:02d}")
@@ -1388,11 +1384,7 @@ class DashboardShell(QWidget):
             return
         visible = tuple(ch for ch in self.fan_channel_buttons if self.is_channel_installed(ch))
         width = max(0, min(1650, self.width() - 238) - 42)
-        columns = 8 if width >= 1420 else 4 if width >= 620 else 2
-        # Keep the telemetry text readable even for long custom names.
-        if columns == 8 and any(self.fan_channel_buttons[ch].sizeHint().width() > (width - 35) / 8
-                                for ch in visible):
-            columns = 4
+        columns = 8 if width >= 1280 else 4 if width >= 620 else 2
         state = (visible, columns)
         if state == getattr(self, "_cooling_tile_state", None):
             return
@@ -1445,13 +1437,7 @@ class DashboardShell(QWidget):
         self.fan_channel_group.setExclusive(True)
         self.fan_channel_buttons: dict[int, QPushButton] = {}
         for ch in range(1, 9):
-            button = QPushButton()
-            button.setObjectName("coolingChannel")
-            button.setIcon(_nav_icon("fans","#87baf1"))
-            button.setIconSize(QSize(32,32))
-            button.setMinimumHeight(62)
-            button.setCheckable(True)
-            button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+            button = FanChannelTile(ch)
             self.fan_channel_group.addButton(button, ch)
             button.clicked.connect(
                 lambda _checked=False, channel=ch:self._fan_tile_clicked(channel)
@@ -1502,16 +1488,39 @@ class DashboardShell(QWidget):
         )
 
         self.fan_live_card = QFrame()
-        self.fan_live_card.setObjectName("quietCard")
+        self.fan_live_card.setObjectName("inspectorSection")
         live = QVBoxLayout(self.fan_live_card)
-        live.setContentsMargins(12, 6, 12, 6)
-        live.setSpacing(3)
+        live.setContentsMargins(0, 0, 0, 9)
+        live.setSpacing(6)
         self.fan_live_title = ChannelTitle()
         live.addWidget(self.fan_live_title)
-        self.fan_live_rpm = _label("— RPM", "bigNumber")
-        live.addWidget(self.fan_live_rpm)
+        readings = QHBoxLayout()
+        readings.setSpacing(6)
+        self.fan_live_rotor = FanRotor()
+        self.fan_live_rotor.setFixedSize(42, 42)
+        readings.addWidget(self.fan_live_rotor)
+        self.fan_live_rpm = _label("— RPM", "metricValue")
+        self.fan_live_pwm = _label("— %", "metricValue")
+        self.fan_live_temp = _label("— °C", "metricValue")
+        for caption, value, stretch in (("Оберти", self.fan_live_rpm, 5),
+                                        ("PWM", self.fan_live_pwm, 3),
+                                        ("Температура", self.fan_live_temp, 4)):
+            column = QVBoxLayout()
+            column.setSpacing(2)
+            column.addWidget(_label(caption, "minor"))
+            column.addWidget(value)
+            readings.addLayout(column, stretch)
+        live.addLayout(readings)
+        self.fan_live_bar = QProgressBar()
+        self.fan_live_bar.setObjectName("fanDuty")
+        self.fan_live_bar.setRange(0,100)
+        self.fan_live_bar.setValue(0)
+        self.fan_live_bar.setTextVisible(False)
+        live.addWidget(self.fan_live_bar)
+        # Compatibility summary retained for accessibility and status consumers.
         self.fan_live_metrics = _label("PWM — %   ·   — °C", "minor")
-        live.addWidget(self.fan_live_metrics)
+        self.fan_live_metrics.setParent(self.fan_live_card)
+        self.fan_live_metrics.hide()
         self.fan_live_state = _label("Очікуємо дані контролера", "minor", True)
         live.addWidget(self.fan_live_state)
         self.fan_live_card.setSizePolicy(
@@ -1519,10 +1528,10 @@ class DashboardShell(QWidget):
         )
 
         editor = QFrame()
-        editor.setObjectName("quietCard")
+        editor.setObjectName("inspectorSection")
         editor_layout = QVBoxLayout(editor)
-        editor_layout.setContentsMargins(12, 6, 12, 6)
-        editor_layout.setSpacing(3)
+        editor_layout.setContentsMargins(0, 0, 0, 9)
+        editor_layout.setSpacing(6)
         editor_layout.addWidget(selected_controls)
         self.fan_curve_source = _label("Джерело: —", "minor", True)
         self.fan_curve_source.setTextFormat(Qt.TextFormat.PlainText)
@@ -1562,9 +1571,9 @@ class DashboardShell(QWidget):
         editor.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
 
         tuning = QFrame()
-        tuning.setObjectName("quietCard")
+        tuning.setObjectName("inspectorSection")
         tuning_layout = QVBoxLayout(tuning)
-        tuning_layout.setContentsMargins(17, 14, 17, 14)
+        tuning_layout.setContentsMargins(0, 0, 0, 8)
         tuning_layout.setSpacing(8)
         tuning_layout.addWidget(_label("ДОДАТКОВЕ КЕРУВАННЯ", "sectionLabel"))
         tuning_layout.addWidget(_label(
@@ -1586,10 +1595,11 @@ class DashboardShell(QWidget):
 
         tuning.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
 
-        self.fan_control_panel = QWidget()
+        self.fan_control_panel = QFrame()
+        self.fan_control_panel.setObjectName("quietCard")
         side = QVBoxLayout(self.fan_control_panel)
-        side.setContentsMargins(0, 0, 0, 0)
-        side.setSpacing(6)
+        side.setContentsMargins(12, 12, 12, 12)
+        side.setSpacing(9)
         side.addWidget(self.fan_live_card)
         side.addWidget(editor)
         self.advanced_fan_toggle = QToolButton()
@@ -1612,8 +1622,10 @@ class DashboardShell(QWidget):
         self._fan_hardware_slot.setSpacing(10)
         # The per-channel table is the primary hardware editor.
         self._fan_hardware_slot.addWidget(self.controller.type_box)
+        self.controller.type_box.hide()
         if type_apply is not None:
             self._fan_hardware_slot.addWidget(type_apply)
+            type_apply.hide()
         self.fan_control_tabs.addTab(hardware_page, "Канали FAN")
         tuning.setVisible(False)
         self.advanced_fan_toggle.toggled.connect(tuning.setVisible)
@@ -1756,8 +1768,18 @@ class DashboardShell(QWidget):
                 mode = "Авто" if status.mode.lower() == "auto" else "Вручну"
                 detail = f"{mode} · {status.deci_c / 10:.1f} °C"
         title = self.channel_names.title("FAN",channel)
-        mode = {"auto":"Авто","manual":"Ручний","rpm":"RPM","cal":"Калібрування"}.get(status.mode,"—") if status and self.is_connected and not self._fan_telemetry_stale(channel) else "—"
+        current = bool(status and self.is_connected and self.is_channel_available(channel)
+                       and not self._fan_telemetry_stale(channel))
+        mode = {"auto":"Авто","manual":"Ручний","rpm":"RPM","cal":"Калібрування"}.get(status.mode,"—") if current else "—"
+        if current and status.fault:
+            mode = "Увага"
+        elif current and not status.fresh:
+            mode = "Захист"
         button.setText(f"{title} · {mode}\n{rpm} · {pwm}")
+        button.set_snapshot(channel, self.channel_names.names["FAN",channel], mode, rpm,
+                            status.pwm if current else None,
+                            status.deci_c / 10 if current and status.fresh else None,
+                            status.rpm if current and status.rpm_feedback and not status.fault else 0, state)
         name = self.channel_names.title("FAN", channel)
         button.setAccessibleName(f"Вибрати {name}")
         button.setToolTip(plain_tooltip(f"{name} · {rpm} · {pwm}\n{detail}"))
@@ -1799,6 +1821,15 @@ class DashboardShell(QWidget):
         live, model = controller.curve_live_point, controller.curve_model_point
         live.hide()
         model.hide()
+        controller.curve_live_line.hide()
+        controller.curve_critical_region.hide()
+        settings = getattr(self, "device_settings", None)
+        critical = settings._fan_snapshot.get(channel, {}).get("crit") if settings is not None else None
+        if self.is_connected and not self._demo and self.is_channel_available(channel) and critical is not None:
+            left, right = controller.curve_plot.viewRange()[0]
+            if critical < right:
+                controller.curve_critical_region.setRegion((max(left, critical), right))
+                controller.curve_critical_region.show()
         note = ""
         if not self.is_connected or self._demo or not self.is_channel_available(channel) or status is None:
             text = "Робоча точка: немає даних ESP32"
@@ -1814,6 +1845,8 @@ class DashboardShell(QWidget):
             celsius = status.deci_c / 10
             live.setData([celsius], [status.pwm])
             live.show()
+            controller.curve_live_line.setValue(celsius)
+            controller.curve_live_line.show()
             text = f"◆ ESP32: {celsius:.1f} °C · PWM {status.pwm}%"
             note = "PWM зі STATUS — значення контролера, не фізичний вимір."
             if (status.mode == "auto" and not status.fault
@@ -1879,6 +1912,19 @@ class DashboardShell(QWidget):
         self.controller.manual_pwm_apply.setEnabled(self.is_connected and not self._demo and self.is_channel_available(channel))
         self.controller.sync_inline_source()
         self._refresh_fan_name(channel)
+        status = self._fan_statuses.get(channel)
+        current = bool(self.is_channel_available(channel) and self.is_connected and status
+                       and not self._fan_telemetry_stale(channel))
+        self.fan_live_pwm.setText(f"{status.pwm}%" if current else "— %")
+        self.fan_live_temp.setText(f"{status.deci_c / 10:.1f}°C" if current and status.fresh else "— °C")
+        self.fan_live_bar.setValue(status.pwm if current else 0)
+        self.fan_live_bar.setToolTip(f"PWM: {status.pwm}%" if current else "PWM: немає даних")
+        bar_state = ("critical" if status.fault else "warning" if not status.fresh else "normal") if current else "idle"
+        if self.fan_live_bar.property("state") != bar_state:
+            self.fan_live_bar.setProperty("state", bar_state)
+            self.fan_live_bar.style().unpolish(self.fan_live_bar)
+            self.fan_live_bar.style().polish(self.fan_live_bar)
+        self.fan_live_rotor.set_rpm(status.rpm if current and status.rpm_feedback and not status.fault else 0)
         if not self.is_channel_available(channel):
             self.fan_live_rpm.setText("— RPM")
             self.fan_live_metrics.setText("Фізичний канал вимкнено")
@@ -1965,10 +2011,10 @@ class DashboardShell(QWidget):
             tile.setObjectName("zoneTile")
             tile.setProperty("selected", False)
             cell = QVBoxLayout(tile)
-            cell.setContentsMargins(4, 4, 4, 4)
-            cell.setSpacing(5)
+            cell.setContentsMargins(7, 6, 7, 7)
+            cell.setSpacing(4)
             pick = QPushButton(f"ARGB {ch:02d}")
-            pick.setProperty("role", "channelSelect")
+            pick.setProperty("role", "zoneHeader")
             pick.setCheckable(True)
             pick.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             self.argb_channel_group.addButton(pick, ch)
@@ -1976,7 +2022,14 @@ class DashboardShell(QWidget):
                 lambda _checked=False, channel=ch:
                     self.zone_box.setCurrentIndex(channel - 1)
             )
-            cell.addWidget(pick)
+            zone_header = QHBoxLayout()
+            zone_header.setSpacing(3)
+            zone_header.addWidget(pick, 1)
+            count = _label("— LED", "minor")
+            count.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            count.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            zone_header.addWidget(count)
+            cell.addLayout(zone_header)
             strip = _RingPreview()
             strip.setObjectName("zonePixels")
             strip.setProperty("selected", False)
@@ -1987,9 +2040,7 @@ class DashboardShell(QWidget):
             state=_label("—", "minor", True)
             state.setAlignment(Qt.AlignmentFlag.AlignCenter)
             state.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
-            count=_label("— LED","minor")
-            count.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            for label in (name, count, state):
+            for label in (name, state):
                 label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
                 cell.addWidget(label)
             self.argb_tile_names[ch]=name
@@ -2000,7 +2051,12 @@ class DashboardShell(QWidget):
             map_layout.addWidget(tile,(ch-1)//4,(ch-1)%4)
         for col in range(4):map_layout.setColumnStretch(col,1)
         self.argb_zone_map = zone_map
+        target_heading = QHBoxLayout()
+        target_heading.addWidget(_label("Вибір ARGB-зони", "labelTitle"),1)
+        target_heading.addWidget(_label("Вибір не змінює підсвітку", "minor"))
+        left.addLayout(target_heading)
         left.addWidget(zone_map)
+        left.addWidget(_label("Кільця: кольори останніх команд / кадрів, не вимір LED.", "minor", True))
         self.argb_owner = _label("", "labelTitle", True)
         self.argb_owner.setObjectName("selectedArgbZone")
         self.argb_owner.setMargin(8)
@@ -2038,6 +2094,7 @@ class DashboardShell(QWidget):
         editor = QHBoxLayout()
         editor.addWidget(self.scene_box, 1)
         self.argb_draft_rotor = FanRotor(draft=True)
+        self.argb_draft_rotor.setFixedSize(58,58)
         self.argb_draft_caption = _label("", "minor", True)
         editor.addWidget(self.argb_draft_rotor)
         editor.addWidget(self.argb_draft_caption)
@@ -2550,7 +2607,10 @@ class DashboardShell(QWidget):
             "Датчики",
             "",
         )
-        sensors_box.setTitle("Датчики ПК · NWinfo")
+        sensors_box.setTitle("Каталог показників · NWinfo")
+        for table in (self.controller.sensor_table, self.controller.metric_table):
+            table.setAlternatingRowColors(True)
+            table.verticalHeader().setDefaultSectionSize(30)
         sensors_box.setMinimumHeight(360)
         tools = QHBoxLayout()
         tools.addWidget(_label("CPU · GPU · SSD · RAM", "minor"), 1)
@@ -2727,7 +2787,13 @@ class DashboardShell(QWidget):
         self._argb_hardware_slot.addWidget(self.device_settings.rgb_channel_page)
         # Shared hardware frequency belongs in FAN / TACH, not the curve tab.
         # It remains a controller-wide setting, independent of FAN selection.
-        self._fan_hardware_slot.addWidget(self.device_settings.fan_pwm_box)
+        # Global frequency and fail-safe are separate, adjacent cards, as in v28.
+        self.device_settings.channel_page.layout().removeWidget(self.device_settings.fallback_box)
+        safety_row = QHBoxLayout()
+        safety_row.setSpacing(10)
+        safety_row.addWidget(self.device_settings.fan_pwm_box, 1)
+        safety_row.addWidget(self.device_settings.fallback_box, 1)
+        self._fan_hardware_slot.addLayout(safety_row)
         # Mount the existing NVS-backed editors in their operational pages
         # instead of duplicating widgets or retaining two channel selectors.
         self.fan_hardware_toggle = self._expandable_panel(
@@ -3058,8 +3124,29 @@ class DashboardShell(QWidget):
             return
         if self.stack.currentIndex() == self.page_index["argb"]:
             self._refresh_argb_draft(now)
+            # Motion is a labelled illustration of a recent rainbow command,
+            # not live optical data; stale/unknown zones never animate.
+            for ch, (_, ring) in self.argb_zone_tiles.items():
+                readback = self._argb_readback.get(ch)
+                request = self._argb_request.get(ch)
+                known = ((readback and now-readback[1]<=ARGB_EVIDENCE_TTL)
+                         or (request and now-request[1]<=request[2]))
+                moving = (self.is_connected and not self._demo and self.is_argb_available(ch)
+                          and known and self._argb_colors.get(ch) == ARGB_RAINBOW)
+                ring.set_phase((now/3.6)%1.0 if moving else 0.0)
             return
         if not self.is_connected:
+            return
+        if self.stack.currentIndex() == self.page_index["fans"]:
+            for ch, tile in self.fan_channel_buttons.items():
+                if not tile.isVisible():
+                    continue
+                if self.is_channel_available(ch) and not self._fan_telemetry_stale(ch):
+                    tile.rotor.advance(delta)
+                elif tile.rotor.rpm:
+                    tile.rotor.set_rpm(0)
+            if self.fan_live_rotor.isVisible():
+                self.fan_live_rotor.advance(delta)
             return
         if self.stack.currentIndex() != self.page_index["overview"]:
             return

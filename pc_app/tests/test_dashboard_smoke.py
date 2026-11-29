@@ -1235,6 +1235,36 @@ class DashboardSmokeTests(unittest.TestCase):
             else:
                 self.assertEqual([y.tolist() for y in data], [[value] for value in values])
 
+    def test_v28_animated_tiles_and_verified_critical_region(self):
+        from unittest.mock import patch
+        shell = self.window.dashboard
+        tile = shell.fan_channel_buttons[4]
+        self.assertEqual(tile.rotor.rpm, 0)
+        self.assertEqual(tile.metrics.text(), "—% · —°C")
+        self.assertFalse(self.window.curve_critical_region.isVisible())
+        shell.set_connected(True, "COM5")
+        with patch.object(self.window, "send") as send:
+            shell.fan_channel_buttons[4].click()
+            self.window.handle_line("CH 4 FAN=62% RPM=1870 TEMP=482 MODE=auto SENSOR=ok TYPE=3 FAULT=0")
+            self.assertEqual(tile.rotor.rpm, 1870)
+            self.assertEqual(tile.duty.value(), 62)
+            self.assertIn("48.2", tile.metrics.text())
+            self.assertEqual(shell.fan_live_bar.value(), 62)
+            self.assertEqual(shell.fan_live_pwm.text(), "62%")
+            self.assertTrue(self.window.curve_live_line.isVisible())
+            self.window.handle_line("CONFIG 4 TYPE=3 PPR=2 CRIT=85 STALL=0")
+            self.assertTrue(self.window.curve_critical_region.isVisible())
+            self.assertAlmostEqual(self.window.curve_critical_region.getRegion()[0], 85)
+            # A local settings draft cannot move the confirmed safety threshold.
+            shell.device_settings.channel_rows["FAN"][4]["crit"].setValue(95)
+            shell._refresh_curve_operating_point()
+            self.assertAlmostEqual(self.window.curve_critical_region.getRegion()[0], 85)
+            send.assert_not_called()
+        shell.set_connected(False)
+        self.assertEqual(tile.rotor.rpm, 0)
+        self.assertEqual(shell.fan_live_pwm.text(), "— %")
+        self.assertFalse(self.window.curve_critical_region.isVisible())
+
     def test_cooling_selector_updates_telemetry_for_unselected_channels(self):
         from ui_dashboard import FAN_TELEMETRY_TTL
 
