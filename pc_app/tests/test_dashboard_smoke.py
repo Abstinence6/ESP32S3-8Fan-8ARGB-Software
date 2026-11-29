@@ -1752,6 +1752,43 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertFalse(hasattr(shell.case_layout, "manage_channels"))
         self.assertFalse(hasattr(shell.case_layout, "hide_fan"))
 
+    def test_autoconnect_remembers_confirmed_lan_and_com_without_version_reply(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from port_recovery import LAST_CONNECTION_KEY, PortIdentity, decode_last_connection
+        window = self.window
+        self.assertTrue(window.dashboard.auto_connect.isChecked())
+        window.port = object()
+        window._lan_target = ("192.168.1.23",)
+        window._connection_unconfirmed = True
+        window.heartbeat.ping(1)
+        window.handle_line("PONG 123")
+        self.assertEqual(decode_last_connection(window.settings.value(LAST_CONNECTION_KEY)), ("lan", "192.168.1.23"))
+        self.assertIn("192.168.1.23", window.dashboard.auto_connect.toolTip())
+        identity = PortIdentity("COM7", 0x303a, 0x1001, "ESP-123")
+        window.recovery.identity = identity
+        window._lan_target = None
+        window._connection_unconfirmed = True
+        window.heartbeat.ping(2)
+        window.handle_line("PONG 124")
+        self.assertEqual(decode_last_connection(window.settings.value(LAST_CONNECTION_KEY)), ("usb", identity))
+        self.assertIn("COM7", window.dashboard.auto_connect.toolTip())
+
+        window.port = None
+        window._reconnect_armed = False
+        ports = [
+            SimpleNamespace(device="COM7", description="Other", vid=0x303a, pid=0x1001, serial_number="OTHER"),
+            SimpleNamespace(device="COM9", description="ESP32", vid=0x303a, pid=0x1001, serial_number="ESP-123"),
+        ]
+        with patch("main.list_ports.comports", return_value=ports), patch.object(window, "connect_to_port", return_value=False) as connect:
+            window.restore_last_connection()
+            connect.assert_called_once_with("COM9", quiet=True)
+            window.dashboard.auto_connect.setChecked(False)
+            self.assertFalse(window._reconnect_armed)
+            window._try_reconnect()
+            window.restore_last_connection()
+            connect.assert_called_once()
+
     def test_last_connection_restored_and_manual_disconnect_disarms_retry(self):
         from unittest.mock import patch
         from port_recovery import LAST_CONNECTION_KEY, encode_last_connection

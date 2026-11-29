@@ -665,13 +665,18 @@ class DashboardShell(QWidget):
         layout.addWidget(search)
         self.controller.port_box.setMinimumWidth(117)
         self.controller.port_box.setMaximumWidth(185)
-        self.controller.port_box.setToolTip("Оберіть USB COM або авторизоване LAN підключення")
+        self.controller.port_box.setToolTip("Оберіть USB / COM або LAN / Wi-Fi")
         layout.addWidget(self.controller.port_box)
         refresh_ports.setText("Оновити")
         refresh_ports.setToolTip("Оновити список доступних USB/COM-портів")
         layout.addWidget(refresh_ports)
         self.controller.connect_button.setProperty("role", "primary")
         layout.addWidget(self.controller.connect_button)
+        self.auto_connect = QCheckBox("Авто")
+        self.auto_connect.setAccessibleName("Автопідключення USB / COM або LAN")
+        self.auto_connect.setChecked(self.controller._auto_connect_enabled)
+        self.auto_connect.toggled.connect(self.controller.set_auto_connect)
+        layout.addWidget(self.auto_connect)
         self.theme_button = QPushButton("Тема")
         self.theme_button.setToolTip("Перемкнути світлу / темну тему")
         self.theme_button.clicked.connect(self._toggle_dashboard_theme)
@@ -2462,8 +2467,9 @@ class DashboardShell(QWidget):
                 self.summary_esp.setText((self._connection_port if self._connection_port.startswith("LAN ") else f"USB · {self._connection_port}"))
         if not self._esp_replied or dc_ready is not None:
             if not self._esp_replied:
+                transport = self._connection_port if self._connection_port.startswith("LAN ") else f"USB · {self._connection_port}"
                 self.controller.statusBar().showMessage(
-                    f"USB · {self._connection_port} · відповідь ESP32 отримано"
+                    f"{transport} · відповідь ESP32 отримано"
                 )
             self._esp_replied = True
             self._refresh_connection_text()
@@ -2474,7 +2480,17 @@ class DashboardShell(QWidget):
         if self._demo:
             text, role = "DEMO · тестові дані", "caution"
         elif not self.is_connected:
-            text, role = "ESP32 · не підключено", "caution"
+            request = self.controller._lan_request
+            if request is not None:
+                text = f"LAN {request[0]} · підключення…"
+            elif self.controller._reconnect_armed and self.controller._auto_connect_enabled:
+                target = self.controller._lan_target
+                identity = self.controller.recovery.identity
+                name = f"LAN {target[0]}" if target else f"USB {identity.device}" if identity else "ESP32"
+                text = f"{name} · очікуємо підключення"
+            else:
+                text = "ESP32 · не підключено"
+            role = "caution"
         elif self._esp_replied:
             text, role = f"{port} · ESP32 відповіла", "positive"
         else:

@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 import unittest
 from pc_app.port_recovery import (PortRecovery, SerialHeartbeat, PortIdentity,
-                                  encode_last_connection, decode_last_connection)
+                                  encode_last_connection, decode_last_connection, auto_connect_enabled)
 
 
 def port(name, serial=None, vid=0x303A, pid=0x1001):
@@ -9,6 +9,12 @@ def port(name, serial=None, vid=0x303A, pid=0x1001):
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_autoconnect_preference_accepts_qsettings_boolean_values(self):
+        for value in (True, "true", "1", "yes"):
+            self.assertTrue(auto_connect_enabled(value))
+        for value in (False, "false", "0", "", None):
+            self.assertFalse(auto_connect_enabled(value))
+
     def test_persistent_connection_is_validated_and_preserves_usb_identity(self):
         self.assertEqual(decode_last_connection(encode_last_connection(ip="192.168.1.23")),
                          ("lan", "192.168.1.23"))

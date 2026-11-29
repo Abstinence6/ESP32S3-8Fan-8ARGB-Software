@@ -10,6 +10,11 @@ import json
 from ipaddress import IPv4Address
 
 LAST_CONNECTION_KEY = "lastConnectionV1"
+AUTO_CONNECT_KEY = "autoConnectEnabled"
+
+
+def auto_connect_enabled(value) -> bool:
+    return str(value).strip().lower() in ("true", "1", "yes")
 
 
 def encode_last_connection(*, ip=None, identity=None) -> str:
