@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
     QSplitter, QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget,
     QColorDialog, QCheckBox, QDialog, QDialogButtonBox, QListWidget, QListWidgetItem,
     QFileDialog, QSystemTrayIcon, QMenu, QStyle,
-    QHeaderView, QAbstractItemView, QStackedWidget, QTabWidget, QGridLayout, QSpinBox,
+    QHeaderView, QAbstractItemView, QStackedWidget, QTabWidget, QGridLayout, QSpinBox, QSlider,
 )
 
 from monitor import (
@@ -301,22 +301,48 @@ class FanArgbWindow(QMainWindow):
         all_fans_layout.addWidget(all_auto, alignment=Qt.AlignmentFlag.AlignLeft)
 
         selected_controls = QWidget()
-        controls = QHBoxLayout(selected_controls)
+        controls = QVBoxLayout(selected_controls)
         controls.setContentsMargins(0, 0, 0, 0)
-        override_button = QPushButton("Ручний PWM…")
-        override_button.clicked.connect(self.manual_override)
-        controls.addWidget(override_button)
-        auto_button = QPushButton("Повернути в Авто")
+        controls.setSpacing(5)
+        mode_row = QHBoxLayout()
+        mode_row.addWidget(QLabel("Режим"),1)
+        auto_button = QPushButton("Авто")
         auto_button.clicked.connect(lambda: self.send(f"AUTO {self.current_fan}"))
-        controls.addWidget(auto_button)
-        source_label = QLabel("Windows:")
-        source_label.setToolTip("Джерело температури для кривої, зокрема AVG або MAX групи.")
-        controls.addWidget(source_label)
-        controls.addWidget(self.fan_source_stack, 1)
+        mode_row.addWidget(auto_button)
+        self.manual_mode_button = QPushButton("Ручний")
+        self.manual_mode_button.setCheckable(True)
+        mode_row.addWidget(self.manual_mode_button)
+        controls.addLayout(mode_row)
+        self.manual_pwm_panel = QWidget()
+        manual_layout = QVBoxLayout(self.manual_pwm_panel)
+        manual_layout.setContentsMargins(0,0,0,0)
+        slider_row=QHBoxLayout()
+        slider_row.addWidget(QLabel("PWM"))
+        self.manual_pwm_slider=QSlider(Qt.Orientation.Horizontal)
+        self.manual_pwm_slider.setRange(0,100)
+        self.manual_pwm_slider.setValue(50)
+        self.manual_pwm_slider.setAccessibleName("Ручний PWM, %")
+        slider_row.addWidget(self.manual_pwm_slider,1)
+        self.manual_pwm_label=QLabel("50%")
+        slider_row.addWidget(self.manual_pwm_label)
+        self.manual_pwm_slider.valueChanged.connect(lambda v:self.manual_pwm_label.setText(f"{v}%"))
+        manual_layout.addLayout(slider_row)
+        self.manual_pwm_apply=QPushButton("Застосувати тимчасово")
+        self.manual_pwm_apply.clicked.connect(self.apply_inline_manual_pwm)
+        manual_layout.addWidget(self.manual_pwm_apply)
+        controls.addWidget(self.manual_pwm_panel)
+        self.manual_mode_button.toggled.connect(self.manual_pwm_panel.setVisible)
+        self.manual_pwm_panel.hide()
+        controls.addWidget(QLabel("Джерело температури"))
+        controls.addWidget(self.fan_source_stack)
         group_edit = QPushButton("Датчики для кривої…")
         group_edit.setToolTip("Вибрати датчики групи цього вентилятора для AVG, MAX або зваженого AVG.")
         group_edit.clicked.connect(self.edit_sensor_group)
         controls.addWidget(group_edit)
+        self.source_save_button=QPushButton("Зберегти джерело")
+        self.source_save_button.setToolTip("Джерело ПК зберігається локально; ESP32 отримує температуру від ПК.")
+        self.source_save_button.clicked.connect(self.save_inline_source)
+        controls.addWidget(self.source_save_button)
 
         cooling_tools = QWidget()
         tool_row = QHBoxLayout(cooling_tools)
@@ -2463,6 +2489,19 @@ class FanArgbWindow(QMainWindow):
                                 QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
             if self.send(command):
                 QTimer.singleShot(250, lambda: self.send("PC STATUS"))
+
+    def apply_inline_manual_pwm(self):
+        value=self.manual_pwm_slider.value()
+        if value==0 and QMessageBox.question(self,"Ручний PWM","Запросити 0%? Захист ESP32 залишається активним.",
+            QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No)!=QMessageBox.StandardButton.Yes:
+            return
+        self._disable_auto_for_manual_change()
+        self.send(f"FAN {self.current_fan} {value}")
+
+    def save_inline_source(self):
+        self.source_changed(self.current_fan)
+        self.settings.sync()
+        self.dashboard.fan_curve_status.setText("Джерело температури збережено на ПК")
 
     def manual_override(self) -> None:
         value, accepted = QInputDialog.getInt(self, "Ручний PWM", "Швидкість у %:",

@@ -1380,9 +1380,20 @@ class DashboardShell(QWidget):
         regulation_actions = original_layout.takeAt(1).layout()
         if curve_actions is None or regulation_actions is None:
             raise RuntimeError("Fan editor controls were not found")
-        curve_box.setTitle("Температура → швидкість вентилятора (PWM)")
-        self.controller.curve_plot.setMinimumHeight(230)
-        curve_box.setMaximumHeight(315)
+        curve_box.setTitle("Температурна крива")
+        self.controller.curve_plot.setMinimumHeight(260)
+        curve_box.setMaximumHeight(420)
+        self.fan_chart_box=curve_box
+        self.controller.curve_line.setPen("#83b6ff",width=2)
+        self.controller.curve_line.setFillLevel(0)
+        self.controller.curve_line.setBrush(100,150,220,32)
+        self.controller.curve_plot.showGrid(x=True,y=True,alpha=.18)
+        self.controller.save_button.setProperty("role","primary")
+        footer=QHBoxLayout()
+        footer.addWidget(_label("5 точок · перетягни на графіку","minor"),1)
+        footer.addWidget(self.controller.reread_curve_button)
+        footer.addWidget(self.controller.save_button)
+        original_layout.addLayout(footer)
         curve_box.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
         )
@@ -1409,7 +1420,7 @@ class DashboardShell(QWidget):
         editor_layout = QVBoxLayout(editor)
         editor_layout.setContentsMargins(12, 6, 12, 6)
         editor_layout.setSpacing(3)
-        editor_layout.addWidget(_label("КРИВА ESP32 · NVS", "sectionLabel"))
+        editor_layout.addWidget(selected_controls)
         self.fan_curve_source = _label("Джерело: —", "minor", True)
         self.fan_curve_source.setTextFormat(Qt.TextFormat.PlainText)
         self.fan_curve_pc_evidence = _label("ПК (локально): немає вимірів", "minor", True)
@@ -1426,8 +1437,11 @@ class DashboardShell(QWidget):
         editor_layout.addWidget(self.temperature_source_button)
         self.temperature_source_button.setVisible(features.LOCAL_ESP_SENSORS)
         editor_layout.addWidget(self.fan_curve_status)
-        _move_controls(curve_actions, editor_layout)
-        editor_layout.addWidget(_label("Профіль вибраного FAN", "sectionLabel"))
+        editor_layout.addWidget(self.controller.pid_checkbox)
+        preset_panel=QWidget()
+        presets_layout=QVBoxLayout(preset_panel)
+        presets_layout.setContentsMargins(0,0,0,0)
+        presets_layout.addWidget(_label("Профіль вибраного FAN", "sectionLabel"))
 
         preset_row = QGridLayout()
         for index, name in enumerate((*PRESETS, "Default", "Custom")):
@@ -1440,7 +1454,7 @@ class DashboardShell(QWidget):
             )
             preset_row.addWidget(button, index // 2, index % 2)
             self.fan_preset_buttons[name] = button
-        editor_layout.addLayout(preset_row)
+        presets_layout.addLayout(preset_row)
 
         editor.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
 
@@ -1455,8 +1469,10 @@ class DashboardShell(QWidget):
             "вентилятора та маєш датчик RPM.",
             "minor", True,
         ))
+        regulation_actions.removeWidget(self.controller.pid_checkbox)
         _move_controls(regulation_actions, tuning_layout)
         tuning_layout.addWidget(self.controller.secondary_checkbox)
+        tuning_layout.addWidget(preset_panel)
         type_apply = next(
             (button for button in toolbar.findChildren(QPushButton)
              if button.text() == "Встановити тип"), None
@@ -1531,7 +1547,6 @@ class DashboardShell(QWidget):
         # Channel-specific actions and the Windows temperature selector are
         # always accessible, even when the taller FAN / TACH tab is selected.
         self.fan_selected_controls = selected_controls
-        curve_layout.addWidget(selected_controls)
         curve_layout.addLayout(split)
         layout.addWidget(self.fan_curve_editor)
         self._fan_editor_layout=layout
@@ -1572,7 +1587,7 @@ class DashboardShell(QWidget):
         cooling_tools.hide()
         all_auto = QPushButton("Усі → Авто")
         all_auto.clicked.connect(self._all_visible_auto)
-        editor_layout.addWidget(all_auto)
+        page_layout.insertWidget(0,all_auto,alignment=Qt.AlignmentFlag.AlignRight)
         page_layout.addStretch(1)
         self.controller.fan_box.currentIndexChanged.connect(
             lambda _index: self._refresh_fan_detail()
@@ -1633,7 +1648,8 @@ class DashboardShell(QWidget):
                 mode = "Авто" if status.mode.lower() == "auto" else "Вручну"
                 detail = f"{mode} · {status.deci_c / 10:.1f} °C"
         title = self.channel_names.title("FAN",channel)
-        button.setText(f"{title}\n{rpm} · {pwm}")
+        mode = {"auto":"Авто","manual":"Ручний","rpm":"RPM","cal":"Калібрування"}.get(status.mode,"—") if status and self.is_connected and not self._fan_telemetry_stale(channel) else "—"
+        button.setText(f"{title} · {mode}\n{rpm} · {pwm}")
         name = self.channel_names.title("FAN", channel)
         button.setAccessibleName(f"Вибрати {name}")
         button.setToolTip(plain_tooltip(f"{name} · {rpm} · {pwm}\n{detail}"))
@@ -1752,6 +1768,7 @@ class DashboardShell(QWidget):
         if channel is None:
             return
         self.fan_selected_controls.setEnabled(self.is_channel_available(channel))
+        self.controller.manual_pwm_apply.setEnabled(self.is_connected and not self._demo and self.is_channel_available(channel))
         self._refresh_fan_name(channel)
         if not self.is_channel_available(channel):
             self.fan_live_rpm.setText("— RPM")

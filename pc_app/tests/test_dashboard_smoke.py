@@ -1250,7 +1250,7 @@ class DashboardSmokeTests(unittest.TestCase):
             self.window.resize(width, 850)
             shell.show_page("fans")
             self.app.processEvents()
-            self.assertTrue(shell.fan_control_panel.isAncestorOf(self.window.save_button))
+            self.assertTrue(shell.fan_chart_box.isAncestorOf(self.window.save_button))
             self.assertTrue(shell.fan_control_panel.isAncestorOf(self.window.pid_checkbox))
             self.assertGreater(self.window.curve_plot.width(), 190)
             self.assertGreaterEqual(shell.fan_control_panel.width(), 270)
@@ -1308,12 +1308,12 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertEqual(shell.fan_live_title.text(), "FAN 04")
         selected_actions = {button.text(): button for button in shell.fan_curve_editor.findChildren(QPushButton)}
         self.assertIn("Датчики для кривої…", selected_actions)
-        with (
-            patch.object(self.window, "send", return_value=True) as send,
-            patch.object(QInputDialog, "getInt", return_value=(42, True)),
-        ):
-            selected_actions["Ручний PWM…"].click()
-            selected_actions["Повернути в Авто"].click()
+        shell.set_connected(True,"COM5")
+        self.window.manual_pwm_slider.setValue(42)
+        with patch.object(self.window, "send", return_value=True) as send:
+            self.window.manual_mode_button.setChecked(True)
+            self.window.manual_pwm_apply.click()
+            selected_actions["Авто"].click()
             all_actions["Усі вентилятори → Авто"].click()
             self.assertEqual(send.call_args_list, [call("FAN 4 42"), call("AUTO 4"), call("ALLAUTO")])
 
