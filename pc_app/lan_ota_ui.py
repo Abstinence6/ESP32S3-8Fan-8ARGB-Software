@@ -1,16 +1,20 @@
 """Explicit authenticated OTA, without manual credential entry."""
 from __future__ import annotations
 import secrets
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from PySide6.QtCore import QSettings, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QDialog, QDialogButtonBox, QFormLayout, QLabel, QLineEdit, QPushButton,
     QMessageBox, QFileDialog, QHBoxLayout, QVBoxLayout,
 )
 try:
-    from .lan_ota import address, perform
+    from .lan_ota import address, perform, probe_ota, inspect_ota
+    from .github_updates import latest_release, download_release
     from .ota_credentials import SETTING, protect, unprotect
 except ImportError:
-    from lan_ota import address, perform
+    from lan_ota import address, perform, probe_ota, inspect_ota
+    from github_updates import latest_release, download_release
     from ota_credentials import SETTING, protect, unprotect
 
 
@@ -32,6 +36,29 @@ class OtaWorker(QThread):
             self.key = ""
 
 
+class OtaPrepareWorker(QThread):
+    outcome = Signal(bool, str, str)
+
+    def __init__(self, ip, destination, parent=None):
+        super().__init__(parent)
+        self.ip, self.destination = ip, destination
+
+    def run(self):
+        try:
+            _, target, limit = probe_ota(self.ip)
+            if not self.destination:
+                self.outcome.emit(True, f"OTA доступне · {target} · {limit//1024} КБ", "")
+                return
+            release = latest_release(component="firmware")
+            download_release(release, "firmware", self.destination, application=True)
+            image, _ = inspect_ota(self.destination, target)
+            if len(image) > limit:
+                raise ValueError("Образ не поміщається в OTA-слот")
+            self.outcome.emit(True, f"{release.tag}: OTA BIN перевірено", self.destination)
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            self.outcome.emit(False, str(exc), "")
+
+
 class OtaDialog(QDialog):
     def __init__(self, panel):
         super().__init__(panel)
@@ -39,6 +66,7 @@ class OtaDialog(QDialog):
         self.controller = panel.controller
         self.setWindowTitle("ESP32 · OTA через Wi-Fi")
         self.path = ""
+        self._download_dir = None
         self._pending = None
         self._pair_timer = QTimer(self)
         self._pair_timer.setSingleShot(True)
@@ -52,7 +80,7 @@ class OtaDialog(QDialog):
         note.setWordWrap(True)
         layout.addWidget(note)
         form = QFormLayout()
-        self.ip = QLineEdit(str(self.controller.settings.value("otaLanIp", "")))
+        self.ip = QLineEdit(str(self.controller.settings.value("otaLanIp", self.controller.settings.value("lanIp", ""))))
         form.addRow("IPv4 ESP32:", self.ip)
         layout.addLayout(form)
         row = QHBoxLayout()
@@ -70,6 +98,14 @@ class OtaDialog(QDialog):
         choose.clicked.connect(self.choose)
         layout.addWidget(choose)
         layout.addWidget(self.file)
+        prep = QHBoxLayout()
+        self.probe_button = QPushButton("Перевірити OTA")
+        self.probe_button.clicked.connect(lambda: self.prepare(False))
+        self.download_button = QPushButton("OTA BIN з GitHub")
+        self.download_button.clicked.connect(lambda: self.prepare(True))
+        prep.addWidget(self.probe_button)
+        prep.addWidget(self.download_button)
+        layout.addLayout(prep)
         row2 = QHBoxLayout()
         self.upload = QPushButton("Оновити через Wi-Fi")
         self.upload.clicked.connect(lambda: self.start(False))
@@ -91,9 +127,41 @@ class OtaDialog(QDialog):
         self.choose_current()
 
     def choose_current(self):
-        if self.panel.firmware_path:
+        port = self.controller.port
+        if port and getattr(port, "is_lan", False):
+            self.ip.setText(port.ip)
+        if not self.path and self.panel.firmware_path:
             self.path = self.panel.firmware_path
             self.file.setText(self.path)
+
+    def prepare(self, download=False):
+        if self._pending is not None or any(w is not None and w.isRunning()
+                for w in (self.panel.worker, self.panel.github_updates.worker)):
+            return
+        try:
+            ip = address(self.ip.text())
+        except ValueError as exc:
+            self.status.setText(str(exc))
+            return
+        destination = ""
+        if download:
+            self._download_dir = TemporaryDirectory(prefix="fanargb-ota-")
+            destination = str(Path(self._download_dir.name) / "firmware.bin")
+        self.status.setText("Перевірка OTA" + (" і GitHub…" if download else "…"))
+        for button in (self.probe_button, self.download_button, self.upload, self.rollback, self.pair_button, self.disable_button, self.panel.flash_button):
+            button.setEnabled(False)
+        self.panel.worker = OtaPrepareWorker(ip, destination, self.panel)
+        self.panel.worker.outcome.connect(self._prepared)
+        self.panel.worker.start()
+
+    def _prepared(self, ok, message, path):
+        for button in (self.probe_button, self.download_button, self.upload, self.rollback, self.pair_button, self.disable_button, self.panel.flash_button):
+            button.setEnabled(True)
+        self.status.setText(message)
+        if ok and path:
+            self.path = path
+            self.file.setText(message)
+        self.controller.log("OTA: " + message)
 
     def _usb_ready(self):
         port = self.controller.port

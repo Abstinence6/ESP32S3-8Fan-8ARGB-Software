@@ -1,7 +1,9 @@
 import struct
 import unittest
 from unittest.mock import Mock, patch
-from pc_app.lan_control import HELLO, PORT, pack_record, Decoder, LanPort, usb_only
+from pc_app.lan_control import HELLO, PORT, pack_record, Decoder, LanPort, BufferedLanPort, usb_only
+import threading
+import time
 
 
 class LanTests(unittest.TestCase):
@@ -39,6 +41,33 @@ class LanTests(unittest.TestCase):
                 LanPort("192.168.1.9")
         old.close.assert_called_once()
         old.sendall.assert_not_called()
+
+    def test_buffered_lan_accepts_writes_while_transport_is_blocked(self):
+        started = threading.Event()
+        release = threading.Event()
+        port = Mock(ip="192.168.1.9", in_waiting=0)
+        def blocked(payload):
+            started.set()
+            release.wait(2)
+            return len(payload)
+        port.write.side_effect = blocked
+        buffered = BufferedLanPort(port)
+        try:
+            self.assertEqual(buffered.write(b"PING\n"), 5)
+            self.assertTrue(started.wait(1))
+            rgb = b"\xA5\x5A\x01" + b"x"*8
+            buffered.write(rgb)
+            buffered.discard_rgb((1,))
+            self.assertEqual(buffered.write(b"STATUS\n"), 7)
+            release.set()
+            deadline = time.monotonic() + 2
+            while port.write.call_count < 2 and time.monotonic() < deadline:
+                time.sleep(.01)
+            self.assertEqual([call.args[0] for call in port.write.call_args_list], [b"PING\n", b"STATUS\n"])
+        finally:
+            release.set()
+            buffered.close()
+            buffered._thread.join(2)
 
     def test_usb_only_configuration(self):
         for command in ("LAN ON","LAN OFF","LAN KEY OFF","OTA KEY OFF","WIFI SETHEX 00 00","MQTT TX AUTHHEX 00 00"):

@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -25,6 +26,10 @@ except ImportError:
 PREFIX = ".fanargb-update-"
 INSTALL_FLAG = "--fanargb-install-update"
 CLEANUP_FLAG = "--fanargb-cleanup-update"
+VERIFY_FLAG = "--fanargb-verify-update"
+
+class UpdateUnconfirmed(TimeoutError):
+    """A still-running new process cannot safely be replaced."""
 SKIP_FLAG = "--fanargb-skip-update"
 
 
@@ -44,7 +49,7 @@ def cleanup_stage(stage: Path, target: Path) -> bool:
     """Remove only the known files from the verified, private staging folder."""
     try:
         _validate_stage(stage, target)
-        for name in ("new.exe", "helper.exe", "rollback.exe"):
+        for name in ("new.exe", "helper.exe", "rollback.exe", "ready", "ready.tmp", "confirmed"):
             (stage / name).unlink(missing_ok=True)
         stage.rmdir()
         return True
@@ -135,8 +140,44 @@ def replace_after_exit(source: Path, target: Path, *, timeout: float = 30.0) -> 
             time.sleep(0.25)
 
 
+def acknowledge_startup(stage: Path, target: Path, token: str) -> None:
+    _validate_stage(stage, target)
+    if not re.fullmatch(r"[0-9a-f]{32}", token):
+        raise ValueError("Invalid update startup token")
+    temp = stage / "ready.tmp"
+    temp.write_text(token, encoding="ascii")
+    os.replace(temp, stage / "ready")
+
+
+def startup_confirmed(stage: Path, token: str) -> bool:
+    try:
+        return (stage / "confirmed").read_text(encoding="ascii") == token
+    except (OSError, UnicodeError):
+        return False
+
+
+def wait_startup(process, stage: Path, token: str, *, timeout: float = 60.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise OSError("Нова версія завершилася до підтвердження запуску")
+        try:
+            ready = (stage / "ready").read_text(encoding="ascii") == token
+        except (OSError, UnicodeError):
+            ready = False
+        if ready:
+            # The new event loop has run; leave the old binary in staging
+            # until the helper explicitly confirms successful startup.
+            (stage / "confirmed").write_text(token, encoding="ascii")
+            return
+        time.sleep(0.25)
+    if process.poll() is not None:
+        raise OSError("Нова версія аварійно завершилася")
+    raise UpdateUnconfirmed("Запуск нової версії не підтверджено. Резервну копію збережено; активний EXE не замінено повторно.")
+
+
 def install_staged(stage: Path, target: Path, digest: str, *,
-                   replace=replace_after_exit, launch=_launch) -> None:
+                   replace=replace_after_exit, launch=_launch, confirm=wait_startup) -> None:
     _validate_stage(stage, target)
     if not re.fullmatch(r"[0-9a-f]{64}", digest) or file_digest(stage / "new.exe") != digest:
         raise ValueError("Контрольна сума оновлення не збігається")
@@ -145,7 +186,13 @@ def install_staged(stage: Path, target: Path, digest: str, *,
     # This is the only operation that changes the installed EXE.
     replace(stage / "new.exe", target)
     try:
-        launch(target, CLEANUP_FLAG, str(stage))
+        token = secrets.token_hex(16)
+        process = launch(target, VERIFY_FLAG, str(stage), token)
+        confirm(process, stage, token)
+    except UpdateUnconfirmed:
+        # The new process is still alive. Never overwrite a running EXE
+        # or start another instance; preserve the recoverable old binary.
+        raise
     except OSError:
         # helper.exe is a byte-for-byte copy of the original application.
         shutil.copy2(stage / "helper.exe", stage / "rollback.exe")
@@ -176,7 +223,7 @@ def run_helper(args: list[str]) -> int:
             None, f"Не вдалося оновити FanARGBControl:\n{exc}\n"
                   f"Резервна копія: {stage / 'helper.exe'}",
             "FanARGBControl", 0x10)
-        if waited and target.is_file():
+        if waited and target.is_file() and not isinstance(exc, UpdateUnconfirmed):
             try:
                 _launch(target, SKIP_FLAG)
             except OSError:

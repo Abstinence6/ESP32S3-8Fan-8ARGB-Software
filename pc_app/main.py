@@ -12,6 +12,7 @@ from datetime import datetime
 from collections import deque
 import sys
 import time
+import threading
 from concurrent.futures import ThreadPoolExecutor, Future
 from typing import Optional
 
@@ -40,7 +41,7 @@ from brightness_widgets import BrightnessSlider
 from sacn_bridge import E131Listener, SACN_PORT, SERIAL_BAUD, encode_rgb_frame
 from protocol import validate_curve, DEFAULT_CURVE, make_curve_command, parse_curve, parse_status
 from serial_owner import SerialProxyClient
-from lan_control import LanPort,usb_only
+from lan_control import open_buffered_lan, usb_only, address as lan_address
 from lan_control_ui import LanDialog
 from serial_tx import SerialTransmitter
 from rgb_stream import AdaptiveRgbStream
@@ -94,6 +95,9 @@ class FanArgbWindow(QMainWindow):
         self._lan_target = None
         self._connection_unconfirmed = False
         self._lan_dialog = None
+        self._lan_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="LANConnect")
+        self._lan_future = None
+        self._lan_request = None
         self.game_sync = None
         self.read_buffer = ""
         self.temperatures: list[TemperatureSensor] = []
@@ -659,7 +663,7 @@ class FanArgbWindow(QMainWindow):
                 break
 
     def toggle_serial(self) -> None:
-        if self.port:
+        if self.port or self._lan_request is not None:
             self.disconnect(manual=True)
             return
         port_name = self.port_box.currentData()
@@ -672,6 +676,8 @@ class FanArgbWindow(QMainWindow):
         self.connect_to_port(str(port_name))
 
     def connect_to_port(self, port_name: str, quiet: bool = False) -> bool:
+        if self._lan_request is not None:
+            self.disconnect(manual=True)
         if self.port:
             return True
         try:
@@ -728,19 +734,57 @@ class FanArgbWindow(QMainWindow):
         QTimer.singleShot(2200, self.read_device_state)
         return True
 
-    def connect_to_lan(self,ip,quiet=False):
-        if self.port:return True
-        try:
-            self.port=LanPort(ip)
-            self._lan_target=(ip,)
-            self.settings.setValue("lanIp",ip)
-            return self._attach_port("LAN "+ip,quiet=quiet,lan=True)
-        except (OSError,ValueError) as exc:
-            if self.port:self.port.close()
-            self.port=None;self.tx=None
-            if quiet:self.log("LAN перепідключення: "+str(exc))
-            else:QMessageBox.warning(self,"LAN",str(exc))
+    def connect_to_lan(self, ip, quiet=False):
+        if self.port:
+            return True
+        if self._lan_future is not None:
             return False
+        try:
+            ip = lan_address(ip)
+        except ValueError as exc:
+            if not quiet:
+                QMessageBox.warning(self, "LAN", str(exc))
+            return False
+        cancelled = threading.Event()
+        self._lan_request = (ip, quiet, cancelled)
+        self.connect_button.setText("Скасувати")
+        self.statusBar().showMessage(f"LAN {ip}: підключення…")
+        future = self._lan_executor.submit(open_buffered_lan, ip, cancelled)
+        self._lan_future = future
+        def discard_if_cancelled(done):
+            if cancelled.is_set() and not done.cancelled():
+                try:
+                    done.result().close()
+                except (OSError, ValueError):
+                    pass
+        future.add_done_callback(discard_if_cancelled)
+        return True
+
+    def _poll_lan_connection(self):
+        future = self._lan_future
+        if future is None or not future.done():
+            return
+        request = self._lan_request
+        self._lan_future = None
+        self._lan_request = None
+        try:
+            port = future.result()
+        except (OSError, ValueError) as exc:
+            if request is not None and not request[2].is_set():
+                self.connect_button.setText("Підключити")
+                self.statusBar().showMessage("LAN: ESP32 недоступний")
+                self.log("LAN: " + str(exc))
+                if not request[1]:
+                    QMessageBox.warning(self, "LAN", str(exc))
+            return
+        if request is None or request[2].is_set() or self.port:
+            port.close()
+            return
+        ip, quiet, _ = request
+        self.port = port
+        self._lan_target = (ip,)
+        self.settings.setValue("lanIp", ip)
+        self._attach_port("LAN " + ip, quiet=quiet, lan=True)
 
     def open_lan_settings(self):
         if self._lan_dialog is None:self._lan_dialog=LanDialog(self,self,settings_mode=True)
@@ -783,7 +827,7 @@ class FanArgbWindow(QMainWindow):
         self.settings.sync()
 
     def _try_reconnect(self) -> None:
-        if self.port or not self._reconnect_armed:
+        if self.port or self._lan_future is not None or not self._reconnect_armed:
             return
         if self._lan_target:
             self.connect_to_lan(*self._lan_target,quiet=True)
@@ -866,6 +910,15 @@ class FanArgbWindow(QMainWindow):
             self.send(audio_command(data))
 
     def disconnect(self, manual: bool = False) -> None:
+        if self._lan_request is not None:
+            self._lan_request[2].set()
+            self._lan_request = None
+            if self._lan_future is not None and self._lan_future.done():
+                try:
+                    self._lan_future.result().close()
+                except (OSError, ValueError):
+                    pass
+                self._lan_future = None
         self.audio_capture.stop()
         self.audio_supported = False
         self._connection_unconfirmed = False
@@ -1008,6 +1061,7 @@ class FanArgbWindow(QMainWindow):
             self.raw_input.clear()
 
     def poll_serial(self) -> None:
+        self._poll_lan_connection()
         if not self.port:
             return
         try:
@@ -2630,13 +2684,15 @@ class FanArgbWindow(QMainWindow):
         self.sensor_sampler.close()
         self.telemetry.close()
         self.disconnect(manual=True)
+        self._lan_executor.shutdown(wait=False, cancel_futures=True)
         self.settings.sync()
         super().closeEvent(event)
 
 
 def main() -> None:
-    from windows_updater import (INSTALL_FLAG, CLEANUP_FLAG, SKIP_FLAG,
-                                 run_helper, cleanup_stage, supported)
+    from windows_updater import (INSTALL_FLAG, CLEANUP_FLAG, SKIP_FLAG, VERIFY_FLAG,
+                                 run_helper, cleanup_stage, supported,
+                                 acknowledge_startup, startup_confirmed)
     if len(sys.argv) > 1 and sys.argv[1] == INSTALL_FLAG:
         sys.exit(run_helper(sys.argv[2:]))
     if "--headless" in sys.argv:
@@ -2651,8 +2707,28 @@ def main() -> None:
     QTimer.singleShot(250, window.restore_last_connection)
     from startup_update_ui import StartupUpdater
     window.startup_updater = StartupUpdater(window)
-    if SKIP_FLAG not in sys.argv:
+    if SKIP_FLAG not in sys.argv and VERIFY_FLAG not in sys.argv:
         QTimer.singleShot(500, window.startup_updater.check)
+    if supported() and VERIFY_FLAG in sys.argv:
+        from pathlib import Path
+        index = sys.argv.index(VERIFY_FLAG)
+        if index + 2 < len(sys.argv):
+            stage = Path(sys.argv[index + 1])
+            token = sys.argv[index + 2]
+            target = Path(sys.executable).resolve()
+            def finish_update(attempt=0):
+                if startup_confirmed(stage, token):
+                    if not cleanup_stage(stage, target) and attempt < 30:
+                        QTimer.singleShot(1000, lambda: finish_update(attempt + 1))
+                elif attempt < 75:
+                    QTimer.singleShot(1000, lambda: finish_update(attempt + 1))
+            def acknowledge():
+                try:
+                    acknowledge_startup(stage, target, token)
+                    QTimer.singleShot(1000, finish_update)
+                except (ValueError, OSError) as exc:
+                    window.log("Оновлення: " + str(exc))
+            QTimer.singleShot(3000, acknowledge)
     if supported() and CLEANUP_FLAG in sys.argv:
         from pathlib import Path
         index = sys.argv.index(CLEANUP_FLAG)

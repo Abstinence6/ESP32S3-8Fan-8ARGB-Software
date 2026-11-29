@@ -3,6 +3,8 @@ from __future__ import annotations
 import select
 import socket
 import struct
+from collections import deque, OrderedDict
+import threading
 try:
     from .lan_ota import address
 except ImportError:
@@ -92,3 +94,117 @@ class LanPort:
         return len(payload)
     def close(self):
         self.sock.close()
+
+
+class BufferedLanPort:
+    """Single owner for LAN socket I/O; the GUI never waits on TCP.
+
+    Control messages are ordered and bounded; RGB is replaceable per zone.
+    Transport errors are reported on the next GUI poll, not treated as ACKs.
+    """
+    is_lan = True
+    is_proxy = False
+
+    def __init__(self, transport):
+        self.ip = transport.ip
+        self._transport = transport
+        self._control = deque()
+        self._rgb = OrderedDict()
+        self._rx = bytearray()
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+        self._closed = False
+        self._error = None
+        self._thread = threading.Thread(target=self._run, name="FanARGB-LAN", daemon=True)
+        self._thread.start()
+
+    def _check(self):
+        if self._error is not None:
+            raise OSError("LAN: " + str(self._error))
+        if self._closed:
+            raise OSError("LAN disconnected")
+
+    def _run(self):
+        try:
+            while True:
+                with self._lock:
+                    if self._closed:
+                        break
+                    packet = (self._control.popleft() if self._control else
+                              self._rgb.popitem(last=False)[1] if self._rgb else None)
+                if packet is not None:
+                    self._transport.write(packet)
+                count = self._transport.in_waiting
+                if count:
+                    data = self._transport.read(count)
+                    with self._lock:
+                        if len(self._rx) + len(data) > 65536:
+                            raise OSError("LAN receive queue full")
+                        self._rx.extend(data)
+                if packet is None and not count:
+                    self._wake.wait(0.005)
+                    self._wake.clear()
+        except (OSError, ValueError) as exc:
+            with self._lock:
+                self._error = exc
+        finally:
+            try:
+                self._transport.close()
+            except OSError:
+                pass
+            with self._lock:
+                self._closed = True
+                self._control.clear()
+                self._rgb.clear()
+
+    @property
+    def in_waiting(self):
+        with self._lock:
+            self._check()
+            return min(len(self._rx), 8192)
+
+    def read(self, size=1):
+        with self._lock:
+            self._check()
+            result = bytes(self._rx[:size])
+            del self._rx[:size]
+            return result
+
+    def write(self, payload):
+        if not payload:
+            return 0
+        if not isinstance(payload, bytes) or len(payload) > LIMIT:
+            raise ValueError("Invalid LAN payload")
+        with self._lock:
+            self._check()
+            if payload.startswith(b"\xA5\x5A") and len(payload) >= 3 and 1 <= payload[2] <= 8:
+                self._rgb[payload[2]] = payload
+            else:
+                if len(self._control) >= 256:
+                    raise OSError("LAN control queue full")
+                self._control.append(payload)
+        self._wake.set()
+        return len(payload)
+
+    def discard_rgb(self, channels=None):
+        with self._lock:
+            if channels is None:
+                self._rgb.clear()
+            else:
+                for ch in channels:
+                    self._rgb.pop(ch, None)
+
+    def close(self):
+        with self._lock:
+            self._closed = True
+            self._control.clear()
+            self._rgb.clear()
+        self._wake.set()
+
+
+def open_buffered_lan(ip, cancelled):
+    transport = LanPort(ip)
+    if cancelled.is_set():
+        transport.close()
+        raise OSError("LAN connection cancelled")
+    return BufferedLanPort(transport)

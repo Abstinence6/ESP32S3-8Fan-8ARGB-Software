@@ -76,12 +76,16 @@ class SerialTransmitter:
             raise ValueError("Invalid Serial command")
         packet = (command + "\n").encode("ascii")
         with self._lock:
+            affected = self._superseded_rgb_channels(command)
+            discard = getattr(self.port, "discard_rgb", None)
+            if affected and callable(discard):
+                discard(affected)
             count = self._write(packet)
             self.commands_sent += 1
             # A pending external RGB frame sent after RAINBOW/FX/LED
             # would silently switch the strip back to External mode.
             # Invalidate only the affected zones, atomically with the command.
-            for channel in self._superseded_rgb_channels(command):
+            for channel in affected:
                 if self.pending_rgb.pop(channel, None) is not None:
                     self.frames_dropped += 1
             return count
@@ -137,3 +141,6 @@ class SerialTransmitter:
     def clear(self) -> None:
         with self._lock:
             self.pending_rgb.clear()
+            discard = getattr(self.port, "discard_rgb", None)
+            if callable(discard):
+                discard()

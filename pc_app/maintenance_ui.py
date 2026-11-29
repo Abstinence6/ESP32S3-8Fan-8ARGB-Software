@@ -105,9 +105,12 @@ class MaintenancePanel(QGroupBox):
             self.ota_dialog = OtaDialog(self)
         else:
             self.ota_dialog.choose_current()
+        self.ota_dialog.choose_current()
         self.ota_dialog.open()
         if self.controller.port:
             self.controller.send("OTA?")
+            if getattr(self.controller.port, "is_lan", False):
+                self.ota_dialog.prepare(False)
 
     def handle_ota_line(self, line: str) -> None:
         if line.startswith("OTA "):

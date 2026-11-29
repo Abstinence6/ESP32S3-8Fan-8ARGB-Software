@@ -2,9 +2,9 @@ from pathlib import Path
 import hashlib
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, ANY
 
-from pc_app.windows_updater import install_staged, cleanup_stage
+from pc_app.windows_updater import install_staged, cleanup_stage, UpdateUnconfirmed
 
 
 class WindowsUpdaterTests(unittest.TestCase):
@@ -21,9 +21,11 @@ class WindowsUpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             stage, target, sha = self.setup_stage(Path(folder))
             launch = Mock()
-            install_staged(stage, target, sha, launch=launch)
+            confirm = Mock()
+            install_staged(stage, target, sha, launch=launch, confirm=confirm)
             self.assertEqual(target.read_bytes(), b"MZ-new")
-            launch.assert_called_once_with(target, "--fanargb-cleanup-update", str(stage))
+            launch.assert_called_once_with(target, "--fanargb-verify-update", str(stage), ANY)
+            confirm.assert_called_once_with(launch.return_value, stage, ANY)
             self.assertTrue(cleanup_stage(stage, target))
 
     def test_bad_digest_and_locked_target_preserve_previous_exe(self):
@@ -45,6 +47,23 @@ class WindowsUpdaterTests(unittest.TestCase):
                 install_staged(stage, target, sha, launch=Mock(side_effect=OSError("cannot start")))
             self.assertEqual(target.read_bytes(), b"MZ-old")
             self.assertTrue((stage / "helper.exe").exists())
+
+    def test_crash_before_ready_rolls_back(self):
+        with tempfile.TemporaryDirectory() as folder:
+            stage, target, sha = self.setup_stage(Path(folder))
+            with self.assertRaises(OSError):
+                install_staged(stage, target, sha, launch=Mock(),
+                               confirm=Mock(side_effect=OSError("crashed before ready")))
+            self.assertEqual(target.read_bytes(), b"MZ-old")
+
+    def test_running_unconfirmed_process_is_not_replaced(self):
+        with tempfile.TemporaryDirectory() as folder:
+            stage, target, sha = self.setup_stage(Path(folder))
+            with self.assertRaises(UpdateUnconfirmed):
+                install_staged(stage, target, sha, launch=Mock(),
+                               confirm=Mock(side_effect=UpdateUnconfirmed("still running")))
+            self.assertEqual(target.read_bytes(), b"MZ-new")
+            self.assertEqual((stage / "helper.exe").read_bytes(), b"MZ-old")
 
     def test_cleanup_rejects_unrelated_folder(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -57,7 +57,7 @@ def inspect_ota(path: str, target: str) -> tuple[bytes, str]:
 
 def _request(ip: str, method: str, path: str, body: bytes | None = None, headers=None) -> bytes:
     # http.client connects directly: no proxy, redirects, or credential URL.
-    conn = http.client.HTTPConnection(address(ip), PORT, timeout=30)
+    conn = http.client.HTTPConnection(address(ip), PORT, timeout=5 if method == "GET" else 30)
     try:
         conn.request(method, path, body=body, headers=headers or {})
         response = conn.getresponse()
@@ -75,10 +75,9 @@ def _request(ip: str, method: str, path: str, body: bytes | None = None, headers
         conn.close()
 
 
-def perform(ip: str, key: str, path: str | None, *, request=_request) -> str:
+def probe_ota(ip: str, *, request=_request) -> tuple[str, str, int]:
+    # Read-only availability and target check, without disclosing the OTA key.
     ip = address(ip)
-    secret = key_bytes(key)
-    # Preserve transport/HTTP errors instead of reporting them as bad API JSON.
     response = request(ip, "GET", "/ota/challenge")
     try:
         challenge = json.loads(response)
@@ -87,6 +86,13 @@ def perform(ip: str, key: str, path: str | None, *, request=_request) -> str:
             raise ValueError("Некоректна відповідь OTA")
     except (KeyError, TypeError, ValueError) as exc:
         raise ValueError("ESP32 не підтвердив сумісний OTA API") from exc
+    return nonce, target, limit
+
+
+def perform(ip: str, key: str, path: str | None, *, request=_request) -> str:
+    ip = address(ip)
+    secret = key_bytes(key)
+    nonce, target, limit = probe_ota(ip, request=request)
     if path is None:
         operation, data, digest = "rollback", b"", "0"*64
     else:
