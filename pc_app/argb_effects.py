@@ -17,9 +17,9 @@ MODES = (*NATIVE_MODES, "Static")
 def render_effect(
     mode: str, count: int, seconds: float,
     primary: tuple[int, int, int], secondary: tuple[int, int, int],
-    brightness: int = 64, speed: float = 1.0,
+    brightness: int = 64, speed: float = 1.0, *, virtual: bool = False,
 ) -> bytes:
-    if mode not in MODES or not 1 <= count <= 170 or not 0 <= brightness <= 255:
+    if mode not in MODES or not 1 <= count <= (1808 if virtual else 170) or not 0 <= brightness <= 255:
         raise ValueError("Invalid ARGB effect settings")
     if any(len(c) != 3 or any(type(x) is not int or not 0 <= x <= 255 for x in c)
            for c in (primary, secondary)):

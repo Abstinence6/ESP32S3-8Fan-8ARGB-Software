@@ -13,6 +13,7 @@ from PySide6.QtGui import QColor, QKeySequence, QPalette, QShortcut
 from settings_widgets import DesktopSettingsPanel
 from hardware_sensor_ui import FanTemperatureSourceDialog, HardwareSensorPanel
 from argb_studio_ui import ArgbStudioPanel
+from case_layout_ui import CaseLayoutPanel
 from argb_effects import render_effect
 from config_presets import RGB_SCENES
 from native_effects_ui import NativeEffectsPanel
@@ -50,6 +51,7 @@ PAGES = (
     ("esp32", "Налаштування ESP32", "Налаштування ESP32", "Wi-Fi, MQTT та периферія"),
     ("service", "Інструменти", "Інструменти", "Діагностика, оновлення та профілі"),
     ("logs", "Консоль", "Консоль", "Журнал подій і команди"),
+    ("case", "Макет ПК", "Макет ПК · ARGB", "Розташування, поворот та групові ефекти"),
 )
 ADVANCED_PAGES = frozenset(("pc", "esp32", "service", "logs"))
 
@@ -291,6 +293,11 @@ class DashboardShell(QWidget):
         self._create_fans(all_fans, selected_controls, cooling_tools, choose_row, curve_box, history_box)
         self._create_sensors(sensors_box)
         self._create_argb(rgb_box, scenes)
+        case_page, case_box = self._content("Макет ПК · ARGB", "Розстав вентилятори, обертай кільця і об’єднуй їх у групи.")
+        self.case_layout = CaseLayoutPanel(self.controller)
+        case_box.addWidget(self.case_layout)
+        case_box.addStretch(1)
+        self._add_page("case", case_page)
         self._create_pc(pc_box)
         self._create_device_settings()
         self._create_service(
@@ -343,7 +350,7 @@ class DashboardShell(QWidget):
         results.setMinimumHeight(260)
         results.setAccessibleName("Результати швидкого переходу")
         layout.addWidget(results)
-        layout.addWidget(_label("Enter — перейти  ·  Esc — закрити  ·  Ctrl+1…8 — розділи", "minor"))
+        layout.addWidget(_label("Enter — перейти  ·  Esc — закрити  ·  Ctrl+1…9 — розділи", "minor"))
         choices = []
         for key, caption, _title, hint in PAGES:
             choices.append((caption, hint, lambda destination=key: self.show_page(destination)))
@@ -1432,6 +1439,9 @@ class DashboardShell(QWidget):
         layout.addWidget(zone_map)
         self.argb_owner = _label("", "minor", True)
         layout.addWidget(self.argb_owner)
+        case_button = QPushButton("Макет ПК · групи та порядок LED…")
+        case_button.clicked.connect(lambda: self.show_page("case"))
+        layout.addWidget(case_button)
 
         select = QFrame()
         select.setObjectName("quietCard")

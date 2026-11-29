@@ -791,6 +791,7 @@ class FanArgbWindow(QMainWindow):
         self.app_policy.reset()
         if self.pid_tune_dialog is not None:
             self.pid_tune_dialog.set_connected(False)
+        self.dashboard.case_layout.set_supported(False)
         self.dashboard.native_effects.set_supported(False)
         self.dashboard.reactive_argb.set_supported(False)
         self.dashboard.audio_reactive.set_supported(False)
@@ -887,6 +888,8 @@ class FanArgbWindow(QMainWindow):
             return
         if self.dashboard.temperature_argb.handle_line(line):
             return
+        if self.dashboard.case_layout.handle_line(line):
+            return
         if self.dashboard.native_effects.handle_line(line):
             return
         if self.dashboard.reactive_argb.handle_line(line):
@@ -979,7 +982,10 @@ class FanArgbWindow(QMainWindow):
                 self.cooling_assist_supported = fields.get("ASSIST_NVS") == "1"
                 self.dashboard.device_settings.assist_dialog.set_supported(self.cooling_assist_supported)
                 self.runtime_curve_supported = fields.get("RTCURVE") == "1"
+                self.dashboard.native_effects.set_max_mode(int(fields.get("FXMAX", "4")))
                 self.dashboard.native_effects.set_supported(fields.get("FX") == "1")
+                self.dashboard.case_layout.set_supported(fields.get("FXGROUP") == "1")
+                self.dashboard.case_layout.set_mask(self.dashboard.available_channel_mask)
                 self.offline_supported = fields.get("OFFLINE") == "1"
                 self.airflow_supported = fields.get("AIRFLOW") == "1"
                 self.audio_supported = fields.get("AUDIO") == "1"

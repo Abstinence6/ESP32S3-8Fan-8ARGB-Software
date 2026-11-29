@@ -1612,6 +1612,30 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertFalse(panel.ota_download.isEnabled())
         self.assertFalse(shell.maintenance_panel.firmware_path)
 
+    def test_case_layout_drag_rotation_and_group_draft_do_not_write(self):
+        from unittest.mock import patch
+        shell=self.window.dashboard
+        panel=shell.case_layout
+        shell.show_page("case")
+        with patch.object(self.window,"send",return_value=True) as send:
+            panel.select_fan(2)
+            panel.fans[2].setPos(390,210)
+            panel.angle.setValue(135)
+            panel._toggle_member()
+            panel.select_fan(1)
+            panel._toggle_member()
+            self.assertEqual(panel._channels(),[2,1])
+            self.assertEqual(panel.data["positions"][1],[390,210,135])
+            send.assert_not_called()
+            panel.set_mask(255)
+            panel.set_supported(True)
+            self.window.port=object()
+            panel._apply(False)
+            self.assertTrue(send.call_args.args[0].startswith("FXGROUP SET 1 "))
+            self.assertEqual(send.call_args.args[0].split()[-7],"135")
+            self.window.port=None
+            panel.set_supported(False)
+
     def test_ota_dialog_pairs_explicitly_and_keeps_key_out_of_settings(self):
         from unittest.mock import patch
         panel = self.window.dashboard.maintenance_panel
@@ -2374,7 +2398,7 @@ class DashboardSmokeTests(unittest.TestCase):
 
     def test_navigation_and_existing_controls(self):
         shell = self.window.dashboard
-        self.assertEqual(shell.stack.count(), 8)
+        self.assertEqual(shell.stack.count(), 9)
         self.assertEqual(len(shell.fan_cards), 8)
         self.assertEqual(shell.page_index["overview"], shell.stack.currentIndex())
         shell.open_fan(6)
