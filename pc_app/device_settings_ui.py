@@ -83,7 +83,7 @@ class DeviceSettingsPanel(QWidget):
         root.addLayout(refresh_row)
 
         # One settings category at a time, without the long dense scrolling form.
-        self._tab_keys = ("wifi", "mqtt")
+        self._tab_keys = ("wifi", "mqtt", "gpio", "assist")
         self.tabs = QTabWidget(self)
         self.tabs.setObjectName("esp32ConfigTabs")
         self.tabs.setDocumentMode(True)
@@ -362,34 +362,18 @@ class DeviceSettingsPanel(QWidget):
 
         self.gpio_dialog = GpioSettingsDialog(self.controller, self)
         self.assist_dialog = CoolingAssistDialog(self.controller, self)
-        links = QHBoxLayout()
-        sensor_link = QPushButton("DS18B20 / джерела температур…")
-        sensor_link.clicked.connect(lambda: self.controller.dashboard.show_page("sensors"))
-        sensor_link.setMaximumWidth(250)
-        sensor_link.setProperty("role", "ghost")
-        links.addWidget(sensor_link)
-        power_link = QPushButton("Живлення ПК / PWR_SW…")
-        power_link.clicked.connect(lambda: self.controller.dashboard.show_page("pc"))
-        power_link.setMaximumWidth(235)
-        power_link.setProperty("role", "ghost")
-        links.addWidget(power_link)
-        gpio_link = QPushButton("GPIO / розпіновка…")
-        gpio_link.setProperty("role", "ghost")
-        gpio_link.clicked.connect(self.gpio_dialog.show)
-        links.addWidget(gpio_link)
-        links.addStretch(1)
-        assist_links = QHBoxLayout()
-        assist_link = QPushButton("CPU/GPU Power · Intake/Exhaust…")
-        assist_link.setProperty("role", "ghost")
-        assist_link.setMaximumWidth(295)
-        assist_link.clicked.connect(self.assist_dialog.show)
-        assist_links.addWidget(assist_link)
-        assist_links.addStretch(1)
+        # The sensors and PC-power pages already have dedicated navigation.
+        # Embed the two remaining configuration editors, rather than opening
+        # separate dialogs via duplicate footer links.
+        self.gpio_dialog.setWindowFlags(Qt.WindowType.Widget)
+        self.assist_dialog.setWindowFlags(Qt.WindowType.Widget)
+        self.tabs.addTab(self.gpio_dialog, "GPIO")
+        self.tabs.addTab(self.assist_dialog, "CPU/GPU Power")
         limitations = QLabel(
-            "GPIO 8 PWM / 8 TACH / 8 ARGB налаштовуються через діалог GPIO. "
+            "GPIO 8 PWM / 8 TACH / 8 ARGB налаштовуються у вкладці GPIO. "
             "Нова розкладка зберігається в ESP32 NVS і працює після перезапуску. "
-            "Фізична схема плати, fail-ON, DC PWM interlock, DS18B20 та PWR_SW "
-            "залишаються апаратними або компіляційними обмеженнями."
+            "Фізична схема плати, fail-ON, DC PWM interlock та PWR_SW "
+            "залишаються апаратними обмеженнями."
         )
         limitations.setWordWrap(True)
         limitations.setProperty("role", "minor")
@@ -420,8 +404,6 @@ class DeviceSettingsPanel(QWidget):
         # Put the important action immediately below the active form.
         # Related navigation and hardware disclaimer remain secondary.
         root.addWidget(self.action_footer)
-        root.addLayout(links)
-        root.addLayout(assist_links)
         root.addWidget(limitations)
         root.addStretch(1)
         self._action_buttons = (
@@ -446,10 +428,16 @@ class DeviceSettingsPanel(QWidget):
             )
         )
         self.tabs.currentChanged.connect(self._fit_active_tab)
-        self.tabs.currentChanged.connect(self.action_stack.setCurrentIndex)
-        self.action_stack.setCurrentIndex(self.tabs.currentIndex())
+        self.tabs.currentChanged.connect(self._show_tab_actions)
+        self._show_tab_actions(self.tabs.currentIndex())
         self._fit_active_tab()
         self.set_connected(False)
+
+    def _show_tab_actions(self, index: int) -> None:
+        # GPIO and CPU/GPU Power have their own verified read/save actions.
+        self.action_footer.setVisible(0 <= index < self.action_stack.count())
+        if 0 <= index < self.action_stack.count():
+            self.action_stack.setCurrentIndex(index)
 
     def select_tab(self, key: str) -> bool:
         if key not in self._tab_keys:

@@ -34,6 +34,7 @@ from monitor import (
     TemperatureSensor,
 )
 from nwinfo_sensors import NwinfoSensorSampler
+from sensor_charts import SensorCharts
 from sacn_bridge import E131Listener, SACN_PORT, SERIAL_BAUD, encode_rgb_frame
 from protocol import validate_curve, DEFAULT_CURVE, make_curve_command, parse_curve, parse_status
 from serial_owner import SerialProxyClient
@@ -343,6 +344,9 @@ class FanArgbWindow(QMainWindow):
         self.metric_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.metric_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.sensor_tabs.addTab(self.metric_table, "Інші показники")
+        self.sensor_charts = SensorCharts()
+        self.sensor_tabs.addTab(self.sensor_charts, "Графіки")
+        self.sensor_tabs.setCurrentWidget(self.sensor_charts)
         sensors_layout.addWidget(self.sensor_tabs)
         left_layout.addWidget(sensors_box, 1)
 
@@ -1230,6 +1234,7 @@ class FanArgbWindow(QMainWindow):
         self._update_sensor_table()
         self._update_metric_table()
         watts = self.sensor_sampler.metrics
+        self.sensor_charts.add_sample(self.temperatures, watts if ready else ())
         for metric in watts:
             self.telemetry.record_metric(
                 metric.sensor_id, metric.name, metric.value, metric.unit
@@ -1429,6 +1434,8 @@ class FanArgbWindow(QMainWindow):
 
     def _filter_sensor_rows(self, _text: str = "") -> None:
         query = self.sensor_search.text().strip().casefold()
+        if hasattr(self, "sensor_charts"):
+            self.sensor_charts.set_filter(query)
         for table in (self.sensor_table, self.metric_table):
             for row in range(table.rowCount()):
                 searchable = " ".join(

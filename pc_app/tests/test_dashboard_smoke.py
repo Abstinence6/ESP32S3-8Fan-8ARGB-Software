@@ -2007,6 +2007,41 @@ class DashboardSmokeTests(unittest.TestCase):
                             button.rect().translated(button.mapTo(viewport, QPoint()))
                         ))
 
+    def test_gpio_and_assist_are_tabs_without_redundant_links(self):
+        from PySide6.QtWidgets import QPushButton
+        shell = self.window.dashboard
+        panel = shell.device_settings
+        self.window.show()
+        shell.show_page("esp32")
+        self.assertEqual(panel.tabs.count(), 4)
+        for key, editor in (("gpio", panel.gpio_dialog), ("assist", panel.assist_dialog)):
+            self.assertTrue(panel.select_tab(key))
+            self.app.processEvents()
+            self.assertIs(panel.tabs.currentWidget(), editor)
+            self.assertTrue(editor.isVisible())
+            self.assertFalse(panel.action_footer.isVisible())
+        texts = [button.text() for button in panel.findChildren(QPushButton)]
+        self.assertNotIn("DS18B20 / джерела температур…", texts)
+        self.assertNotIn("Живлення ПК / PWR_SW…", texts)
+        self.assertTrue(panel.select_tab("wifi"))
+        self.app.processEvents()
+        self.assertTrue(panel.action_footer.isVisible())
+
+    def test_nwinfo_chart_has_separate_units_and_real_samples(self):
+        from types import SimpleNamespace
+        import math
+        chart = self.window.sensor_charts
+        temps = [SimpleNamespace(sensor_id="cpu", name="CPU Package Temperature", celsius=70)]
+        metrics = [SimpleNamespace(sensor_id="power", name="CPU Power", unit="W", value=45)]
+        chart.add_sample(temps, metrics, now=100)
+        chart.add_sample(temps, (), now=102)
+        self.assertEqual(chart.history[("°C", "cpu")][-1], (102, 70))
+        self.assertTrue(math.isnan(chart.history[("W", "power")][-1][1]))
+        chart.unit.setCurrentIndex(chart.unit.findData("W"))
+        self.assertIn("немає свіжих даних", chart.status.text())
+        chart.set_filter("does not exist")
+        self.assertEqual(chart.sensor.count(), 0)
+
     def test_quick_navigation_and_search_palette(self):
         shell = self.window.dashboard
         self.assertEqual(len(shell._shortcuts), 11)
@@ -2551,9 +2586,12 @@ class DashboardSmokeTests(unittest.TestCase):
             scroller = shell.stack.currentWidget()
             page = scroller.widget()
             viewport = scroller.viewport()
-            self.assertEqual(page.findChildren(QTabWidget), [window.sensor_tabs])
-            self.assertEqual(window.sensor_tabs.count(), 2)
+            self.assertCountEqual(page.findChildren(QTabWidget), [window.sensor_tabs, shell.hardware_sensor.tabs])
+            self.assertEqual(window.sensor_tabs.count(), 3)
             self.assertTrue(window.sensor_search.isVisible())
+            self.assertTrue(window.sensor_charts.isVisible())
+            window.sensor_tabs.setCurrentWidget(window.sensor_table)
+            self.app.processEvents()
             self.assertTrue(window.sensor_table.isVisible())
             status = shell.hardware_sensor.status
             self.assertTrue(status.isVisible())

@@ -316,6 +316,8 @@ class HardwareSensorPanel(QGroupBox):
     def reset_status(self) -> None:
         self.set_ntc_supported(False)
         self.set_ds_supported(False)
+        self._fill_gpio(self.ds_gpio, [0], 0)
+        self._fill_gpio(self.ntc_gpio, [0, *[gpio for gpio in range(1, 19) if gpio != 3]], 0, adc=True)
         self.ds_status.setText("Вибір GPIO потребує оновленої прошивки ESP32.")
         self._set_available(False)
         self.probes.clear()
