@@ -54,7 +54,7 @@ def parse_health(line: str) -> FanHealth | None:
         source = fields.get("SOURCE", "unknown")
         age_text = fields.get("AGE_MS", "-")
         failsafe = fields.get("FAILSAFE", "unknown")
-        if (source not in ("usb", "ds18b20", "mqtt", "none", "unknown") or
+        if (source not in ("usb", "ds18b20", "ntc", "mqtt", "none", "unknown") or
                 failsafe not in ("none", "fault", "sensor", "overheat", "dc_lock", "unknown") or
                 (age_text != "-" and (not age_text.isdigit() or len(age_text) > 10))):
             return None

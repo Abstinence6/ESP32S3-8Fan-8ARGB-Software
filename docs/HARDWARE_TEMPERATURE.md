@@ -92,3 +92,7 @@ one-shot voltage conversion and a median of five samples every second. Invalid
 ADC, open/short and out-of-range readings do not refresh the cooling watchdog;
 without another permitted fresh source the existing 10-second full-power
 fail-safe applies. Verify accuracy, wiring and fail-safe on actual hardware.
+
+If a sensor is disabled, any previously configured LOCAL mapping is retained
+rather than silently changed. Select PC or another explicit sensor in the FAN
+source dialog to restore normal operation. A missing LOCAL source remains safe.

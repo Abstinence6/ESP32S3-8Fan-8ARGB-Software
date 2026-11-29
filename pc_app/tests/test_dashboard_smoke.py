@@ -2618,6 +2618,16 @@ class DashboardSmokeTests(unittest.TestCase):
         self.window.handle_line("HTSENSOR_END COUNT=1")
         self.assertIn("NTC", panel.probes["FE4E544300000001"])
         self.assertTrue(shell.temperature_source_button.isEnabled())
+        # A disabled NTC must not lock an existing LOCAL fan into an
+        # unchangeable source. PC remains selectable to recover that fan.
+        self.window.handle_line("HTEMP ENABLED=0 VALID=0")
+        self.assertTrue(shell.temperature_source_button.isEnabled())
+        dialog = shell.temperature_source_dialog
+        dialog.open_for_channel(1)
+        self.window.handle_line("HTMODE 1 LOCAL")
+        self.assertFalse(dialog.save_mode.isEnabled())
+        dialog.mode.setCurrentIndex(dialog.mode.findData("PC"))
+        self.assertTrue(dialog.save_mode.isEnabled())
 
     def test_disconnect_clears_previous_controller_hardware_sensor_support(self):
         shell = self.window.dashboard

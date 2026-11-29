@@ -91,6 +91,7 @@ class HardwareSensorPanel(QGroupBox):
         self.ntc_box.setVisible(supported)
         self.ntc_save.setEnabled(False)
         self.ntc_pending = None
+        self.support_changed.emit(self.available or self.ntc_supported)
         if supported:
             self.controller.send("NTC?")
 
@@ -256,6 +257,7 @@ class FanTemperatureSourceDialog(QDialog):
         self.mode.activated.connect(self._edit_mode)
         self.probe_box.activated.connect(self._edit_rom)
         self.sensor.probes_changed.connect(self._populate_probe_box)
+        self.sensor.support_changed.connect(lambda _available: self._update_controls())
         self.finished.connect(self._clear)
         self.resize(450, self.sizeHint().height())
         self._clear()
@@ -286,7 +288,7 @@ class FanTemperatureSourceDialog(QDialog):
     def _update_controls(self) -> None:
         has_mode = self.mode.currentIndex() >= 0
         self.mode.setEnabled(has_mode)
-        self.save_mode.setEnabled(has_mode)
+        self.save_mode.setEnabled(has_mode and (self.sensor.available or self.mode.currentData() == "PC"))
         self.mapping.setVisible(self.mode.currentData() in ("LOCAL", "BACKUP"))
         self.mapping.setEnabled(self._mapped_rom is not None)
 
@@ -304,7 +306,7 @@ class FanTemperatureSourceDialog(QDialog):
     def _apply_mode(self) -> None:
         channel = self.channel
         mode = self.mode.currentData()
-        if channel is None or not self.sensor.available or mode is None:
+        if channel is None or mode is None or (not self.sensor.available and not (self.sensor.ntc_supported and mode == "PC")):
             return
         if mode in ("LOCAL", "BACKUP") and QMessageBox.warning(
             self, "Змінити температурне джерело",
@@ -314,7 +316,7 @@ class FanTemperatureSourceDialog(QDialog):
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         ) != QMessageBox.StandardButton.Yes:
             return
-        if self.channel != channel or not self.sensor.available:
+        if self.channel != channel or (not self.sensor.available and not (self.sensor.ntc_supported and mode == "PC")):
             return
         if self.sensor.controller.send(f"HTMODE {channel} {mode}"):
             self._pending_mode = mode

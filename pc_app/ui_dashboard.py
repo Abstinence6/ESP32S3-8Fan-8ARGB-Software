@@ -1243,7 +1243,8 @@ class DashboardShell(QWidget):
 
     def _update_temperature_source(self) -> None:
         channel = self.controller.current_fan
-        enabled = (self.is_connected and not self._demo and self.hardware_sensor.available
+        enabled = (self.is_connected and not self._demo and
+                   (self.hardware_sensor.available or self.hardware_sensor.ntc_supported)
                    and self.is_channel_available(channel))
         self.temperature_source_button.setEnabled(enabled)
         self.temperature_source_button.setToolTip(
