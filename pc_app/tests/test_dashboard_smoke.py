@@ -2143,6 +2143,8 @@ class DashboardSmokeTests(unittest.TestCase):
             send.assert_called_once_with("IDENTIFY 4")
             self.window.handle_line("OK IDENTIFY CH=4")
             self.assertIn("підтвердив", panel.status.text())
+            self.assertIn("підтвердив", panel.identify_status.text())
+            self.assertFalse(panel.identify_status.isHidden())
             panel.set_mask(0xf7)
             self.assertFalse(panel.identify_button.isEnabled())
             panel._identify()
@@ -2272,6 +2274,10 @@ class DashboardSmokeTests(unittest.TestCase):
         captions=[b.text() for b in shell.findChildren(QPushButton)]
         self.assertNotIn("Скинути позиції",captions)
         self.assertNotIn("Усі → Авто",captions)
+        self.window.resize(1080,760)
+        self.app.processEvents()
+        self.assertTrue(case._stacked)
+        self.assertEqual(shell.stack.currentWidget().horizontalScrollBar().maximum(),0)
 
     def test_case_layout_drag_rotation_and_group_draft_do_not_write(self):
         from unittest.mock import patch

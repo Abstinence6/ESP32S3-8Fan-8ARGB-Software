@@ -986,8 +986,8 @@ class DeviceSettingsPanel(QWidget):
     def add_local_sensor_tab(self, page) -> None:
         """Mount DS18B20/NTC without duplicating hardware controls or flags."""
         self._tab_keys=(*self._tab_keys,'local')
+        self._tab_policies.append(page.sizePolicy())
         self.tabs.addTab(page,'Датчики ESP32')
-        self._tab_policies=[self.tabs.widget(i).sizePolicy() for i in range(self.tabs.count())]
         self._fit_active_tab()
 
     def _show_tab_actions(self, index: int) -> None:
@@ -1021,8 +1021,12 @@ class DeviceSettingsPanel(QWidget):
                 policy.setVerticalPolicy(QSizePolicy.Policy.Ignored)
             widget.setSizePolicy(policy)
             widget.updateGeometry()
-        self.tabs.setMaximumHeight(max(page.sizeHint().height(), page.minimumSizeHint().height())
-                                   + self.tabs.tabBar().sizeHint().height() + 28)
+        if self._tab_keys[self.tabs.currentIndex()]=="local":
+            # The local sensor panel can change height when NTC becomes available.
+            self.tabs.setMaximumHeight(16777215)
+        else:
+            self.tabs.setMaximumHeight(max(page.sizeHint().height(), page.minimumSizeHint().height())
+                                       + self.tabs.tabBar().sizeHint().height() + 28)
         self.tabs.updateGeometry()
         self.updateGeometry()
 

@@ -425,6 +425,7 @@ class CaseLayoutPanel(QWidget):
         self.workspace=QBoxLayout(QBoxLayout.Direction.TopToBottom)
         self.workspace.setSpacing(12)
         self._stacked = True
+        self._workspace_width_limit=None
         canvas,canvas_box=_card()
         heading=QHBoxLayout()
         heading.addWidget(_label("Vinga Elegant · mATX","labelTitle"),1)
@@ -457,11 +458,14 @@ class CaseLayoutPanel(QWidget):
         legend=QHBoxLayout()
         status_legend = QHBoxLayout()
         status_legend.setSpacing(7)
+        self.route_legend=[]
         for dot, caption, color in (("●","FAN працює","#72d6ad"),("●","Зупинено / немає даних","#9baabc"),("→","Порядок LED",ACCENT)):
             marker = _label(dot)
             marker.setStyleSheet(f"color:{color};")
             status_legend.addWidget(marker)
-            status_legend.addWidget(_label(caption))
+            caption_label=_label(caption)
+            status_legend.addWidget(caption_label)
+            if dot=='→':self.route_legend=[marker,caption_label]
         status_legend.addStretch(1)
         canvas_box.addLayout(status_legend)
         self.identify_button=QPushButton("Блимнути ARGB")
@@ -470,6 +474,9 @@ class CaseLayoutPanel(QWidget):
         self.identify_button.setEnabled(False)
         legend.addWidget(self.identify_button)
         canvas_box.addLayout(legend)
+        self.identify_status=_label('')
+        self.identify_status.hide()
+        canvas_box.addWidget(self.identify_status)
         left=QWidget()
         self.map_column=left
         left_layout=QVBoxLayout(left);left_layout.setContentsMargins(0,0,0,0);left_layout.setSpacing(10)
@@ -656,6 +663,8 @@ class CaseLayoutPanel(QWidget):
         self.order_card.setVisible(self.group_editor_active)
         self.return_to_channel.setVisible(self.group_editor_active)
         self.route.setVisible(self.group_editor_active)
+        for widget in self.route_legend:
+            widget.setVisible(self.group_editor_active)
         self.reverse.setVisible(self.group_editor_active)
         self.membership.setVisible(self.group_editor_active)
         if self.individual_editor is not None:
@@ -665,11 +674,17 @@ class CaseLayoutPanel(QWidget):
         self._arrange_workspace()
         self.editor_changed.emit(self.group_editor_active)
 
-    def _arrange_workspace(self):
+    def _arrange_workspace(self,available_width=None):
+        if available_width is not None:self._workspace_width_limit=available_width
         if not hasattr(self,"inspector"):return
         required=max(1040,self.map_column.minimumSizeHint().width()
                      +self.inspector.minimumSizeHint().width()+self.workspace.spacing())
-        stacked=self.width()<required
+        # Use the outer viewport constraint as well as the widget width:
+        # a previously horizontal layout must not force itself too wide.
+        width=self.width()
+        if self._workspace_width_limit is not None:
+            width=min(width,self._workspace_width_limit)
+        stacked=width<required
         if stacked!=self._stacked:
             self._stacked=stacked
             self.workspace.setDirection(QBoxLayout.Direction.TopToBottom if stacked else QBoxLayout.Direction.LeftToRight)
@@ -1103,10 +1118,12 @@ class CaseLayoutPanel(QWidget):
             self.pending=None
             self.active_masks.clear()
             self.identify_supported=False
+            self.identify_status.hide()
         self._buttons()
 
     def set_identify_supported(self, value):
         self.identify_supported=bool(value)
+        if not value:self.identify_status.hide()
         self._buttons()
 
     def _can_identify(self):
@@ -1117,7 +1134,12 @@ class CaseLayoutPanel(QWidget):
         if not self._can_identify():return
         ch=self.selected
         if self.controller.send(f"IDENTIFY {ch}"):
-            self.status.setText(f"ARGB {ch:02d} · запит індикації надіслано")
+            self._show_identify_status(f"ARGB {ch:02d} · запит індикації надіслано")
+
+    def _show_identify_status(self,text):
+        self.status.setText(text)
+        self.identify_status.setText(text)
+        self.identify_status.show()
 
     def _buttons(self):
         ready=self.supported and self.pending is None and bool(self.controller.port)
@@ -1160,10 +1182,10 @@ class CaseLayoutPanel(QWidget):
 
     def handle_line(self,line):
         if line.startswith("OK IDENTIFY CH="):
-            self.status.setText("ESP32 підтвердив індикацію ARGB " + line.split("=")[-1] + " · три спалахи")
+            self._show_identify_status("ESP32 підтвердив індикацію ARGB " + line.split("=")[-1] + " · три спалахи")
             return True
         if line.startswith("ERR IDENTIFY"):
-            self.status.setText("Індикація недоступна: " + line)
+            self._show_identify_status("Індикація недоступна: " + line)
             return True
         if line.startswith("ERR FXGROUP"):
             self.deadline.stop();self.pending=None;self._buttons();self.status.setText(line);return True

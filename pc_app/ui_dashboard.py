@@ -1970,9 +1970,6 @@ class DashboardShell(QWidget):
         layout.setSpacing(8)
         self.argb_workspace_tabs.addTab(effects_page, "Керування")
         page_layout.addWidget(self.argb_workspace_tabs)
-        self._argb_workspace=QGridLayout()
-        self._argb_workspace.setContentsMargins(0,0,0,0)
-        self._argb_workspace.setSpacing(12)
         self._argb_left=QWidget()
         self._argb_right=QWidget()
         left=QVBoxLayout(self._argb_left)
@@ -2258,10 +2255,10 @@ class DashboardShell(QWidget):
         if not hasattr(self,"case_layout"):
             return
         self.argb_preview_card.hide()
-        self.case_layout._arrange_workspace()
+        width=max(0,min(1650,self.width()-238)-42)
+        self.case_layout._arrange_workspace(width)
         # Legacy ring widgets remain available for compatibility, not as a
         # second visible selector. Their internal grid still follows masks.
-        width=max(0,min(1650,self.width()-238)-42)
         columns=8 if width>=990 else 4 if width>=620 else 2
         if columns!=self._argb_columns:
             self._argb_columns=columns
