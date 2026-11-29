@@ -13,6 +13,8 @@ try:
     from .case_layout import default_group
     from .reactive_argb import MAPPING_KEY,dump_slots
     from .temperature_argb import ZoneTemperatureConfig,OFF
+    from .monitor import MAX_ALL
+    from .cooling_assist import CoolingAssistConfig
 except ImportError:
     from profiles import PRESETS
     from profile_state import (Readbacks,validate_snapshot,snapshot_fan,snapshot_rgb,
@@ -20,6 +22,8 @@ except ImportError:
     from case_layout import default_group
     from reactive_argb import MAPPING_KEY,dump_slots
     from temperature_argb import ZoneTemperatureConfig,OFF
+    from monitor import MAX_ALL
+    from cooling_assist import CoolingAssistConfig
 
 FAN_LABELS={"Silent":"Тиша","Quiet":"Тихий","Balanced":"Баланс","Performance":"Продуктивність","Maximum":"Максимум"}
 RGB_LABELS={"Zones":"Кольори зон","Rainbow":"Rainbow","Static white":"Білий","Off":"Без підсвітки"}
@@ -58,6 +62,12 @@ class ProfileOperation(QObject):
         self.timer.timeout.connect(lambda:self.fail("Час очікування ESP32 вичерпано"))
         self.reader=None
         self.selector=None
+        self.generation=0
+        self._targb_open=False
+
+    def schedule(self,delay,callback):
+        token=self.generation
+        QTimer.singleShot(delay,self,lambda:callback() if self.busy and self.generation==token else None)
 
     def capabilities(self):
         s=self.shell;c=self.controller
@@ -85,7 +95,7 @@ class ProfileOperation(QObject):
     def local_fan(self,targets):
         c=self.controller;s=self.shell
         data={ch:dict(source=str(c.source_boxes[ch-1].currentData()),
-            source2=str(c.settings.value(f"source2{ch}",c.secondary_source_box.currentData())),
+            source2=str(c.settings.value(f"source2{ch}",MAX_ALL)),
             group_ids=list(c.sensor_groups[ch]),weights=dict(c.sensor_weights[ch])) for ch in targets}
         data["smoothing"]=s.settings_panel.smoothing.isChecked()
         return data
@@ -109,6 +119,8 @@ class ProfileOperation(QObject):
             return False
         if c._curve_pending or any(x.mode=="cal" for x in c.fan_status.values()):
             return False
+        pid=getattr(c,"pid_tune_dialog",None)
+        if pid is not None and (pid.phase or pid.isVisible()):return False
         updater=getattr(c,"startup_updater",None)
         if updater is not None and updater.busy():return False
         return True
@@ -116,6 +128,9 @@ class ProfileOperation(QObject):
     def start(self,selector,action,name,category="user"):
         if not self.ready(selector):
             QMessageBox.information(selector,"Профілі","Підключи ESP32, дочекайся стану каналів і заверши інші операції запису / калібрування.")
+            return
+        if selector.kind=="rgb" and not getattr(self.controller,"argb_rgb_supported",False):
+            QMessageBox.information(selector,"Профілі","Онови прошивку ESP32 до версії з ARGB_RGB=1 для повного зчитування кольорів та груп.")
             return
         self.selector=selector;self.action=action;self.name=name;self.category=category
         self.kind=selector.kind;self.targets=tuple(selector._targets())
@@ -128,6 +143,8 @@ class ProfileOperation(QObject):
                 f"{name}: {', '.join(map(str,self.targets))}.\n{warning}\nЗастосувати до доступних каналів?",
                 QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No)!=QMessageBox.StandardButton.Yes:
                 selector.refresh();return
+        self.generation+=1
+        self._targb_open=False
         self.busy=True
         self.shell.stack.setEnabled(False)
         for x in (self.shell.global_fan_profiles,self.shell.global_rgb_profiles):x.combo.setEnabled(False)
@@ -198,9 +215,10 @@ class ProfileOperation(QObject):
             if line.startswith("ERR "):
                 self.fail("ESP32 відхилив запис: "+line);return
             if line!=expected:return
+            if line=="OK TARGB_SAVED":self._targb_open=False
             callback=self.next_write
         self.timer.stop();self.waiting=None
-        QTimer.singleShot(0,self,callback)
+        self.schedule(0,callback)
 
     def desired(self,current):
         result=copy.deepcopy(current)
@@ -273,9 +291,10 @@ class ProfileOperation(QObject):
                 self.fail(str(exc));return
             self.selector.message.setText("Перевіряю запис зворотним зчитуванням…")
             # Give a newly enabled host renderer a frame interval before polling.
-            QTimer.singleShot(1000,self,lambda:self.read_snapshot("verify") if self.busy else None)
+            self.schedule(1000,lambda:self.read_snapshot("verify"))
             return
         cmd,ack=self.ops.popleft()
+        if cmd.startswith("TARGB BEGIN "):self._targb_open=True
         self.waiting=("write",ack)
         self.timer.start(6500)
         if not self.controller.send(cmd):self.fail("Не вдалося надіслати "+cmd.split()[0])
@@ -342,12 +361,18 @@ class ProfileOperation(QObject):
         c.settings.sync()
 
     def unlock(self):
+        self.generation+=1
         self.timer.stop();self.waiting=None;self.busy=False;self.tasks.clear();self.ops.clear()
+        self._targb_open=False
         self.shell.stack.setEnabled(True)
         for x in (self.shell.global_fan_profiles,self.shell.global_rgb_profiles):x.combo.setEnabled(True)
 
     def complete(self,snapshot):
         selector=self.selector
+        if self.kind=="fan" and snapshot.get("assist") is not None:
+            panel=self.shell.device_settings.assist_dialog
+            panel._load(CoolingAssistConfig(**snapshot["assist"]))
+            panel._update_buttons()
         if self.action in ("new","update"):
             selector._profiles[self.name]=snapshot
             selector._store()
@@ -362,10 +387,9 @@ class ProfileOperation(QObject):
         if not self.busy:return
         selector=self.selector
         # Abort a possible partially open temperature-config transaction.
-        writing=self.waiting is not None and self.waiting[0]=="write"
-        if writing and self.kind=="rgb" and self.controller.port:
-            self.controller.send("TARGB CANCEL")
+        cancel=self._targb_open and bool(self.controller.port)
         self.unlock()
+        if cancel:self.controller.send("TARGB CANCEL")
         selector.message.setText("⚠ "+str(message))
         selector.refresh()
         self.controller.log("Профілі: "+str(message)+"; можливе часткове застосування, перечитай стан.")

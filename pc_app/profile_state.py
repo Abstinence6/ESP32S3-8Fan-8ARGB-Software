@@ -197,6 +197,11 @@ def validate_snapshot(kind,data):
                     raise ValueError("Зовнішній потік без визначеного власника")
                 if row.get("temperature") is not None:v["temperature"]=temperature(row["temperature"])
                 result["channels"].append(v)
+            for i,entry in enumerate(result["groups"],1):
+                if not entry:continue
+                for ch,row in enumerate(result["channels"],1):
+                    if row is not None and entry["active"]&(1<<(ch-1)) and (row["mode"]!="group" or row.get("group")!=i):
+                        raise ValueError("Активна група не відповідає режиму каналу")
             if result["host"]["kind"]=="temperature" and not any(
                 row and row.get("temperature") and row["temperature"]["config"]["source"]!=OFF for row in result["channels"]
             ):raise ValueError("Немає джерел температурної підсвітки")
@@ -332,10 +337,9 @@ def fan_plan(current,desired,targets,wire):
         old,new=now["channels"][ch-1],want["channels"][ch-1]
         if old is None or new is None:raise ValueError(f"У профілі немає FAN {ch:02d}")
         cfg=wire.values["config",ch]
-        if (new["pid"] or new["mode"]=="rpm" or new["gains"]!=old["gains"]) and (cfg["type"]!=3 or not cfg["calibrated"]):
-            # Unchanged default gains do not require a calibrated tachometer.
-            if new["pid"] or new["mode"]=="rpm" or new["gains"]!=old["gains"]:
-                raise ValueError(f"FAN {ch:02d}: PID/RPM потребує TACH і калібрування")
+        gains_changed=new["gains"] is not None and new["gains"]!=old["gains"]
+        if (new["pid"] or new["mode"]=="rpm" or gains_changed) and (cfg["type"]!=3 or not cfg["calibrated"]):
+            raise ValueError(f"FAN {ch:02d}: PID/RPM потребує TACH і калібрування")
         if new["gains"] is not None and old["gains"] is None:raise ValueError("Потрібна прошивка з PIDGAINS")
         for key,cmd in (("curve","CURVE"),("curve2","CURVE2")):
             if old[key]!=new[key]:
@@ -394,7 +398,7 @@ def rgb_plan(current,desired,targets,cap):
     for i,old,new in changed:
         if not new or not new["config"]["channels"]:
             # Empty slots have no SET command. Preserve dormant firmware data,
-            # but disable boot and activity; the local layout shows it as empty.
+            # but disable boot and activity; retain it as an inactive draft.
             if old and old["config"]["channels"]:
                 dormant=copy.deepcopy(old);dormant["active"]=0;dormant["config"]["boot"]=False
                 dormant["name"]=new["name"] if new else old["name"]
@@ -434,6 +438,8 @@ def rgb_plan(current,desired,targets,cap):
                 e=row["effect"];args=[ch,e["style"],e["gain"],e["brightness"],*e["primary"],*e["secondary"]]
                 ops.extend([("AUDIOCFG SET "+" ".join(map(str,args)),"OK AUDIOCFG"),
                             (f"AUDIOCFG BOOT {ch} {int(e['boot'])}","OK AUDIOCFG")]);save.add("AUDIOCFG")
+        if mode in ("native","reactive","audio") and row!=old and row["brightness"]!=row["effect"]["brightness"]:
+            ops.append((f"BRIGHT {ch} {row['brightness']}","OK"))
         temp=row.get("temperature")
         if temp is not None and temp!=old.get("temperature"):
             if not cap.get("temperature"):raise ValueError("Потрібна прошивка з TARGB")

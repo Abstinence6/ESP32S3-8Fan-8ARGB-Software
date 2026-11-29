@@ -93,11 +93,11 @@ QFrame#fanCard[state="critical"] { border-color: #bb5561; }
 QFrame#systemBanner[state="warning"] { border-left: 3px solid #b68745; }
 QFrame#systemBanner[state="critical"] { border-left: 3px solid #bb5561; }
 QFrame#fanCard[state="disabled"], QFrame#zoneTile[disabled="true"] { background-color: palette(window); }
-QFrame#zoneTile { background-color: palette(button); border: 1px solid palette(mid); border-radius: 8px; }
+QFrame#zoneTile { background-color: palette(base); border: 1px solid palette(mid); border-radius: 8px; }
 QFrame#zoneTile[selected="true"] { border-color: palette(highlight); }
 QFrame#systemBanner[state="normal"] { border-left: 3px solid #55b890; }
-QFrame#zonePixels { background-color: palette(midlight); border: none; border-radius: 3px; }
-QFrame#zonePixels[selected="true"] { background-color: palette(highlight); }
+QFrame#zonePixels { background-color: transparent; border: none; border-radius: 3px; }
+QFrame#zonePixels[selected="true"] { background-color: transparent; }
 QFrame#settingsActionFooter { background-color: palette(base); border: 1px solid palette(mid); }
 QLabel[role="brand"] { font-size: 13pt; font-weight: 700; }
 QLabel[role="pageTitle"] { font-size: 20pt; font-weight: 650; }
@@ -123,11 +123,11 @@ QPushButton[role="channelSelect"]:checked {
 }
 QPushButton[role="channelSelect"]:disabled { color: palette(mid); }
 QPushButton#coolingChannel {
-    border: 1px solid palette(mid); border-radius: 5px; padding: 4px 3px;
-    background-color: palette(button); color: palette(button-text);
+    border: 1px solid palette(mid); border-radius: 8px; padding: 7px 8px;
+    text-align: left; background-color: palette(button); color: palette(button-text);
 }
 QPushButton#coolingChannel:checked {
-    background-color: palette(highlight); color: palette(highlighted-text);
+    background-color: palette(midlight); color: palette(button-text);
     border-color: palette(highlight);
 }
 QPushButton#coolingChannel:disabled { color: palette(mid); }
@@ -136,7 +136,7 @@ QPushButton#coolingChannel[telemetry="critical"]:!checked { border-color: #bb556
 QPushButton#coolingChannel:focus, QPushButton#coolingChannel:hover:enabled:!checked {
     border-color: palette(highlight);
 }
-QPushButton#coolingChannel:checked:focus { border-color: palette(highlighted-text); }
+QPushButton#coolingChannel:checked:focus { border-color: palette(highlight); }
 QPushButton[role="danger"] { border: 1px solid #bb5561; }
 QProgressBar#fanDuty { border: 0; background-color: palette(midlight); min-height: 7px; max-height: 7px; }
 QProgressBar#fanDuty::chunk { background-color: palette(highlight); border-radius: 3px; }
@@ -1002,6 +1002,7 @@ class DashboardShell(QWidget):
             strip=_PixelStrip()
             cell.addWidget(strip)
             count=_label("— LED","minor")
+            count.setAlignment(Qt.AlignmentFlag.AlignCenter)
             cell.addWidget(count)
             self.overview_rgb_tiles[ch]=(tile,strip)
             self.overview_rgb_buttons[ch]=pick
@@ -1089,9 +1090,12 @@ class DashboardShell(QWidget):
             for tile,_ in tiles.values():
                 grid.removeWidget(tile)
                 tile.hide()
+            columns=self._argb_columns if grid is self.argb_zone_grid else 4
+            for col in range(8):grid.setColumnStretch(col,1 if col<columns else 0)
             for i,ch in enumerate(visible):
                 tile=tiles[ch][0]
-                grid.addWidget(tile,i//4,i%4)
+                columns=self._argb_columns if grid is self.argb_zone_grid else 4
+                grid.addWidget(tile,i//columns,i%columns)
                 tile.show()
                 if grid is self.overview_rgb_grid:
                     self.overview_rgb_buttons[ch].setEnabled(self.is_argb_available(ch))
@@ -1343,6 +1347,9 @@ class DashboardShell(QWidget):
         for ch in range(1, 9):
             button = QPushButton()
             button.setObjectName("coolingChannel")
+            button.setIcon(_nav_icon("fans","#87baf1"))
+            button.setIconSize(QSize(32,32))
+            button.setMinimumHeight(62)
             button.setCheckable(True)
             button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
             self.fan_channel_group.addButton(button, ch)
@@ -1810,7 +1817,7 @@ class DashboardShell(QWidget):
             column.setSpacing(8)
         self._argb_wide=None
         layout.addLayout(self._argb_workspace)
-        left.addWidget(_label("ЗОНИ ARGB","sectionLabel"))
+        self._argb_columns=4
 
         # The hidden QComboBox keeps the shared quick-command and scene target.
         # Automatic effect panels retain their own zone controls.
@@ -1874,7 +1881,7 @@ class DashboardShell(QWidget):
         control = QVBoxLayout(select)
         control.setContentsMargins(12, 8, 12, 8)
         control.setSpacing(5)
-        control.addWidget(_label("СЦЕНА", "sectionLabel"))
+        control.addWidget(_label("Налаштування ефекту", "labelTitle"))
         self.zone_box = QComboBox(select)
         for ch in range(1, 9):
             self.zone_box.addItem(f"ARGB {ch}", ch)
@@ -1916,9 +1923,9 @@ class DashboardShell(QWidget):
         if manual_row is None:
             raise RuntimeError("Manual ARGB controls were not found")
         quick = QFrame()
-        quick.setObjectName("quietCard")
+        quick.setObjectName("effectManualControls")
         quick_layout = QVBoxLayout(quick)
-        quick_layout.setContentsMargins(17, 14, 17, 14)
+        quick_layout.setContentsMargins(0, 6, 0, 0)
         quick_layout.setSpacing(9)
         self.argb_quick_target = ChannelTitle("sectionLabel")
         quick_layout.addWidget(self.argb_quick_target)
@@ -1968,7 +1975,7 @@ class DashboardShell(QWidget):
 
         # Put the active effect immediately under its selector. Hardware
         # setup and quick commands remain available further down the page.
-        right.insertWidget(1, quick)
+        control.addWidget(quick)
 
         openrgb = QWidget()
         openrgb_layout = QVBoxLayout(openrgb)
@@ -2034,6 +2041,10 @@ class DashboardShell(QWidget):
             self._argb_workspace.setColumnStretch(0,1)
             self._argb_workspace.setColumnStretch(1,0)
         self.argb_preview_card.hide()
+        columns=8 if self.width()>=1280 else 4 if self.width()>=900 else 2
+        if columns!=self._argb_columns:
+            self._argb_columns=columns
+            self._reflow_overview_zones()
 
     def _refresh_argb_zone_tiles(self) -> None:
         selected = self.zone_box.currentData()
@@ -2096,8 +2107,8 @@ class DashboardShell(QWidget):
             else f"{name} · канал недоступний на цій платі"
         )
         self.argb_quick_target.set_title(
-            f"ШВИДКІ КОМАНДИ · ЛИШЕ {name}" if available
-            else f"ШВИДКІ КОМАНДИ · {name} НЕДОСТУПНА"
+            f"Колір та яскравість · {name}" if available
+            else f"{name} · недоступна"
         )
         online = self.is_connected and not self._demo
         self.argb_apply_button.setEnabled(online and bool(targets))

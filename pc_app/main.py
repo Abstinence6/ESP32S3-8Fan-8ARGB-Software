@@ -142,6 +142,7 @@ class FanArgbWindow(QMainWindow):
         self.led_counts: list[int] | None = None  # do not stream until ESP confirms sizes
         self._argb_poll_counts = {}
         self.argb_state_supported = False
+        self.argb_rgb_supported = False
         self.targb_full_supported = False
         self.sensor_sampler = NwinfoSensorSampler()
         saved_providers = str(self.settings.value("nwinfoProviders", ""))
@@ -713,6 +714,7 @@ class FanArgbWindow(QMainWindow):
         self.rgb_stream.reset()
         self.led_counts = None
         self.argb_state_supported = False
+        self.argb_rgb_supported = False
         self.targb_full_supported = False
         self._argb_poll_counts = {}
         self.runtime_curve_supported = False
@@ -1003,6 +1005,7 @@ class FanArgbWindow(QMainWindow):
         self.read_buffer = ""
         self.led_counts = None
         self.argb_state_supported = False
+        self.argb_rgb_supported = False
         self.targb_full_supported = False
         self._argb_poll_counts = {}
         self.cooling_assist_supported = False
@@ -1266,6 +1269,7 @@ class FanArgbWindow(QMainWindow):
                     fields.get("FAN_PWM_NVS") == "1"
                 )
                 self.argb_state_supported = fields.get("ARGB_STATE") == "1"
+                self.argb_rgb_supported = fields.get("ARGB_RGB") == "1"
                 self.targb_full_supported = fields.get("TARGB_FULL") == "1"
                 self.dashboard.device_settings.set_fallback_supported(fields.get("FALLBACK") == "1")
                 self._argb_poll_counts = {}
@@ -2553,6 +2557,7 @@ class FanArgbWindow(QMainWindow):
             self.send(f"BRIGHT {channel} {brightness.value()}")
 
     def start_calibration(self) -> None:
+        if getattr(getattr(self.dashboard,"profile_operation",None),"busy",False):return
         answer = QMessageBox.question(
             self, "Калібрування RPM",
             f"Вентилятор {self.current_fan} по черзі отримає PWM від 0 до 100%. "

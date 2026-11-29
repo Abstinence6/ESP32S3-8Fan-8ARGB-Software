@@ -364,7 +364,7 @@ class FanGroupBoard(QWidget):
         label = QLabel("Вентилятори та групи")
         label.setProperty("role", "labelTitle")
         header.addWidget(label, 1)
-        self.new_button = QPushButton("＋ Створити групу")
+        self.new_button = QPushButton("+ Створити групу")
         self.new_button.clicked.connect(lambda: self.begin())
         header.addWidget(self.new_button)
         root.addLayout(header)

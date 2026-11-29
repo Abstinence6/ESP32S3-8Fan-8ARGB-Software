@@ -2289,7 +2289,8 @@ class DashboardSmokeTests(unittest.TestCase):
     def test_v3_argb_zone_map_is_read_only_until_apply(self):
         shell = self.window.dashboard
         self.assertEqual(len(shell.argb_zone_tiles), 8)
-        self.assertEqual(shell.argb_zone_grid.itemAtPosition(1,3).widget(),shell.argb_zone_tiles[8][0])
+        columns=shell._argb_columns
+        self.assertEqual(shell.argb_zone_grid.itemAtPosition(7//columns,7%columns).widget(),shell.argb_zone_tiles[8][0])
         self.assertTrue(shell.argb_zone_tiles[1][0].property("selected"))
         shell.zone_box.setCurrentIndex(4)
         self.assertFalse(shell.argb_zone_tiles[1][0].property("selected"))
