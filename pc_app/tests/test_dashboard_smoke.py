@@ -69,6 +69,23 @@ class DashboardSmokeTests(unittest.TestCase):
     def tearDown(self):
         self.window.close()
 
+    def test_calibration_completion_refreshes_the_addressed_fan_thresholds(self):
+        from unittest.mock import patch
+        shell = self.window.dashboard
+        panel = shell.device_settings
+        shell.fan_channel_buttons[4].click()
+        with patch.object(self.window, "send", return_value=True) as send:
+            self.window.handle_line("CAL_SAVED 3")
+            send.assert_any_call("CONFIG 3")
+            send.assert_any_call("CAL GET 3")
+        self.window.handle_line("CONFIG 4 TYPE=3 PPR=2 CRIT=90 STALL=120 CALIBRATED=1 START=35 RUN=20")
+        self.assertIn("Поріг запуску: 35%", panel.fan_info.text())
+        self.assertIn("мін. хід: 20%", panel.fan_info.text())
+        self.window.handle_line("CONFIG 3 TYPE=3 PPR=2 CRIT=90 STALL=120 CALIBRATED=1 START=55 RUN=40")
+        self.assertIn("Поріг запуску: 35%", panel.fan_info.text())
+        self.window.handle_line("CONFIG 4 TYPE=3 PPR=2 CRIT=90 STALL=120 CALIBRATED=0 START=30 RUN=20")
+        self.assertIn("потрібне калібрування", panel.fan_info.text())
+
     def test_n16r8_board_capability_disables_second_channel_in_view(self):
         shell = self.window.dashboard
         shell.set_connected(True, "COM7")

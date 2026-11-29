@@ -1068,6 +1068,15 @@ class FanArgbWindow(QMainWindow):
                     self._update_rpm_plot()
         if line.startswith("CAL_SAVED "):
             self.log(line + " — збережено у flash ESP")
+            try:
+                ch = int(tokens[1])
+            except (IndexError, ValueError):
+                return
+            if 1 <= ch <= 8:
+                # Read back the actual persisted thresholds and averaged table.
+                # Selection can change during calibration, so use the event channel.
+                self.send(f"CONFIG {ch}")
+                self.send(f"CAL GET {ch}")
         elif line.startswith("CAL_ERROR "):
             self.log("КАЛІБРУВАННЯ НЕ ЗБЕРЕЖЕНО: " + line)
         elif not line.startswith("OK") or "SAVED" in line:
@@ -2152,7 +2161,7 @@ class FanArgbWindow(QMainWindow):
         answer = QMessageBox.question(
             self, "Калібрування RPM",
             f"Вентилятор {self.current_fan} по черзі отримає PWM від 0 до 100%. "
-            "Він може повністю зупинитися на низьких значеннях. "
+            "Він зупиниться перед вимірюванням; пороги запуску та мінімального ходу будуть збережені автоматично. "
             "Інші вентилятори продовжать керування за температурою. Почати?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )

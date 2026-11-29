@@ -1156,10 +1156,15 @@ class DeviceSettingsPanel(QWidget):
             self.fan_ppr.setValue(ppr)
             self.fan_critical.setValue(crit)
             self.fan_stall.setValue(stall)
+            thresholds = (
+                "Поріг запуску: " + data.get("START", "?") + "% · мін. хід: " +
+                data.get("RUN", "?") + "%"
+                if data.get("CALIBRATED") != "0"
+                else "Пороги запуску/ходу: потрібне калібрування"
+            )
             self.fan_info.setText(
-                "Тип " + data.get("TYPE", "?") + "-pin · старт " +
-                data.get("START", "?") + "% · мін. хід " +
-                data.get("RUN", "?") + "% · PID " + data.get("PID", "?")
+                "Тип " + data.get("TYPE", "?") + "-pin · " + thresholds +
+                " · PID " + data.get("PID", "?")
             )
             if self._verify != "pending_fan":
                 self.fan_action_status.setText(f"FAN {ch:02d} · параметри прочитано")

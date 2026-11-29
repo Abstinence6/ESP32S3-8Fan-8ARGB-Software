@@ -34,7 +34,8 @@ All regular commands and responses are single-line ASCII, except for multiple-li
 | `TEMP <fan> <deciC>` | `TEMP 1 487` | Update fan 1's measured temperature to 48.7 °C, refreshing 10 s heartbeat |
 | `CURVE? <fan>` | `CURVE? 1` | Read 5 curve points from flash |
 | `CURVE <fan> <temp pwm> ... x5` | `CURVE 1 20 30 30 40 45 60 60 80 75 100` | Validate and store an ordered five-point curve in NVS |
-| `CAL START <fan>` | `CAL START 3` | Start one asynchronous 21-step calibration |
+| `CAL START <fan>` | `CAL START 3` | Start ascending calibration, learn start duty and a conservative run floor |
+| `CAL SMART <fan>` | `CAL SMART 3` | Ascending and descending calibration, learn independent start/run duties |
 | `CAL CANCEL` | `CAL CANCEL` | Stop current calibration without saving |
 | `CAL GET <fan>` | `CAL GET 3` | Read last completed calibration stored in NVS |
 | `AUTO <fan>` | `AUTO 3` | Return fan to automatic curve mode |
@@ -110,7 +111,8 @@ interlock, temperature watchdog and fault handling remain in force.
 - `CAL_STARTED 3` — calibration started.
 - `CAL_POINT 3 5 400` — current calibration's step 5% PWM -> 400 RPM.
 - `CAL_SAVED 3` — complete calibration was written to ESP32 NVS.
-- `CAL_ERROR 3 NO_TACH` or `CAL_ERROR 3 STORAGE` — no calibration saved.
+- `CAL_MIN 3 35 20` — persisted startup PWM 35% and running floor 20%.
+- `CAL_ERROR 3 NO_STOP`, `NO_VALID_START`, `UNRELIABLE_TACH` or `STORAGE` — no new calibration saved; previous profile retained.
 - `CAL_CANCELLED 3` — stop without saving.
 - `CAL_RESULT 3 5 400` — saved calibration samples emitted by `CAL GET 3` (21 lines), followed by `CAL_END 3`.
 
@@ -118,13 +120,13 @@ The computer collects temperatures using LibreHardwareMonitor (or another user-s
 
 ## Calibration algorithm
 
-1. Warm up the selected fan at 100% PWM for 1.2 s.
-2. Sweep from 0 to 100% at 5% intervals (21 points), holding each point 3.5 s to allow RPM to settle and measuring RPM with the TACH input.
-3. At each point, emit `CAL_POINT` and keep the measurement in RAM.
-4. After the final sample, reject if **all** RPM values are zero; otherwise write one calibrated profile to NVS and emit `CAL_SAVED`.
-5. Other fan channels continue in their previous operating modes. The calibrated channel returns to its previous Manual or Automatic mode.
+1. Warm up the selected fan at 100% PWM for 1.2 s, then set it to 0%. Require a full 3.5 s without TACH edges or nonzero RPM; abort after four windows if it cannot be confirmed stopped.
+2. Sweep 0–100% in 5% steps, holding each point for 3.5 s. SMART also sweeps 100–0%. The first ascending point with plausible RPM at or above max(60 RPM, configured stall threshold) determines startup; the first such descending point determines the running floor. START uses its ascending minimum for both floors.
+3. Persist the RPM table and thresholds together only after success. Read them with `CONFIG <ch>`: `CALIBRATED=1 START=35 RUN=20` (values are per-channel examples). The PC refreshes CONFIG and CAL GET on CAL_SAVED.
+4. Auto and fixed-RPM mode clamp positive requests to START until reliable rotation, then RUN. A zero request stays zero. Explicit manual PWM remains available for commissioning. All thermal, freshness, DC interlock and stall protections take priority.
+5. On failure or cancellation, leave the prior calibration unchanged and return the channel to its previous mode with the existing full-power recovery. Other channels continue normal operation.
 
-The calibration is an empirical duty-to-RPM table, not a closed-loop RPM controller yet. A fitted acoustic curve and stall threshold can be added later. RPM accuracy depends on the correct pulses-per-revolution setting, the TACH wiring, and settling time.
+RPM accuracy still depends on correct PPR, electrically valid TACH and the qualified DC power stage. Measurements have 5 percentage-point resolution. Recalibrate after changing PWM frequency, fan or PPR.
 
 ## E1.31 bridge and USB binary RGB frames (v3)
 
