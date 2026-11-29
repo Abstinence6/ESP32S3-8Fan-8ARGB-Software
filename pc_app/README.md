@@ -423,3 +423,14 @@ Missing audio packets expire after 1.2 seconds and fade to black (not
 replayed music). Unreliable TACH or omitted fan CFM produces unavailable
 airflow information, not a false diagnostic. All cooling guards remain
 identical; see the four v13 docs linked from the root README.
+
+## Modern Dashboard A8 visual layout
+Overview uses real CPU/GPU maximum temperature readings, measured running FAN
+count and mean PWM, a separate status banner, profile shortcuts, RGB zone
+overview and integration status. Missing/stale readings stay unknown. The
+profile shortcuts target installed available channels through the existing
+confirmation. ARGB uses four-column cards with requested LED colour strips and
+an editor/preview side-by-side when the real minimum widths fit, otherwise
+stacked. The effect selector remains unified. Visual previews do not assert
+physical LED output. Firmware, pinout and transport are unchanged. The CI
+captures real Qt dark and light screenshots for comparison to the HTML A8.

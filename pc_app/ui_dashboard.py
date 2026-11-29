@@ -10,8 +10,9 @@ from collections.abc import Iterable
 import math
 import time
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QKeySequence, QPainter, QPalette, QPen, QPolygonF, QShortcut
+from PySide6.QtCore import QByteArray, QPointF, QRectF, QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPalette, QPen, QPixmap, QPolygonF, QShortcut
+from PySide6.QtSvg import QSvgRenderer
 from settings_widgets import DesktopSettingsPanel
 from hardware_sensor_ui import FanTemperatureSourceDialog, HardwareSensorPanel
 from argb_studio_ui import ArgbStudioPanel
@@ -82,7 +83,7 @@ QFrame#fanCard[state="critical"] { border-color: #bb5561; }
 QFrame#systemBanner[state="warning"] { border-left: 3px solid #b68745; }
 QFrame#systemBanner[state="critical"] { border-left: 3px solid #bb5561; }
 QFrame#fanCard[state="disabled"], QFrame#zoneTile[disabled="true"] { background-color: palette(window); }
-QFrame#zoneTile { background-color: palette(base); border: 1px solid palette(mid); border-radius: 6px; }
+QFrame#zoneTile { background-color: palette(button); border: 1px solid palette(mid); border-radius: 8px; }
 QFrame#zoneTile[selected="true"] { border-color: palette(highlight); }
 QFrame#systemBanner[state="normal"] { border-left: 3px solid #55b890; }
 QFrame#zonePixels { background-color: palette(midlight); border: none; border-radius: 3px; }
@@ -99,9 +100,9 @@ QLabel[role="minor"] { font-size: 9pt; }
 QLabel[role="positive"] { color: #259363; font-weight: 600; }
 QLabel[role="caution"] { color: #bb863f; font-weight: 600; }
 QLabel[role="negative"] { color: #cd6571; font-weight: 600; }
-QPushButton[role="nav"] { text-align: left; border: none; padding: 8px 10px; }
+QPushButton[role="nav"] { background: transparent; text-align: left; border: 1px solid transparent; padding: 8px 10px; color: palette(placeholder-text); }
 QPushButton[role="nav"]:hover { background-color: palette(midlight); }
-QPushButton[role="nav"]:checked { border: 1px solid palette(highlight); border-radius: 7px; background-color: palette(midlight); color: palette(highlight); font-weight: 600; }
+QPushButton[role="nav"]:checked { border: 1px solid palette(mid); border-radius: 7px; background-color: palette(midlight); color: palette(highlight); font-weight: 600; }
 QPushButton[role="ghost"] { color: palette(highlight); background: transparent; border: none; text-align: left; padding: 3px 1px; }
 QPushButton[role="ghost"]:hover { text-decoration: underline; }
 QPushButton[role="filter"]:checked { border: 1px solid palette(highlight); }
@@ -160,6 +161,33 @@ QLabel[role="minor"], QLabel[role="sectionLabel"] { color: palette(placeholder-t
 QProgressBar#fanDuty[state="warning"]::chunk { background-color: #b68745; }
 QProgressBar#fanDuty[state="critical"]::chunk { background-color: #bb5561; }
 """
+
+
+# Stroke icons from the approved A8 prototype, rendered in the current theme.
+_NAV_PATHS = {
+    "overview": '<path d="M3 10.5 12 3l9 7.5V21h-6v-7H9v7H3Z"/>',
+    "fans": '<circle cx="12" cy="12" r="9"/><path d="M12 12c-6-2-5-7-2-7 2 0 3 4 2 7Zm0 0c4-5 8-2 6 1-1 2-5 1-6-1Zm0 0c2 6-3 8-5 5-1-2 2-5 5-5Z"/><circle cx="12" cy="12" r="1.5"/>',
+    "sensors": '<path d="M9 14V5a3 3 0 0 1 6 0v9a5 5 0 1 1-6 0Z"/><path d="M12 8v9"/>',
+    "argb": '<circle cx="8" cy="8" r="5"/><circle cx="16" cy="8" r="5"/><circle cx="12" cy="15" r="5"/>',
+    "pc": '<path d="M12 3v9m-5.5-7a9 9 0 1 0 11 0"/>',
+    "esp32": '<rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/>',
+    "service": '<path d="m14 7 3-4 4 1 1 4-4 3-3-1-9 10a2 2 0 1 1-3-3l10-9Z"/>',
+    "logs": '<path d="m4 6 5 6-5 6m8 0h8"/>',
+    "case": '<rect x="4" y="3" width="16" height="18" rx="2"/><circle cx="12" cy="9" r="3"/><circle cx="12" cy="16" r="3"/>',
+}
+
+def _nav_icon(key,color):
+    svg=('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+         f'stroke="{color}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">'
+         +_NAV_PATHS[key]+'</svg>')
+    pix=QPixmap(36,36)
+    pix.fill(Qt.GlobalColor.transparent)
+    painter=QPainter(pix)
+    renderer=QSvgRenderer(QByteArray(svg.encode("utf-8")))
+    renderer.render(painter)
+    painter.end()
+    pix.setDevicePixelRatio(2.0)
+    return QIcon(pix)
 
 
 class _PixelStrip(QFrame):
@@ -513,17 +541,6 @@ class DashboardShell(QWidget):
         layout.addSpacing(18)
         layout.addWidget(_label("КЕРУВАННЯ", "sectionLabel"))
 
-        icons = {
-            "overview": QStyle.StandardPixmap.SP_DirHomeIcon,
-            "fans": QStyle.StandardPixmap.SP_ComputerIcon,
-            "sensors": QStyle.StandardPixmap.SP_DriveHDIcon,
-            "argb": QStyle.StandardPixmap.SP_DialogApplyButton,
-            "pc": QStyle.StandardPixmap.SP_DesktopIcon,
-            "esp32": QStyle.StandardPixmap.SP_FileDialogDetailedView,
-            "service": QStyle.StandardPixmap.SP_DialogHelpButton,
-            "logs": QStyle.StandardPixmap.SP_FileIcon,
-            "case": QStyle.StandardPixmap.SP_ComputerIcon,
-        }
         self.advanced_container = QWidget()
         advanced = QVBoxLayout(self.advanced_container)
         advanced.setContentsMargins(0, 0, 0, 0)
@@ -532,7 +549,8 @@ class DashboardShell(QWidget):
             button = QPushButton(caption)
             button.setProperty("role", "nav")
             button.setFlat(True)
-            button.setIcon(self.style().standardIcon(icons[key]))
+            button.setIconSize(QSize(18,18))
+            button.setIcon(_nav_icon(key,"#8e9db0"))
             button.setCheckable(True)
             button.setMinimumHeight(40)
             button.setAccessibleName(title)
@@ -546,7 +564,7 @@ class DashboardShell(QWidget):
         layout.addSpacing(16)
         self.advanced_toggle = QToolButton()
         self.advanced_toggle.setCheckable(True)
-        self.advanced_toggle.setText("Додатково")
+        self.advanced_toggle.setText("Система")
         self.advanced_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.advanced_toggle.setIcon(
             self.style().standardIcon(QStyle.StandardPixmap.SP_DirIcon)
@@ -602,9 +620,16 @@ class DashboardShell(QWidget):
             app.setPalette(palette)
         self.controller.setPalette(palette)
         self.controller.setStyleSheet(STYLE)
+        self._refresh_navigation_icons()
         self.theme_button.setText("Світла тема" if dark else "Темна тема")
         if persist:
             self.controller.settings.setValue("dashboardThemeA8", self.dashboard_theme)
+
+    def _refresh_navigation_icons(self):
+        dark=getattr(self,"dashboard_theme","dark")=="dark"
+        for key,button in self.nav.items():
+            color=("#7ab8ff" if dark else "#286abf") if button.isChecked() else ("#8e9db0" if dark else "#66778d")
+            button.setIcon(_nav_icon(key,color))
 
     def _toggle_dashboard_theme(self) -> None:
         self.apply_dashboard_theme("light" if self.dashboard_theme == "dark" else "dark")
@@ -1009,18 +1034,25 @@ class DashboardShell(QWidget):
             bright=self._argb_brightness.get(ch,255)
             shown=tuple(tuple(round(v*bright/255) for v in rgb) for rgb in colors)
             strip.set_colors(shown)
-            self.overview_rgb_counts[ch].setText(f"{counts[ch-1]} LED" if counts is not None and len(counts)==8 else "— LED")
+            caption=f"{counts[ch-1]} LED" if counts is not None and len(counts)==8 else "— LED"
+            self.overview_rgb_counts[ch].setText(caption)
+            if hasattr(self,"argb_zone_tiles") and ch in self.argb_zone_tiles:
+                self.argb_zone_tiles[ch][1].set_colors(shown)
+                self.argb_zone_counts[ch].setText(caption)
 
     def _reflow_overview_zones(self):
-        for tile,_ in self.overview_rgb_tiles.values():
-            self.overview_rgb_grid.removeWidget(tile)
-            tile.hide()
         visible=[ch for ch in range(1,9) if self.is_channel_installed(ch)]
-        for i,ch in enumerate(visible):
-            tile=self.overview_rgb_tiles[ch][0]
-            self.overview_rgb_grid.addWidget(tile,i//4,i%4)
-            tile.show()
-            self.overview_rgb_buttons[ch].setEnabled(self.is_channel_available(ch))
+        for grid,tiles in ((self.overview_rgb_grid,self.overview_rgb_tiles),
+                           (self.argb_zone_grid,self.argb_zone_tiles)):
+            for tile,_ in tiles.values():
+                grid.removeWidget(tile)
+                tile.hide()
+            for i,ch in enumerate(visible):
+                tile=tiles[ch][0]
+                grid.addWidget(tile,i//4,i%4)
+                tile.show()
+                if grid is self.overview_rgb_grid:
+                    self.overview_rgb_buttons[ch].setEnabled(self.is_channel_available(ch))
 
     def _edit_channel_names(self) -> None:
         if not self.channel_names.edit(self):
@@ -1152,6 +1184,7 @@ class DashboardShell(QWidget):
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._reflow_fan_cards()
+        self._arrange_argb_workspace()
 
     def _update_cooling_health(self) -> None:
         if not self.installed_channel_mask:
@@ -1653,15 +1686,29 @@ class DashboardShell(QWidget):
         )
         layout.setContentsMargins(7, 10, 7, 12)
         layout.setSpacing(8)
-        layout.addWidget(_label("КОЛЬОРИ · ВИБІР ЗОНИ", "sectionLabel"))
+        self._argb_workspace=QGridLayout()
+        self._argb_workspace.setContentsMargins(0,0,0,0)
+        self._argb_workspace.setSpacing(12)
+        self._argb_left=QWidget()
+        self._argb_right=QWidget()
+        left=QVBoxLayout(self._argb_left)
+        right=QVBoxLayout(self._argb_right)
+        for column in (left,right):
+            column.setContentsMargins(0,0,0,0)
+            column.setSpacing(8)
+        self._argb_wide=None
+        layout.addLayout(self._argb_workspace)
+        left.addWidget(_label("ЗОНИ ARGB","sectionLabel"))
 
         # The hidden QComboBox keeps the shared quick-command and scene target.
         # Automatic effect panels retain their own zone controls.
         zone_map = QFrame()
         zone_map.setObjectName("quietCard")
-        map_layout = QHBoxLayout(zone_map)
-        map_layout.setContentsMargins(12, 11, 12, 11)
-        map_layout.setSpacing(7)
+        map_layout = QGridLayout(zone_map)
+        map_layout.setContentsMargins(9,8,9,8)
+        map_layout.setSpacing(6)
+        self.argb_zone_grid=map_layout
+        self.argb_zone_counts={}
         self.argb_zone_tiles: dict[int, tuple[QFrame, QFrame]] = {}
         self.argb_channel_buttons: dict[int, QPushButton] = {}
         self.argb_channel_group = QButtonGroup(self)
@@ -1676,25 +1723,28 @@ class DashboardShell(QWidget):
             pick = QPushButton(f"{ch:02d}")
             pick.setProperty("role", "channelSelect")
             pick.setCheckable(True)
-            pick.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            pick.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             self.argb_channel_group.addButton(pick, ch)
             pick.clicked.connect(
                 lambda _checked=False, channel=ch:
                     self.zone_box.setCurrentIndex(channel - 1)
             )
             cell.addWidget(pick)
-            strip = QFrame()
+            strip = _PixelStrip()
             strip.setObjectName("zonePixels")
             strip.setProperty("selected", False)
-            strip.setFixedHeight(5)
             cell.addWidget(strip)
+            count=_label("— LED","minor")
+            cell.addWidget(count)
+            self.argb_zone_counts[ch]=count
             self.argb_channel_buttons[ch] = pick
             self.argb_zone_tiles[ch] = (tile, strip)
-            map_layout.addWidget(tile, 1)
+            map_layout.addWidget(tile,(ch-1)//4,(ch-1)%4)
+        for col in range(4):map_layout.setColumnStretch(col,1)
         self.argb_zone_map = zone_map
-        layout.addWidget(zone_map)
+        left.addWidget(zone_map)
         self.argb_owner = _label("", "minor", True)
-        layout.addWidget(self.argb_owner)
+        left.addWidget(self.argb_owner)
         case_button = QPushButton("Макет ПК · групи та порядок LED…")
         case_button.clicked.connect(lambda: self.show_page("case"))
         case_actions = QHBoxLayout()
@@ -1702,7 +1752,17 @@ class DashboardShell(QWidget):
         manage = QPushButton("Канали…")
         manage.clicked.connect(self.open_installed_channels)
         case_actions.addWidget(manage)
-        layout.addLayout(case_actions)
+        left.addLayout(case_actions)
+        self.argb_preview_card=QFrame()
+        self.argb_preview_card.setObjectName("quietCard")
+        preview=QVBoxLayout(self.argb_preview_card)
+        preview.setContentsMargins(12,10,12,10)
+        preview.addWidget(_label("Попередній перегляд","labelTitle"))
+        self.argb_draft_strip=_PixelStrip(height=24,pixels=30)
+        preview.addWidget(self.argb_draft_strip)
+        preview.addWidget(_label("Локальна чернетка · не стан фізичних LED","minor",True))
+        left.addWidget(self.argb_preview_card)
+        left.addStretch(1)
 
         select = QFrame()
         select.setObjectName("quietCard")
@@ -1724,7 +1784,7 @@ class DashboardShell(QWidget):
         editor = QHBoxLayout()
         editor.addWidget(self.scene_box, 1)
         self.argb_draft_rotor = FanRotor(draft=True)
-        self.argb_draft_caption = _label("", "minor")
+        self.argb_draft_caption = _label("", "minor", True)
         editor.addWidget(self.argb_draft_rotor)
         editor.addWidget(self.argb_draft_caption)
         control.addLayout(editor)
@@ -1764,7 +1824,7 @@ class DashboardShell(QWidget):
         self.argb_quick_buttons = quick.findChildren(QPushButton)
         self.argb_scene_editor = select
         self.argb_quick_card = quick
-        layout.addWidget(select)
+        right.addWidget(select)
         self._argb_hardware_slot = QVBoxLayout()
         self._argb_hardware_slot.setContentsMargins(0, 0, 0, 0)
         self._argb_hardware_slot.setSpacing(0)
@@ -1775,7 +1835,7 @@ class DashboardShell(QWidget):
         self.argb_effect_panels: dict[str, QWidget] = {}
         self.argb_effect_target_hint = _label("", "minor", True)
         self.argb_effect_target_hint.setTextFormat(Qt.TextFormat.PlainText)
-        layout.addWidget(self.argb_effect_target_hint)
+        right.addWidget(self.argb_effect_target_hint)
         self.scene_box.insertSeparator(self.scene_box.count())
         for key, title, panel in (
             ("native", "Автономні ефекти ESP32", self.native_effects),
@@ -1785,8 +1845,10 @@ class DashboardShell(QWidget):
         ):
             self.scene_box.addItem(title, key)
             self.argb_effect_panels[key] = panel
-            layout.addWidget(panel)
+            right.addWidget(panel)
         self.scene_box.currentIndexChanged.connect(self._argb_effect_changed)
+        right.addStretch(1)
+        self._arrange_argb_workspace()
 
         # Put the active effect immediately under its selector. Hardware
         # setup and quick commands remain available further down the page.
@@ -1845,6 +1907,24 @@ class DashboardShell(QWidget):
         self._refresh_argb_zone_tiles()
         self._add_page("argb", page)
 
+    def _arrange_argb_workspace(self):
+        if not hasattr(self,"_argb_workspace") or not hasattr(self,"argb_effect_panels"):
+            return
+        # Qt native editors sometimes need more width than the HTML controls.
+        # Respect their measured minimum sizes; narrow windows stack the panels.
+        available=min(1280,max(0,self.width()-266))
+        need=self._argb_left.minimumSizeHint().width()+self._argb_right.minimumSizeHint().width()+12
+        wide=available>=max(1050,need)
+        if wide!=self._argb_wide:
+            self._argb_wide=wide
+            for widget in (self._argb_left,self._argb_right):
+                self._argb_workspace.removeWidget(widget)
+            self._argb_workspace.addWidget(self._argb_left,0,0)
+            self._argb_workspace.addWidget(self._argb_right,0 if wide else 1,1 if wide else 0)
+            self._argb_workspace.setColumnStretch(0,5 if wide else 1)
+            self._argb_workspace.setColumnStretch(1,7 if wide else 0)
+        self.argb_preview_card.setVisible(wide and bool(self.installed_channel_mask))
+
     def _refresh_argb_zone_tiles(self) -> None:
         selected = self.zone_box.currentData()
         for ch, (tile, strip) in self.argb_zone_tiles.items():
@@ -1878,7 +1958,9 @@ class DashboardShell(QWidget):
     def _refresh_argb_names(self) -> None:
         for channel, button in self.argb_channel_buttons.items():
             name = self.channel_names.title("ARGB", channel)
-            self.overview_rgb_buttons[channel].setText(self.channel_names.names["ARGB", channel] or f"ARGB {channel:02d}")
+            caption=self.channel_names.names["ARGB",channel] or f"ARGB {channel:02d}"
+            button.setText(caption)
+            self.overview_rgb_buttons[channel].setText(caption)
             self.overview_rgb_buttons[channel].setToolTip(plain_tooltip(name))
             self.overview_rgb_buttons[channel].setAccessibleName(f"Відкрити {name}")
             button.setAccessibleName(f"Вибрати {name}")
@@ -1972,6 +2054,7 @@ class DashboardShell(QWidget):
             self.argb_draft_caption.setText(caption)
         shown = [tuple(round(value * brightness / 255) for value in rgb) for rgb in colors]
         self.argb_draft_rotor.set_strip_preview(shown, animated=animated)
+        self.argb_draft_strip.set_colors(shown)
 
     def _refresh_argb_owner(self) -> None:
         channel = self.zone_box.currentData()
@@ -2278,10 +2361,12 @@ class DashboardShell(QWidget):
         if key in ADVANCED_PAGES and not self.advanced_toggle.isChecked():
             self.advanced_toggle.setChecked(True)
         self.stack.setCurrentIndex(self.page_index[key])
+        if key=="argb":self._arrange_argb_workspace()
         self.setAccessibleDescription(f"Активний розділ: {key}")
         self.stack.widget(self.page_index[key]).verticalScrollBar().setValue(0)
         for name, button in self.nav.items():
             button.setChecked(name == key)
+        self._refresh_navigation_icons()
 
     def open_fan(self, channel: int) -> None:
         if not self.is_channel_available(channel):
@@ -2322,6 +2407,7 @@ class DashboardShell(QWidget):
                         self.argb_scene_target, self.argb_apply_button):
             control.setVisible(bool(family and family.startswith("preset:")))
         self._refresh_argb_draft(time.monotonic())
+        self._arrange_argb_workspace()
 
     def _apply_scene(self) -> None:
         key = self.scene_box.currentData()

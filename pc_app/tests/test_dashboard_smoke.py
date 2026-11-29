@@ -1055,6 +1055,15 @@ class DashboardSmokeTests(unittest.TestCase):
                 self.assertTrue(self.window.grab().save(str(file), "PNG"))
                 self.assertGreater(file.stat().st_size, 10_000)
         self.window.resize(1510, 930)
+        shell=self.window.dashboard
+        shell.apply_dashboard_theme("light",persist=False)
+        shell.show_page("overview")
+        self.app.processEvents()
+        self.assertTrue(self.window.grab().save(str(output/"overview-light.png"),"PNG"))
+        shell.show_page("argb")
+        self.app.processEvents()
+        self.assertTrue(self.window.grab().save(str(output/"argb-light.png"),"PNG"))
+        shell.apply_dashboard_theme("dark",persist=False)
 
     def test_workspaces_are_focused_and_responsive(self):
         shell = self.window.dashboard
@@ -1948,6 +1957,7 @@ class DashboardSmokeTests(unittest.TestCase):
     def test_v3_argb_zone_map_is_read_only_until_apply(self):
         shell = self.window.dashboard
         self.assertEqual(len(shell.argb_zone_tiles), 8)
+        self.assertEqual(shell.argb_zone_grid.itemAtPosition(1,3).widget(),shell.argb_zone_tiles[8][0])
         self.assertTrue(shell.argb_zone_tiles[1][0].property("selected"))
         shell.zone_box.setCurrentIndex(4)
         self.assertFalse(shell.argb_zone_tiles[1][0].property("selected"))
