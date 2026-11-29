@@ -429,6 +429,11 @@ class CaseLayoutPanel(QWidget):
         canvas,canvas_box=_card()
         heading=QHBoxLayout()
         heading.addWidget(_label("Vinga Elegant · mATX","labelTitle"),1)
+        self.preview_draft=QCheckBox("Передперегляд ефекту")
+        self.preview_draft.setChecked(True)
+        self.preview_draft.setToolTip("Локальна симуляція вибраного ефекту на корпусі. Не надсилає команди ESP32.")
+        self.preview_draft.toggled.connect(lambda _: self._preview())
+        heading.addWidget(self.preview_draft)
         canvas_box.addLayout(heading)
         # v34: the case itself is the selector. Keep local view-state
         # controls for existing settings/handlers, not as a visible toolbar.
@@ -476,6 +481,8 @@ class CaseLayoutPanel(QWidget):
         self.identify_status=_label('')
         self.identify_status.hide()
         canvas_box.addWidget(self.identify_status)
+        self.preview_note=_label("Чернетка ефекту · локально")
+        canvas_box.addWidget(self.preview_note)
         left=QWidget()
         self.map_column=left
         left_layout=QVBoxLayout(left);left_layout.setContentsMargins(0,0,0,0);left_layout.setSpacing(10)
@@ -620,12 +627,6 @@ class CaseLayoutPanel(QWidget):
             b=QPushButton(f"Колір {i+1}…");b.clicked.connect(lambda _=False,j=i:self._pick(j))
             self.swatches.append(b);color_row.addWidget(b)
         effect_box.addLayout(form);effect_box.addLayout(color_row)
-        self.preview_draft = QCheckBox("Попередній перегляд чернетки")
-        self.preview_draft.setToolTip("Локальна імітація ефекту; не підтверджує стан LED або ESP32.")
-        self.preview_draft.toggled.connect(lambda _: self._preview())
-        effect_box.addWidget(self.preview_draft)
-        self.preview_note = _label("Кольори останніх відомих команд / кадрів · не вимір LED")
-        effect_box.addWidget(self.preview_note)
         side.addWidget(effects_card)
         self.workspace.addWidget(inspector)
         outer.addLayout(self.workspace)
@@ -652,7 +653,7 @@ class CaseLayoutPanel(QWidget):
         self.select_fan(1,activate=False)
         self.set_group_editor(False)
         self.set_supported(False)
-        self.timer=QTimer(self);self.timer.setInterval(120);self.timer.timeout.connect(self._preview);self.timer.start()
+        self.timer=QTimer(self);self.timer.setInterval(60);self.timer.timeout.connect(self._preview);self.timer.start()
         self.deadline=QTimer(self);self.deadline.setSingleShot(True);self.deadline.timeout.connect(self._timeout)
 
     def mount_individual_editor(self, editor):
@@ -1097,24 +1098,33 @@ class CaseLayoutPanel(QWidget):
             item.setZValue(1);item.setAcceptedMouseButtons(Qt.MouseButton.NoButton);self.links.append(item)
         self._display_order=ch
 
-    def _preview(self):
+    def _preview(self, now=None):
         if not self.isVisible():return
-        counts=self.controller.led_counts or [24]*8
-        frames = {}
-        if self.group_editor_active and self.preview_draft.isChecked():
-            try:frames=preview_group(self._effective_group(),self.data["positions"],counts,time.monotonic())
-            except (ValueError,IndexError):frames={}
-        self.preview_note.setText("Чернетка ефекту · не стан ESP32" if self.preview_draft.isChecked()
-                                  else "Кольори останніх відомих команд / кадрів · не вимір LED")
+        if now is None:now=time.monotonic()
+        counts=self.controller.led_counts
+        if counts is None or len(counts)!=8:counts=[24]*8
         shell=getattr(self.controller,"dashboard",None)
+        frames={}
+        caption="Останні відомі команди / кадри · не вимір LED"
+        if self.preview_draft.isChecked():
+            if self.group_editor_active:
+                caption="Чернетка групи · локально, без запису в ESP32"
+                try:frames=preview_group(self._effective_group(),self.data["positions"],counts,now)
+                except (ValueError,IndexError):frames={}
+                if not frames:caption="Чернетка групи · немає доступних каналів"
+            elif shell is not None:
+                frames,note=shell.case_argb_draft_frames(now,counts)
+                caption=note+" · без запису в ESP32"
+        if self.preview_note.text()!=caption:self.preview_note.setText(caption)
         for ch,fan in self.fans.items():
-            if fan.isVisible():
-                known_available = bool(shell and shell.is_connected and not shell._demo
-                                       and (self.mask & self.installed_mask) & (1 << (ch-1)))
-                colors=shell._argb_colors.get(ch,()) if known_available else ()
-                brightness=shell._argb_brightness.get(ch,255) if known_available else 255
-                known=[tuple(round(v*brightness/255) for v in rgb) for rgb in colors]
-                fan.preview=frames.get(ch,known)
+            available=bool((self.mask & self.installed_mask) & (1 << (ch-1)))
+            known_available=bool(shell and shell.is_connected and not shell._demo and available)
+            colors=shell._argb_colors.get(ch,()) if known_available else ()
+            brightness=shell._argb_brightness.get(ch,255) if known_available else 255
+            known=[tuple(round(v*brightness/255) for v in rgb) for rgb in colors]
+            shown=frames.get(ch,known) if available else []
+            if fan.preview!=shown:
+                fan.preview=shown
                 fan.update()
         self._update_inspector()
 

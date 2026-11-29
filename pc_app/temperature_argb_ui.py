@@ -267,6 +267,21 @@ class TemperatureArgbPanel(QGroupBox):
             self.gradient_status.setText(text)
             self.gradient.setAccessibleDescription(text)
 
+    def preview_color(self, ch: int, now: float):
+        """Read-only draft color for an arbitrary zone on the case map."""
+        if not self._available(ch) or not self.connected:
+            return None
+        if self.lows[ch].value() >= self.highs[ch].value():
+            return None
+        try:
+            cfg=self._edited_config(ch)
+        except ValueError:
+            return None
+        palette=self.palettes.get(ch) if self.palette_supported else None
+        return zone_color(cfg,self.controller.temperatures,
+                          fresh=now-self.controller.last_temperature_sample_at<=TEMPERATURE_SAMPLE_TTL,
+                          palette=palette)
+
     def _available(self, ch: int) -> bool:
         return bool(self._channel_mask & (1 << (ch - 1)))
 

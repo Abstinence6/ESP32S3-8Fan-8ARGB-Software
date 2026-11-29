@@ -596,6 +596,58 @@ class DashboardSmokeTests(unittest.TestCase):
         finally:
             restarted.close()
 
+    def test_case_effect_preview_follows_target_and_local_draft(self):
+        from unittest.mock import patch
+        from case_layout import preview_group
+        shell=self.window.dashboard
+        case=shell.case_layout
+        self.window.show()
+        shell.show_page("argb")
+        self.app.processEvents()
+        with patch.object(self.window,"send") as send, patch.object(self.window,"queue_rgb") as queue:
+            case.select_fan(1)
+            self.assertTrue(case.preview_draft.isChecked())
+            shell.scene_box.setCurrentIndex(shell.scene_box.findData("static"))
+            shell.static_color=(100,200,40)
+            shell.static_brightness.setValue(128)
+            case._preview(1.0)
+            self.assertEqual(case.fans[1].preview,[(50,100,20)])
+            self.assertFalse(case.fans[3].preview)
+            shell.scope_all.setChecked(True)
+            case._preview(1.0)
+            self.assertEqual(case.fans[3].preview,[(50,100,20)])
+            shell.scope_one.setChecked(True)
+            case._preview(1.0)
+            self.assertFalse(case.fans[3].preview)
+            shell.scene_box.setCurrentText("Wave")
+            case._preview(1.0)
+            first=list(case.fans[1].preview)
+            case._preview(1.8)
+            self.assertNotEqual(first,case.fans[1].preview)
+            case.data["groups"][0].update(channels=[1,3],mode=7,bright=180)
+            case._load()
+            case.edit_group(1)
+            case._preview(2.0)
+            expected=preview_group(case._effective_group(),case.data["positions"],self.window.led_counts or [24]*8,2.0)
+            self.assertEqual(case.fans[1].preview,expected[1])
+            self.assertEqual(case.fans[3].preview,expected[3])
+            shell.set_argb_installed_mask(251)
+            case._preview(2.0)
+            self.assertFalse(case.fans[3].preview)
+            case.preview_draft.setChecked(False)
+            case._preview(2.0)
+            self.assertFalse(case.fans[1].preview)
+            self.assertIn("не вимір LED",case.preview_note.text())
+            case.preview_draft.setChecked(True)
+            case.select_fan(1)
+            case._preview(2.0)
+            self.assertFalse(case.group_editor_active)
+            self.assertTrue(case.fans[1].preview)
+            self.assertFalse(case.fans[3].preview)
+            self.assertFalse(shell._argb_colors)
+            send.assert_not_called()
+            queue.assert_not_called()
+
     def test_argb_draft_blades_never_touch_overview_or_transport(self):
         from unittest.mock import patch
         from PySide6.QtGui import QColor

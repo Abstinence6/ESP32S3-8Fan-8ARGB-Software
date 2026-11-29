@@ -2354,6 +2354,7 @@ class DashboardShell(QWidget):
             self.argb_unavailable_hint.setText(caption+' Вибери інший канал на корпусі або відкрий налаштування каналів.')
         self._argb_left.hide()
         self.case_layout._arrange_workspace()
+        self.case_layout._preview()
 
     def _case_channel_selected(self,ch):
         # The case can also contain FAN-only positions. Never leave the
@@ -2514,8 +2515,10 @@ class DashboardShell(QWidget):
     def note_argb_frame(self, channel: int, source: str) -> None:
         self.note_argb_request(channel, f"{source} · кадр у черзі", ARGB_FRAME_TTL)
 
-    def _refresh_argb_draft(self, now: float) -> None:
-        channel = self.zone_box.currentData()
+    def _argb_draft_sample(self, now: float, *, count=5, channel=None, on_case=False):
+        """Render unsent editor settings. Never touch transport/readback caches."""
+        if channel is None:
+            channel=self.zone_box.currentData()
         key = self.scene_box.currentData() or ""
         colors, brightness, animated = (), 255, False
         caption = "Чернетка · локально"
@@ -2530,31 +2533,67 @@ class DashboardShell(QWidget):
             if preset.get("mode") == "solid":
                 colors = (tuple(preset["rgb"]),)
             elif preset.get("mode") == "rainbow":
-                colors, animated = ARGB_RAINBOW, True
+                if on_case:
+                    frame=render_effect("Rainbow drift",count,now,(255,0,0),(0,0,255),brightness,1.0)
+                    colors=tuple(tuple(frame[i:i+3]) for i in range(0,len(frame),3))
+                    brightness=255
+                else:
+                    colors, animated = ARGB_RAINBOW, True
             elif preset.get("mode") == "off":
                 colors = ((0, 0, 0),)
         elif key.startswith("native:"):
             panel = self.native_effects
-            # Five visual blade samples, not LED count or ESP32 pixel output.
+            # The inspector samples five blades; the case samples the
+            # configured number of LEDs, still a desktop approximation.
             primary, secondary = panel.colors
-            frame = render_effect(panel.mode.currentText(), 5, now, primary, secondary,
+            frame = render_effect(panel.mode.currentText(), count, now, primary, secondary,
                                   panel.brightness.value(), panel.speed.value() / 5)
             colors = tuple(tuple(frame[i:i + 3]) for i in range(0, len(frame), 3))
             if panel.direction.isChecked():
                 colors = colors[::-1]
         elif key == "temperature":
-            color = self.temperature_argb.draft_color
+            color = (self.temperature_argb.preview_color(channel,now) if on_case
+                     else self.temperature_argb.draft_color)
             if color is not None:
                 colors = (color,)
+            elif on_case:
+                caption="Чернетка · немає температури"
         elif key in ("sensors", "audio"):
             panel = self.argb_effect_panels[key]
             colors, brightness = panel.colors, panel.brightness.value()
             caption = "Чернетка · зразок палітри"
-        if self.argb_draft_caption.text() != caption:
-            self.argb_draft_caption.setText(caption)
+        elif key=="studio":
+            panel=self.studio
+            frame=render_effect(panel.mode.currentText(),count,now,*panel.colors,
+                                panel.brightness.value(),panel.speed.value()/50.0)
+            colors=tuple(tuple(frame[i:i+3]) for i in range(0,len(frame),3))
         shown = [tuple(round(value * brightness / 255) for value in rgb) for rgb in colors]
-        self.argb_draft_rotor.set_strip_preview(shown, animated=animated)
+        return shown,animated,caption
+
+    def _refresh_argb_draft(self, now: float) -> None:
+        shown,animated,caption=self._argb_draft_sample(now)
+        if self.argb_draft_caption.text()!=caption:
+            self.argb_draft_caption.setText(caption)
+        self.argb_draft_rotor.set_strip_preview(shown,animated=animated)
         self.argb_draft_strip.set_colors(shown)
+
+    def case_argb_draft_frames(self, now: float, counts):
+        """Local ring colors for the current effect and its explicit target."""
+        channel=self.zone_box.currentData()
+        if not self.is_argb_available(channel):
+            return {}, "Чернетка · зона недоступна"
+        frames={}
+        caption="Чернетка · локально"
+        for ch in self.argb_targets(self.scope_all.isChecked()):
+            count=max(1,min(170,int(counts[ch-1])))
+            try:
+                colors,_,note=self._argb_draft_sample(now,count=count,channel=ch,on_case=True)
+            except (ValueError,IndexError):
+                colors,note=[], "Чернетка · некоректні параметри"
+            frames[ch]=colors
+            if ch==channel:
+                caption=note
+        return frames,caption
 
     def _refresh_argb_owner(self) -> None:
         channel = self.zone_box.currentData()
@@ -3101,6 +3140,7 @@ class DashboardShell(QWidget):
         self.temperature_argb._update_buttons()
         self._refresh_argb_draft(time.monotonic())
         self._arrange_argb_workspace()
+        if hasattr(self,"case_layout"):self.case_layout._preview()
 
     def _apply_scene(self) -> None:
         key = self.scene_box.currentData()
