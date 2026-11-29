@@ -2493,8 +2493,29 @@ class DashboardSmokeTests(unittest.TestCase):
         shell.show_page("sensors")
         self.window.handle_line("HTEMP ENABLED=1 VALID=0")
         self.app.processEvents()
-        self.assertFalse(shell.hardware_sensor.findChildren(QComboBox))
-        self.assertTrue(shell.hardware_sensor.rescan.isVisible())
+        # Global sensor hardware may expose an ADC GPIO selector, but
+        # per-FAN mode and probe mapping must remain in the FAN editor.
+        panel = shell.hardware_sensor
+        self.assertEqual(panel.findChildren(QComboBox), [panel.ntc_gpio])
+        self.assertTrue(panel.ntc_box.isAncestorOf(panel.ntc_gpio))
+        self.assertTrue(panel.ntc_box.isHidden())
+        self.assertFalse(panel.ntc_gpio.isVisible())
+        self.assertTrue(panel.rescan.isVisible())
+
+        # New firmware exposes the global NTC editor; the per-FAN controls
+        # must still belong to the dedicated source dialog, not this panel.
+        self.window.handle_line(
+            "FW VERSION=13 SERIAL=8 DC_READY=1 NTC_NVS=1 DS18B20=1"
+        )
+        self.app.processEvents()
+        self.assertTrue(panel.ntc_box.isVisible())
+        self.assertTrue(panel.ntc_gpio.isVisible())
+        self.assertEqual(panel.findChildren(QComboBox), [panel.ntc_gpio])
+        dialog = shell.temperature_source_dialog
+        self.assertTrue(dialog.isAncestorOf(dialog.mode))
+        self.assertTrue(dialog.isAncestorOf(dialog.probe_box))
+        self.assertFalse(panel.isAncestorOf(dialog.mode))
+        self.assertFalse(panel.isAncestorOf(dialog.probe_box))
 
         shell.show_page("fans")
         self.app.processEvents()
