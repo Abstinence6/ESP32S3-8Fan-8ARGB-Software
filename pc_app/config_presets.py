@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import json
 
+try:
+    from .profiles import PRESETS
+except ImportError:
+    from profiles import PRESETS
+
 VERSION = 1
-FAN_CURVES = {
-    "Silent": [[15, 20], [40, 20], [55, 30], [75, 75], [100, 100]],
-    "Balanced": [[25, 35], [35, 45], [50, 65], [65, 85], [80, 100]],
-    "Performance": [[25, 45], [35, 55], [45, 75], [55, 95], [70, 100]],
-}
+FAN_CURVES = {name: [list(point) for point in curve] for name, curve in PRESETS.items()}
 RGB_SCENES = {
     "Off": {"mode": "off"},
     "Static warm": {"mode": "solid", "rgb": [255, 110, 30], "brightness": 64},

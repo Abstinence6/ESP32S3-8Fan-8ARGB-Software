@@ -281,7 +281,8 @@ class FanArgbWindow(QMainWindow):
         profile_label = QLabel("Профіль:")
         profile_row.addWidget(profile_label)
         self.profile_box = QComboBox()
-        self.profile_box.addItems(["Silent", "Balanced", "Performance", "Custom"])
+        self.profile_box.addItems([*PRESETS, "Custom"])
+        self.profile_box.setCurrentText("Balanced")
         profile_label.setBuddy(self.profile_box)
         profile_row.addWidget(self.profile_box, 1)
         apply_profile = QPushButton("Записати в ESP32")
@@ -1617,7 +1618,7 @@ class FanArgbWindow(QMainWindow):
         show_action.triggered.connect(self._restore_from_tray)
         menu.addAction(show_action)
         menu.addSeparator()
-        for preset in ("Silent", "Balanced", "Performance"):
+        for preset in PRESETS:
             action = QAction(f"Профіль: {preset}", self)
             action.triggered.connect(lambda _=False, name=preset: self._tray_profile(name))
             menu.addAction(action)
@@ -2165,9 +2166,7 @@ class FanArgbWindow(QMainWindow):
 
     def apply_fan_quick_preset(self, channel: int, preset: str) -> None:
         """One explicit, independently confirmed, NVS-backed fan profile change."""
-        if not 1 <= channel <= 8 or preset not in (
-            "Silent", "Default", "Maximum", "Custom"
-        ):
+        if not 1 <= channel <= 8 or preset not in (*PRESETS, "Default", "Custom"):
             return
         if not self.port or not self.dashboard._channel_mask_known:
             QMessageBox.information(
@@ -2181,12 +2180,10 @@ class FanArgbWindow(QMainWindow):
                 f"FAN {channel:02d} вимкнено у конфігурації цієї плати."
             )
             return
-        if preset == "Silent":
-            curve = list(PRESETS["Silent"])
+        if preset in PRESETS:
+            curve = list(PRESETS[preset])
         elif preset == "Default":
             curve = list(DEFAULT_CURVE)
-        elif preset == "Maximum":
-            curve = [(25, 100), (35, 100), (50, 100), (65, 100), (80, 100)]
         else:
             try:
                 stored = json.loads(str(self.settings.value("customCurves", "[]")))

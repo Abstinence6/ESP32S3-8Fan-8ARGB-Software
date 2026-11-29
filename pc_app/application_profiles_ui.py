@@ -6,8 +6,10 @@ from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel,
     QFileDialog, QMessageBox)
 try:
     from .application_profiles import AppRule, dumps, loads
+    from .profiles import PRESETS
 except ImportError:
     from application_profiles import AppRule, dumps, loads
+    from profiles import PRESETS
 
 class ApplicationProfilesDialog(QDialog):
     def __init__(self, settings, changed, parent=None):
@@ -39,7 +41,8 @@ class ApplicationProfilesDialog(QDialog):
         box.addLayout(row)
         row2 = QHBoxLayout()
         self.profile = QComboBox()
-        self.profile.addItems(("Silent","Balanced","Performance"))
+        self.profile.addItems(list(PRESETS))
+        self.profile.setCurrentText("Balanced")
         row2.addWidget(self.profile)
         self.priority = QSpinBox()
         self.priority.setRange(0,100)

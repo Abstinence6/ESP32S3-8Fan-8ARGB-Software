@@ -9,7 +9,9 @@ except ImportError:
     from native_effects_protocol import MODES
     from argb_effects import render_effect
 
-LAYOUTS = ("Віртуальна стрічка", "Дзеркально", "Зсув фази", "Послідовно",
+# Keep the wire/NVS layout IDs unchanged. Strip (0) is continuous per-pixel
+# sequencing; Sequential (3) intentionally uses one sample per whole ring.
+LAYOUTS = ("Послідовно", "Паралельно", "Зсув фази", "По кільцях",
            "Парні / непарні", "Назустріч", "Від центру", "До центру")
 KEY = "caseLayoutV1"
 INSTALLED_KEY = "installedChannelMaskV1"

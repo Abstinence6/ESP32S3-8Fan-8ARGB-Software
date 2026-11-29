@@ -6,8 +6,10 @@ except ImportError:
     from fan_groups import FanGroup, command, dumps, loads, validate
 try:
     from .fan_groups import profile_commands
+    from .profiles import PRESETS
 except ImportError:
     from fan_groups import profile_commands
+    from profiles import PRESETS
 import time
 import pyqtgraph as pg
 from PySide6.QtCore import Qt
@@ -318,8 +320,8 @@ class FanGroupsDialog(QDialog):
     def _profile(self):
         group = self._chosen()
         if group is None: return
-        name,ok = QInputDialog.getItem(self,"Профіль групи","Крива:",[
-            "Silent","Balanced","Performance"],1,False)
+        name,ok = QInputDialog.getItem(self,"Профіль групи","Крива:",list(PRESETS),
+            list(PRESETS).index("Balanced"),False)
         if not ok: return
         answer = QMessageBox.question(
             self, "Збереження кривих",

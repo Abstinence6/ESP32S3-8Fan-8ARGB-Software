@@ -10,6 +10,35 @@ class CaseLayoutTests(unittest.TestCase):
         self.assertEqual(cmd[-6],"90")
         self.assertEqual(set(preview_group(g,d["positions"],[12]*8,1.0)),{3,1,5})
         with self.assertRaises(ValueError):group_command(1,g,d["positions"],1)
+    def test_sequential_layout_uses_contiguous_pixel_positions(self):
+        from pc_app.case_layout import LAYOUTS
+        from pc_app.argb_effects import render_effect
+        self.assertEqual(LAYOUTS[0], "Послідовно")
+        self.assertEqual(LAYOUTS[3], "По кільцях")
+        d = loads("")
+        g = d["groups"][0]
+        g.update(channels=[6, 3, 7], layout=0, mode=1, bright=255,
+                 gap=3, reverse=4, primary=[0, 10, 50], secondary=[255, 200, 0])
+        d["positions"][5][2] = 90
+        counts = [12, 12, 24, 12, 12, 12, 36, 12]
+        seconds = 1.0
+        pixels = preview_group(g, d["positions"], counts, seconds)
+        total = 12 + 24 + 36 + 6
+        raw = render_effect("Gradient", total, seconds, tuple(g["primary"]),
+                            tuple(g["secondary"]), 255, g["speed"]/5, virtual=True)
+        indices = {6: [(i + 3) % 12 for i in range(12)],
+                   3: [15 + 23 - 2*i for i in range(12)],
+                   7: [42 + 3*i for i in range(12)]}
+        for channel, positions in indices.items():
+            self.assertEqual(pixels[channel],
+                             [tuple(raw[3*p:3*p+3]) for p in positions])
+        g["direction"] = 1
+        flipped = preview_group(g, d["positions"], counts, seconds)
+        for channel, positions in indices.items():
+            self.assertEqual(flipped[channel],
+                             [tuple(raw[3*(total-1-p):3*(total-p)]) for p in positions])
+        self.assertEqual(group_command(2, g, d["positions"]).split()[3], "0")
+
     def test_duplicate_and_bad_rotation_rejected(self):
         d=loads("");d["groups"][0]["channels"]=[1,1]
         with self.assertRaises(ValueError):dumps(d)

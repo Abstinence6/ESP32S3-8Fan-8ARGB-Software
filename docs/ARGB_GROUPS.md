@@ -13,8 +13,12 @@ current limit and fault overlays always take precedence.
 
 Eight group slots; a physical channel cannot belong to two active groups.
 Group configuration uses real LED counts, including unequal lengths. Modes:
-virtual strip, mirror, phase offset, sequential, alternate, opposite, center-out,
-edge-in. Independent FX IDs 1–4 remain unchanged; IDs 5–18 add Comet, Scanner,
+continuous per-pixel strip ("Послідовно", wire ID 0), parallel ("Паралельно",
+ID 1), phase offset (ID 2), ring-level sequence ("По кільцях", ID 3),
+alternate, opposite, center-out, edge-in. Existing wire and NVS IDs are unchanged.
+In the continuous mode, each LED receives a distinct virtual index in the
+user-defined channel order, including unequal LED counts, gaps, ring rotation,
+per-channel reverse and whole-chain direction. Independent FX IDs 1–4 remain unchanged; IDs 5–18 add Comet, Scanner,
 Rainbow drift, Plasma, Fire, Sparkle, Rain, Gradient flow, Ripple, Starfield,
 Color wipe, Lava, Aurora and Noise. Group fade duration 0–10000 ms blends old
 and new RGB before the safety overlay and global current limiter.
