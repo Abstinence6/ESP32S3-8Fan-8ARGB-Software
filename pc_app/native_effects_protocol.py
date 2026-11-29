@@ -2,7 +2,7 @@
 from __future__ import annotations
 from dataclasses import dataclass
 
-MODES = ("Gradient", "Wave", "Breathe", "Chase")
+MODES = ("Gradient", "Wave", "Breathe", "Chase", "Comet", "Scanner", "Rainbow drift", "Plasma", "Fire", "Sparkle", "Rain", "Gradient flow", "Ripple", "Starfield", "Color wipe", "Lava", "Aurora", "Noise")
 
 @dataclass(frozen=True)
 class EffectState:
@@ -18,7 +18,7 @@ class EffectState:
 
 def make_fx_set(channel, mode, primary, secondary, speed, brightness, direction):
     if (type(channel) is not int or not 1 <= channel <= 8 or
-        type(mode) is not int or not 1 <= mode <= 4 or
+        type(mode) is not int or not 1 <= mode <= len(MODES) or
         type(speed) is not int or not 1 <= speed <= 10 or
         type(brightness) is not int or not 0 <= brightness <= 255 or
         type(direction) is not int or direction not in (0,1) or

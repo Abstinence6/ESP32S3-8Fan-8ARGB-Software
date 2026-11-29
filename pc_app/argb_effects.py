@@ -7,7 +7,11 @@ from __future__ import annotations
 import math
 
 
-MODES = ("Gradient", "Wave", "Breathe", "Chase", "Static")
+try:
+    from .native_effects_protocol import MODES as NATIVE_MODES
+except ImportError:
+    from native_effects_protocol import MODES as NATIVE_MODES
+MODES = (*NATIVE_MODES, "Static")
 
 
 def render_effect(
@@ -40,9 +44,28 @@ def render_effect(
         elif mode == "Breathe":
             blend = pos
             opacity = 0.12 + 0.88 * (0.5 + 0.5 * math.sin(seconds * speed * 2))
-        else:  # Chase: avoid more than 25% at a time, gentle falloff
+        elif mode == "Rainbow drift":
+            for k in range(3):
+                out.append(round(brightness * (0.5+0.5*math.sin(seconds*speed+pos*math.tau+k*math.tau/3))))
+            continue
+        elif mode in ("Plasma","Fire","Sparkle","Rain","Gradient flow","Ripple","Starfield","Color wipe","Lava","Aurora","Noise"):
+            tick = int(seconds*speed*25)
+            noise = ((i*1103515245 + (tick//8)*2654435761) >> 17 & 255)/255
+            blend, opacity = wave, 1.0
+            if mode == "Plasma": blend=(wave+0.5+0.5*math.sin(seconds*speed+pos*19))/2
+            elif mode == "Fire": blend=(wave+noise)/2; opacity=.45+.55*blend
+            elif mode in ("Sparkle","Starfield"): blend=noise; opacity=1 if noise>(.95 if mode=="Starfield" else .85) else .05
+            elif mode == "Rain": opacity=1 if math.sin(pos*44-seconds*speed*8)>.75 else .07
+            elif mode == "Ripple": blend=.5+.5*math.sin(abs(pos-.5)*24-seconds*speed*4)
+            elif mode == "Color wipe": blend=float(pos>wave)
+            elif mode == "Lava": blend=.5+.5*math.sin(pos*13+seconds*speed+wave)
+            elif mode == "Aurora": opacity=.3+.7*wave
+            elif mode == "Noise": blend=noise
+        else:  # Chase, Comet and Scanner
             head = (seconds * speed * 0.2) % 1.0
             delta = min(abs(pos - head), 1.0 - abs(pos - head))
+            if mode == "Comet": delta = (head-pos)%1.0
+            elif mode == "Scanner": delta = abs(pos-(.5+.5*math.sin(seconds*speed*2)))
             blend = 0
             opacity = max(0.0, 1.0 - delta * 5.0)
         for a, b in zip(primary, secondary):

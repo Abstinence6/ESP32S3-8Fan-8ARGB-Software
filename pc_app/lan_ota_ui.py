@@ -148,10 +148,10 @@ class OtaDialog(QDialog):
         self.panel.flash_button.setEnabled(False)
         self.status.setText("OTA: перевірка і передавання…")
         self.panel.worker = OtaWorker(ip, key, None if rollback else self.path, self.panel)
-        self.panel.worker.outcome.connect(self.done)
+        self.panel.worker.outcome.connect(self._ota_finished)
         self.panel.worker.start()
 
-    def done(self, ok, message):
+    def _ota_finished(self, ok, message):
         self.upload.setEnabled(True)
         self.rollback.setEnabled(True)
         self.panel.flash_button.setEnabled(True)

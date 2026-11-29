@@ -51,6 +51,8 @@ class SerialTransmitter:
         words = command.upper().split()
         if not words:
             return ()
+        if words[0] == "FXGROUP" and len(words) > 1 and words[1] in ("SET","START","STOP"):
+            return tuple(range(1,9))
         if words[0] in ("ALLLED", "ALLOFF"):
             return tuple(range(1, 9))
         if words[0] == "PROFILE" and len(words) >= 2 and words[1] in ("SELECT", "CLEAR"):

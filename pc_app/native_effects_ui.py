@@ -16,6 +16,7 @@ class NativeEffectsPanel(QGroupBox):
         super().__init__("Автономні ефекти ESP32")
         self.controller = controller
         self.supported = False
+        self.max_mode = 4
         self._channel = 1
         self._channel_available = True
         self._drafts = {}
@@ -101,6 +102,11 @@ class NativeEffectsPanel(QGroupBox):
         self.direction.setChecked(direction)
         self.boot.setChecked(boot)
 
+    def set_max_mode(self, value: int):
+        self.max_mode = max(4,min(len(MODES),value))
+        for i in range(self.mode.count()):
+            self.mode.model().item(i).setEnabled(i < self.max_mode)
+
     def set_supported(self, value: bool):
         if self.supported and not value:
             self._remember_draft()
@@ -138,6 +144,9 @@ class NativeEffectsPanel(QGroupBox):
 
     def preview(self):
         if not self._ready():
+            return False
+        if self.mode.currentIndex() >= self.max_mode:
+            self.status.setText("Цей ефект потребує нової прошивки")
             return False
         try:
             cmd = make_fx_set(self._channel,self.mode.currentIndex()+1,
