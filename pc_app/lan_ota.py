@@ -65,8 +65,12 @@ def _request(ip: str, method: str, path: str, body: bytes | None = None, headers
         if len(result) > 512 or response.status != 200:
             raise ValueError(f"OTA HTTP {response.status}: {result[:200].decode('ascii', 'replace')}")
         return result
+    except ConnectionRefusedError as exc:
+        raise ValueError(f"OTA {ip}:{PORT}: з'єднання відхилено; перевір OTA? та ENABLED") from exc
+    except TimeoutError as exc:
+        raise ValueError(f"OTA {ip}:{PORT}: тайм-аут; перевір доступність порту та стан ESP32") from exc
     except (OSError, http.client.HTTPException) as exc:
-        raise ValueError("З'єднання OTA втрачено; перевір стан ESP32 перед повтором") from exc
+        raise ValueError(f"OTA {ip}:{PORT}: {type(exc).__name__}; перевір стан ESP32 перед повтором") from exc
     finally:
         conn.close()
 
@@ -74,8 +78,10 @@ def _request(ip: str, method: str, path: str, body: bytes | None = None, headers
 def perform(ip: str, key: str, path: str | None, *, request=_request) -> str:
     ip = address(ip)
     secret = key_bytes(key)
+    # Preserve transport/HTTP errors instead of reporting them as bad API JSON.
+    response = request(ip, "GET", "/ota/challenge")
     try:
-        challenge = json.loads(request(ip, "GET", "/ota/challenge"))
+        challenge = json.loads(response)
         nonce, target, limit = challenge["nonce"], challenge["target"], challenge["max"]
         if not HEX.fullmatch(nonce) or target not in TARGETS or type(limit) is not int or limit < 1024:
             raise ValueError("Некоректна відповідь OTA")

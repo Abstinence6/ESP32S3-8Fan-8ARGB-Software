@@ -1778,6 +1778,16 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertEqual(settings.ip.text(),"192.168.1.9")
             self.assertIn("без ключа",settings.status.text())
 
+    def test_ota_status_is_logged_without_dialog(self):
+        from unittest.mock import patch
+        panel = self.window.dashboard.maintenance_panel
+        self.assertIsNone(panel.ota_dialog)
+        response = "OTA READY=1 ENABLED=0 TARGET=FANARGB-OTA-V1:N16R8-PROTO2-DC IP=192.168.1.9 PORT=8765 ACTIVE=65536"
+        with patch.object(self.window, "log") as log:
+            self.window.handle_line(response)
+            log.assert_any_call(response)
+        self.assertEqual(panel.ota_active_offset, 65536)
+
     def test_ota_dialog_prepares_without_manual_key_and_stores_only_after_ack(self):
         from types import SimpleNamespace
         from unittest.mock import patch

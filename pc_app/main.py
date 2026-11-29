@@ -708,7 +708,7 @@ class FanArgbWindow(QMainWindow):
         self.statusBar().showMessage(f"{port_name} відкрито; очікуємо відповідь ESP32")
         self.log(
             f"Підключено до {port_name} "
-            f"({'LAN HMAC' if lan else 'через агента' if using_agent else 'COM напряму'})"
+            f"({'LAN без ключа' if lan else 'через агента' if using_agent else 'COM напряму'})"
         )
         if not lan and (not quiet or self.recovery.identity is None):
             # Identity is recorded only after an explicit user-selected port.
@@ -954,6 +954,8 @@ class FanArgbWindow(QMainWindow):
             if self._lan_dialog is not None:self._lan_dialog.handle_line(line)
             return
         if line.startswith("OTA ") or line.startswith("ERR OTA") or line == "OK OTA_KEY":
+            # Keep status/ack visible in Logs even when the OTA dialog is closed.
+            self.log(line)
             panel = self.dashboard.maintenance_panel
             panel.handle_ota_line(line)
             return

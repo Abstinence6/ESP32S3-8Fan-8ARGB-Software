@@ -40,6 +40,22 @@ class LanOtaTests(unittest.TestCase):
                 address(ip)
         self.assertEqual(address("192.168.1.4"), "192.168.1.4")
 
+    def test_challenge_transport_error_is_not_hidden(self):
+        from unittest.mock import Mock
+        for message in ("OTA HTTP 404: NOT_FOUND", "OTA 192.168.1.4:8765: з'єднання відхилено"):
+            request = Mock(side_effect=ValueError(message))
+            with self.assertRaises(ValueError) as error:
+                perform("192.168.1.4", "12"*32, "firmware.bin", request=request)
+            self.assertEqual(str(error.exception), message)
+            request.assert_called_once_with("192.168.1.4", "GET", "/ota/challenge")
+
+    def test_invalid_challenge_still_rejected_before_upload(self):
+        from unittest.mock import Mock
+        request = Mock(return_value=b"not JSON")
+        with self.assertRaisesRegex(ValueError, "сумісний OTA API"):
+            perform("192.168.1.4", "12"*32, "firmware.bin", request=request)
+        request.assert_called_once()
+
     def test_only_authenticated_exact_application_is_sent(self):
         calls = []
         image = b"app"
