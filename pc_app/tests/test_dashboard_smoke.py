@@ -1865,6 +1865,35 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertNotIn(2,shell.argb_targets(True))
             send.assert_not_called()
 
+    def test_channel_table_readback_and_batch_save_verify_each_channel(self):
+        from unittest.mock import patch, call
+        from PySide6.QtWidgets import QMessageBox
+        shell=self.window.dashboard
+        panel=shell.device_settings
+        shell.set_connected(True,"COM5")
+        panel.version=13
+        panel.serial_version=8
+        panel.sync_installed_channels(255,255,shell.channel_names)
+        panel.on_fan_config("CONFIG 2 TYPE=3 PPR=2 CRIT=90 STALL=0")
+        panel.on_fan_config("CONFIG 7 TYPE=3 PPR=2 CRIT=90 STALL=0")
+        row=panel.channel_rows["FAN"][2]
+        self.assertEqual(row["ppr"].value(),2)
+        row["ppr"].setValue(4)
+        panel.channel_rows["FAN"][7]["crit"].setValue(95)
+        with patch.object(self.window,"send",return_value=True) as send, patch.object(QMessageBox,"question",return_value=QMessageBox.StandardButton.Yes):
+            panel._save_channel_rows("FAN")
+            send.assert_called_once_with("FANCFG 2 4 90 0")
+            panel.handle_line("OK FANCFG_SAVED")
+            send.assert_any_call("CONFIG 2")
+            self.assertFalse(any(c.args[0].startswith("FANCFG 7") for c in send.call_args_list))
+            panel.on_fan_config("CONFIG 2 TYPE=3 PPR=4 CRIT=90 STALL=0")
+            self.app.processEvents()
+            send.assert_any_call("FANCFG 7 2 95 0")
+            panel.handle_line("OK FANCFG_SAVED")
+            panel.on_fan_config("CONFIG 7 TYPE=3 PPR=2 CRIT=90 STALL=0")
+            self.assertIsNone(panel._row_batch_kind)
+            self.assertIn("зупинено",panel.channel_batch_status["FAN"].text())
+
     def test_brightness_widgets_show_percent_and_preserve_wire_value(self):
         from brightness_widgets import BrightnessSlider
         shell = self.window.dashboard

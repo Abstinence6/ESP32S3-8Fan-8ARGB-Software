@@ -19,7 +19,7 @@ except ImportError:
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
-    QLineEdit, QMessageBox, QPushButton, QSpinBox, QVBoxLayout, QWidget, QTabWidget, QSizePolicy, QFrame, QStackedWidget, QGridLayout,
+    QLineEdit, QMessageBox, QPushButton, QSpinBox, QVBoxLayout, QWidget, QTabWidget, QSizePolicy, QFrame, QStackedWidget, QGridLayout, QScrollArea,
 )
 
 try:
@@ -390,16 +390,30 @@ class DeviceSettingsPanel(QWidget):
         rgb_layout=QVBoxLayout(self.rgb_channel_page)
         rgb_layout.setContentsMargins(12,12,12,12)
         self.channel_row_buttons=[]
+        self.channel_rows={"FAN":{},"ARGB":{}}
+        self.channel_save_buttons={}
+        self.channel_read_buttons={}
+        self.channel_batch_status={}
+        self._row_batch=deque()
+        self._row_batch_kind=None
+        self._row_refresh=set()
         for kind,target,checks,statuses in (
                 ("FAN",channel_layout,self.channel_checks,self.output_status),
                 ("ARGB",rgb_layout,self.argb_channel_checks,self.rgb_output_status)):
             title=QLabel("Канали "+kind)
             title.setProperty("role","labelTitle")
             target.addWidget(title)
-            grid=QGridLayout()
-            grid.setHorizontalSpacing(7)
-            for col,caption in enumerate(("Канал","Назва","Показувати","Стан","Налаштування","Вихід")):
-                grid.addWidget(QLabel(caption),0,col)
+            table=QWidget()
+            grid=QGridLayout(table)
+            grid.setContentsMargins(2,2,2,2)
+            grid.setHorizontalSpacing(5)
+            keys=("type","ppr","crit","stall") if kind=="FAN" else ("leds","reverse","brightness")
+            labels=("Тип FAN","TACH PPR","Крит. °C","Мін. RPM") if kind=="FAN" else ("LED, шт.","Реверс","Яскравість")
+            state_col=3+len(keys)
+            for col,caption in enumerate(("Канал","Назва","Видимість",*labels,"Стан","Вихід")):
+                header=QLabel(caption)
+                header.setWordWrap(True)
+                grid.addWidget(header,0,col)
             for ch in range(1,9):
                 grid.addWidget(QLabel(f"{ch:02d}"),ch,0)
                 field=QLineEdit()
@@ -416,14 +430,30 @@ class DeviceSettingsPanel(QWidget):
                 check.toggled.connect(lambda _=False,k=kind:self._save_channels(kind=k))
                 checks[ch]=check
                 grid.addWidget(check,ch,2)
+                editors={}
+                for col,key in enumerate(keys,3):
+                    if key=="type":
+                        editor=QComboBox()
+                        editor.addItem("2-pin",2);editor.addItem("3-pin",3)
+                        editor.setCurrentIndex(1)
+                    elif key=="reverse":
+                        editor=QCheckBox()
+                    elif key=="brightness":
+                        editor=BrightnessSlider()
+                        editor.setValue(64)
+                    else:
+                        editor=QSpinBox()
+                        lo,hi,default={"ppr":(1,12,2),"crit":(40,120,90),
+                            "stall":(0,3000,0),"leds":(1,170,30)}[key]
+                        editor.setRange(lo,hi);editor.setValue(default)
+                    editor.setAccessibleName(f"{kind} {ch:02d} · {key}")
+                    editor.setEnabled(False)
+                    editors[key]=editor
+                    grid.addWidget(editor,ch,col)
+                self.channel_rows[kind][ch]=editors
                 label=QLabel("—");label.setMinimumWidth(0);label.setWordWrap(True)
                 statuses[ch]=label
-                grid.addWidget(label,ch,3)
-                edit=QPushButton("Параметри")
-                edit.clicked.connect(lambda _=False,k=kind,c=ch:self._select_channel(k,c))
-                edit.setEnabled(False)
-                self.channel_row_buttons.append((ch,edit))
-                grid.addWidget(edit,ch,4)
+                grid.addWidget(label,ch,state_col)
                 actions=QHBoxLayout()
                 actions.setSpacing(4)
                 for caption,action in ((("0%","stop"),("Авто","auto")) if kind=="FAN" else (("Вимкнути","off"),)):
@@ -432,16 +462,37 @@ class DeviceSettingsPanel(QWidget):
                     button.setEnabled(False)
                     self.channel_row_buttons.append((ch,button))
                     actions.addWidget(button)
-                grid.addLayout(actions,ch,5)
-            grid.setColumnStretch(1,2);grid.setColumnStretch(3,1)
-            target.addLayout(grid)
+                grid.addLayout(actions,ch,state_col+1)
+            grid.setColumnStretch(1,2);grid.setColumnStretch(state_col,1)
+            # Only this table may scroll horizontally on a very narrow window.
+            scroll=QScrollArea();scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.Shape.NoFrame)
+            scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            scroll.setWidget(table)
+            scroll.setMinimumWidth(0)
+            scroll.setMinimumHeight(table.sizeHint().height()+20)
+            scroll.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed)
+            target.addWidget(scroll)
             buttons=QHBoxLayout()
             for caption,mask in (("Усі",255),("Жодного",0)):
                 button=QPushButton(caption)
                 button.clicked.connect(lambda _=False,m=mask,k=kind:self._set_visibility(k,m))
                 buttons.addWidget(button)
+            read=QPushButton("Зчитати всі")
+            read.clicked.connect(lambda _=False,k=kind:self._read_channel_rows(k))
+            self.channel_read_buttons[kind]=read
+            buttons.addWidget(read)
+            save=QPushButton("Зберегти FAN у ESP32" if kind=="FAN" else "Зберегти LED у ESP32")
+            save.setProperty("role","primary")
+            save.clicked.connect(lambda _=False,k=kind:self._save_channel_rows(k))
+            self.channel_save_buttons[kind]=save
+            buttons.addWidget(save)
             buttons.addStretch(1)
             target.addLayout(buttons)
+            status=QLabel("Зчитай параметри ESP32 перед редагуванням.")
+            status.setWordWrap(True)
+            self.channel_batch_status[kind]=status
+            target.addWidget(status)
             note=QLabel("Видимість — локально, фізичний вихід — окремою командою.")
             note.setWordWrap(True)
             target.addWidget(note)
@@ -618,6 +669,134 @@ class DeviceSettingsPanel(QWidget):
             shell.argb_hardware_toggle.setChecked(True)
         shell.stack.currentWidget().ensureWidgetVisible(self.fan_box if kind=="FAN" else self.rgb_box)
 
+    @staticmethod
+    def _row_value(editor,key):
+        if key=="type":return editor.currentData()
+        if key=="reverse":return editor.isChecked()
+        return editor.value()
+
+    @staticmethod
+    def _set_row_value(editor,key,value):
+        if key=="type":
+            index=editor.findData(value)
+            if index>=0:editor.setCurrentIndex(index)
+        elif key=="reverse":editor.setChecked(value)
+        else:editor.setValue(value)
+
+    def _sync_row_readback(self,kind,ch,previous,values):
+        row=self.channel_rows[kind].get(ch)
+        if row is None:return
+        force=(kind,ch) in self._row_refresh
+        self._row_refresh.discard((kind,ch))
+        if force and not any(k==kind for k,_ in self._row_refresh):
+            self.channel_batch_status[kind].setText("Параметри прочитано.")
+        for key,editor in row.items():
+            if key in values and (force or key not in previous or self._row_value(editor,key)==previous[key]):
+                self._set_row_value(editor,key,values[key])
+
+    def _update_channel_row_buttons(self):
+        if not hasattr(self,"channel_rows"):return
+        busy=self._active is not None or self._verify is not None or bool(self._operations) or self._row_batch_kind is not None
+        ready=self.connected and self.version>=8 and not busy
+        for kind,snapshots in (("FAN",self._fan_snapshot),("ARGB",self._strip_snapshot)):
+            loaded=False
+            for ch,row in self.channel_rows[kind].items():
+                available=ready and bool(self._output_hardware & (1 << (ch-1)))
+                known=snapshots.get(ch,{})
+                for key,editor in row.items():
+                    editor.setEnabled(available and key in known)
+                loaded|=available and all(key in known for key in row)
+            self.channel_read_buttons[kind].setEnabled(ready)
+            self.channel_save_buttons[kind].setEnabled(ready and loaded and (kind=="FAN" or self._budget_current is not None))
+
+    def _read_channel_rows(self,kind):
+        if not self.connected or self.version<8 or self._active is not None or self._verify is not None or self._row_batch_kind:
+            return
+        self._row_refresh={(kind,ch) for ch in range(1,9) if self._output_hardware&(1<<(ch-1))}
+        self.channel_batch_status[kind].setText("Читаємо всі доступні канали…")
+        for _,ch in sorted(self._row_refresh):
+            if not self.controller.send(f"CONFIG {ch}" if kind=="FAN" else f"STRIPCFG? {ch}"):
+                self.channel_batch_status[kind].setText("Зчитування перервано.")
+                self._row_refresh.clear()
+                return
+        if kind=="ARGB":self.controller.send("ARGBSTATUS")
+
+    def _save_channel_rows(self,kind):
+        if not self.connected or self.version<8 or self._active is not None or self._verify is not None or self._row_batch_kind:
+            return
+        snapshots=self._fan_snapshot if kind=="FAN" else self._strip_snapshot
+        pending=[]
+        changed_types=[]
+        for ch,row in self.channel_rows[kind].items():
+            old=snapshots.get(ch,{})
+            if not self._output_hardware&(1<<(ch-1)) or not all(key in old for key in row):
+                continue
+            values={key:self._row_value(editor,key) for key,editor in row.items()}
+            if any(old[k]!=v for k,v in values.items()):
+                pending.append((ch,values))
+                if kind=="FAN" and values["type"]!=old["type"]:changed_types.append(ch)
+        if not pending:
+            self.channel_batch_status[kind].setText("Змін немає.")
+            return
+        if kind=="ARGB" and self._budget_current is None:return
+        warning=(" Зміна типу FAN потребує перевірки фізичного підключення / перемички: "
+                 +", ".join(map(str,changed_types))) if changed_types else ""
+        if QMessageBox.question(self,"Налаштування каналів",
+            f"Зберегти {kind} для каналів "+", ".join(str(ch) for ch,_ in pending)+" в ESP32 NVS?"+warning,
+            QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No)!=QMessageBox.StandardButton.Yes:
+            return
+        self._row_batch_kind=kind
+        self._row_batch=deque(pending)
+        self._next_channel_row()
+
+    def _next_channel_row(self):
+        kind=self._row_batch_kind
+        if not kind:return
+        if not self._row_batch:
+            self.channel_batch_status[kind].setText("✓ Усі змінені канали підтверджено зчитуванням ESP32.")
+            self._row_batch_kind=None
+            self._update_buttons()
+            return
+        ch,values=self._row_batch.popleft()
+        self.channel_batch_status[kind].setText(f"Запис {kind} {ch:02d}…")
+        if kind=="FAN":
+            old=self._fan_snapshot[ch]
+            ops=[]
+            if values["type"]!=old["type"]:
+                ops.append((f"TYPE {ch} {values['type']}","OK TYPE_SAVED"))
+            ppr,crit,stall=values["ppr"],values["crit"],values["stall"]
+            if self.serial_version>=6:
+                if any(values[k]!=old[k] for k in ("ppr","crit","stall")):
+                    ops.append((f"FANCFG {ch} {ppr} {crit} {stall}","OK FANCFG_SAVED"))
+            else:
+                for key,command in (("ppr","PPR"),("crit","CRIT"),("stall","STALL")):
+                    if values[key]!=old[key]:ops.append((f"{command} {ch} {values[key]}","OK CONFIG"))
+            self._start(ops,"fan",dict(channel=ch,**values))
+        else:
+            budget=self._budget_current
+            old=self._strip_snapshot[ch]
+            count,reverse,bright=values["leds"],values["reverse"],values["brightness"]
+            if self.serial_version>=6:
+                ops=[(f"ARGBCFG {ch} {count} {int(reverse)} {budget} {bright}","OK ARGBCFG_SAVED")]
+            else:
+                ops=[]
+                if count!=old["leds"]:ops.append((f"STRIP {ch} {count}","OK STRIP_SAVED"))
+                if reverse!=old["reverse"]:ops.append((f"REVERSE {ch} {int(reverse)}","OK STRIP_SAVED"))
+                if bright!=old["brightness"]:ops.append((f"BRIGHT {ch} {bright}","OK"))
+            self._start(ops,"argb",dict(channel=ch,budget=budget,**values))
+
+    def _finish_channel_rows(self,success):
+        kind=self._row_batch_kind
+        if not kind:return
+        if success:
+            # Continue only after matching readback of the preceding channel.
+            QTimer.singleShot(0,self,self._next_channel_row)
+        else:
+            self._row_batch.clear()
+            self._row_batch_kind=None
+            self.channel_batch_status[kind].setText("⚠ Запис зупинено: перечитай всі канали. Попередні записи можуть бути застосовані.")
+            self._update_buttons()
+
     def _save_channel_name(self, kind: str, channel: int) -> None:
         shell = getattr(self.controller, "dashboard", None)
         if shell is not None:
@@ -629,6 +808,7 @@ class DeviceSettingsPanel(QWidget):
     def sync_installed_channels(self,mask,hardware,names=None,argb_mask=None):
         self._output_hardware=hardware if self.connected else 0
         self._update_output_buttons()
+        self._update_channel_row_buttons()
         argb_mask=mask if argb_mask is None else argb_mask
         for kind,checks,visible in (("FAN",self.channel_checks,mask),("ARGB",self.argb_channel_checks,argb_mask)):
             for ch,box in checks.items():
@@ -754,6 +934,9 @@ class DeviceSettingsPanel(QWidget):
             self._verify = None
             self.version = 0
             self.serial_version = 5
+            self._row_batch.clear()
+            self._row_batch_kind=None
+            self._row_refresh.clear()
             self._strip_snapshot.clear()
             self._fan_snapshot.clear()
             self._budget_current = None
@@ -835,6 +1018,7 @@ class DeviceSettingsPanel(QWidget):
             ready and self._fan_pwm_supported and self._fan_pwm_known
             and self._fan_pwm_dirty and not working
         )
+        self._update_channel_row_buttons()
 
     def refresh_all(self) -> None:
         if (not self.connected or self.version < 8 or
@@ -1053,6 +1237,7 @@ class DeviceSettingsPanel(QWidget):
             self._expected = {}
             self.fan_pwm_current.setText("Поточна частота невідома · перечитай з ESP32")
         self._state_label("⚠ " + message, group=group)
+        self._finish_channel_rows(False)
         self._update_buttons()
         if (group in ("fan_pwm", "pending_fan_pwm") and self.connected
                 and refresh_fan_state):
@@ -1074,6 +1259,7 @@ class DeviceSettingsPanel(QWidget):
             group=group,
         )
         self._update_buttons()
+        self._finish_channel_rows(success)
 
     def save_wifi(self) -> None:
         try:
@@ -1346,7 +1532,10 @@ class DeviceSettingsPanel(QWidget):
             return
         if not (1 <= ch <= 8 and 1 <= pixels <= 170 and 0 <= brightness <= 255):
             return
+        previous=self._strip_snapshot.get(ch,{})
         self._strip_snapshot[ch] = {"leds": pixels, "reverse": reverse, "brightness": brightness}
+        self._sync_row_readback("ARGB",ch,previous,self._strip_snapshot[ch])
+        self._update_channel_row_buttons()
         if self.controller.led_counts is not None:
             counts = list(self.controller.led_counts)
             if counts[ch - 1] != pixels:
@@ -1378,6 +1567,7 @@ class DeviceSettingsPanel(QWidget):
             return
         self._budget_current = budget
         self.rgb_budget.setValue(budget)
+        self._update_channel_row_buttons()
         limited = data.get("LIMITED_MA")
         self.argb_status.setText(
             f"{budget} мА · запит {requested} мА" +
@@ -1403,7 +1593,13 @@ class DeviceSettingsPanel(QWidget):
             stall = int(data["STALL"])
         except (ValueError, KeyError):
             return
+        if not (1<=ch<=8 and 1<=ppr<=12 and 40<=crit<=120 and 0<=stall<=3000):return
+        previous=self._fan_snapshot.get(ch,{})
         self._fan_snapshot[ch] = {"ppr": ppr, "crit": crit, "stall": stall}
+        if data.get("TYPE") in ("2","3"):
+            self._fan_snapshot[ch]["type"]=int(data["TYPE"])
+        self._sync_row_readback("FAN",ch,previous,self._fan_snapshot[ch])
+        self._update_channel_row_buttons()
         if ch == self.fan_zone.currentData():
             self._fan_known = True
             self._update_buttons()
@@ -1426,5 +1622,6 @@ class DeviceSettingsPanel(QWidget):
             self._complete(
                 ppr == self._expected.get("ppr") and
                 crit == self._expected.get("crit") and
-                stall == self._expected.get("stall")
+                stall == self._expected.get("stall") and
+                ("type" not in self._expected or self._fan_snapshot[ch].get("type")==self._expected["type"])
             )

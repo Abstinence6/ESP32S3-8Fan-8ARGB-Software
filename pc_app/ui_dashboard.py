@@ -2073,15 +2073,16 @@ class DashboardShell(QWidget):
         self._refresh_zone_previews()
 
     def note_argb_state(self, channel: int, mode: int, brightness: int) -> None:
-        if not self.is_connected or self._demo or not self.is_argb_available(channel):
+        if not self.is_connected or self._demo:
             return
         labels = ("Вимкнено", "Статичний колір", "Веселка", "Зовнішній потік",
                   "Ефект ESP32", "Датчики", "Звук")
+        if hasattr(self,"device_settings"):
+            self.device_settings.rgb_output_status[channel].setText(labels[mode]+f" · {round(brightness*100/255)}%")
+        if not self.is_argb_available(channel):return
         self._argb_readback[channel] = (f"{labels[mode]} · {round(brightness*100/255)}%", time.monotonic())
         self._argb_request.pop(channel, None)
         self._argb_brightness[channel] = brightness
-        if hasattr(self,"device_settings"):
-            self.device_settings.rgb_output_status[channel].setText(labels[mode]+f" · {round(brightness*100/255)}%")
         if channel == self.zone_box.currentData():
             self._refresh_argb_owner()
 
@@ -2815,8 +2816,6 @@ class DashboardShell(QWidget):
         for widget in (self.argb_zone_map,self.argb_owner,self.argb_scene_editor,
                        self.argb_quick_card,self.argb_studio_toggle.parentWidget()):
             widget.setVisible(rgb_present)
-        if not rgb_present and self.studio.active:
-            self.studio.stop()
         self._refresh_argb_zone_tiles()
         self._update_cooling_health()
         self._refresh_attention_count()
