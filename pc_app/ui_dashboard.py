@@ -25,6 +25,7 @@ from config_presets import RGB_SCENES
 from profiles import PRESETS
 from application_profiles_ui import ApplicationProfilesDialog
 from profile_bank_ui import GlobalProfileSelector
+from fan_groups_ui import FanGroupBoard
 from native_effects_ui import NativeEffectsPanel
 from native_effects_protocol import MODES as NATIVE_ARGB_MODES
 from reactive_argb_ui import ReactiveArgbPanel
@@ -559,7 +560,7 @@ class DashboardShell(QWidget):
             self.show_page("fans")
             self.fan_control_tabs.setCurrentIndex({"groups": 0, "fan": 1, "channels": 1, "assist": 2, "apps": 3}[key])
             if key == "groups":
-                self._fan_groups_toggle.setChecked(True)
+                self.fan_group_board.begin()
             elif key == "fan":
                 self.fan_hardware_toggle.setChecked(True)
             return
@@ -1317,13 +1318,21 @@ class DashboardShell(QWidget):
         page_layout.addWidget(self.fan_control_tabs)
         toolbar = QFrame()
         toolbar.setObjectName("quietCard")
-        bar = QHBoxLayout(toolbar)
-        bar.setContentsMargins(8, 5, 8, 5)
+        board_layout = QVBoxLayout(toolbar)
+        board_layout.setContentsMargins(8, 8, 8, 8)
+        board_layout.setSpacing(6)
+        self._fan_board_layout=board_layout
+        bar = QGridLayout()
+        board_layout.addLayout(bar)
+        self._fan_tile_layout=bar
+        bar.setContentsMargins(0, 0, 0, 0)
         bar.setSpacing(5)
-        _move_controls(choose_row, bar)
+        original_controls=QHBoxLayout()
+        _move_controls(choose_row, original_controls)
+        board_layout.addLayout(original_controls)
         # Keep the original combo as the single protocol/state model. Replace
         # its visible editor with eight one-click, mutually exclusive buttons.
-        bar.removeWidget(self.controller.fan_box)
+        original_controls.removeWidget(self.controller.fan_box)
         self.controller.fan_box.setParent(toolbar)
         self.controller.fan_box.hide()
 
@@ -1337,12 +1346,12 @@ class DashboardShell(QWidget):
             button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
             self.fan_channel_group.addButton(button, ch)
             button.clicked.connect(
-                lambda _checked=False, channel=ch:
-                    self.controller.fan_box.setCurrentIndex(channel - 1)
+                lambda _checked=False, channel=ch:self._fan_tile_clicked(channel)
             )
             self.fan_channel_buttons[ch] = button
             self._refresh_fan_channel_telemetry(ch)
-            bar.addWidget(button, 1)
+            bar.addWidget(button,(ch-1)//4,(ch-1)%4)
+        for col in range(4):bar.setColumnStretch(col,1)
         self.controller.fan_box.currentIndexChanged.connect(
             lambda _index: self._refresh_fan_channel_buttons()
         )
@@ -1517,6 +1526,7 @@ class DashboardShell(QWidget):
         curve_layout.addWidget(selected_controls)
         curve_layout.addLayout(split)
         layout.addWidget(self.fan_curve_editor)
+        self._fan_editor_layout=layout
 
         self._calibration_slot = QVBoxLayout()
         layout.addLayout(self._calibration_slot)
@@ -1553,7 +1563,7 @@ class DashboardShell(QWidget):
         cooling_tools.setParent(self)
         cooling_tools.hide()
         all_auto = QPushButton("Усі → Авто")
-        all_auto.clicked.connect(lambda: self.controller.send("ALLAUTO"))
+        all_auto.clicked.connect(self._all_visible_auto)
         editor_layout.addWidget(all_auto)
         page_layout.addStretch(1)
         self.controller.fan_box.currentIndexChanged.connect(
@@ -1561,6 +1571,11 @@ class DashboardShell(QWidget):
         )
         self._refresh_fan_detail()
         self._add_page("fans", page)
+
+    def _all_visible_auto(self):
+        if not self.is_connected or self._demo or not self._channel_mask_known or not self.available_channel_mask:
+            return
+        self.controller.send(f"FANMASK AUTO {self.available_channel_mask}")
 
     @staticmethod
     def _fit_workspace(tabs):
@@ -1573,7 +1588,16 @@ class DashboardShell(QWidget):
         tabs.currentChanged.connect(fit)
         fit(tabs.currentIndex())
 
+    def _fan_tile_clicked(self,channel):
+        if hasattr(self,"fan_group_board"):
+            self.fan_group_board.tile_clicked(channel)
+        else:
+            self.controller.fan_box.setCurrentIndex(channel-1)
+
     def _refresh_fan_channel_buttons(self) -> None:
+        if hasattr(self,"fan_group_board"):
+            self.fan_group_board.refresh_tiles()
+            return
         selected = self.controller.fan_box.currentData()
         for channel, button in self.fan_channel_buttons.items():
             button.setChecked(selected == channel)
@@ -1600,7 +1624,8 @@ class DashboardShell(QWidget):
             else:
                 mode = "Авто" if status.mode.lower() == "auto" else "Вручну"
                 detail = f"{mode} · {status.deci_c / 10:.1f} °C"
-        button.setText(f"{title}\n{rpm}\n{pwm}")
+        title = self.channel_names.title("FAN",channel)
+        button.setText(f"{title}\n{rpm} · {pwm}")
         name = self.channel_names.title("FAN", channel)
         button.setAccessibleName(f"Вибрати {name}")
         button.setToolTip(plain_tooltip(f"{name} · {rpm} · {pwm}\n{detail}"))
@@ -2386,9 +2411,16 @@ class DashboardShell(QWidget):
         )
         layout.addWidget(self.device_settings)
         self.device_settings.detach_operational_tabs()
-        self._fan_groups_toggle = self._expandable_panel(
-            self._fan_groups_slot, "Групи вентиляторів", self.device_settings.fan_groups
-        )
+        self.device_settings.fan_groups.setParent(self)
+        self.device_settings.fan_groups.hide()
+        # Board is the single visible group editor; the original dialog retains
+        # the canonical validated group model for settings compatibility.
+        self.fan_group_board=FanGroupBoard(self,self.device_settings.fan_groups,
+            self._fan_tile_layout,self._fan_board_layout,self._fan_editor_layout)
+        self._fan_editor_layout.removeWidget(self.fan_group_board.editor)
+        self._fan_editor_layout.removeWidget(self.fan_group_board.edit_notice)
+        self._fan_editor_layout.insertWidget(2,self.fan_group_board.editor)
+        self._fan_editor_layout.insertWidget(3,self.fan_group_board.edit_notice)
         self._assist_slot.addWidget(self.device_settings.assist_dialog)
         self.device_settings.assist_dialog.show()
         self._assist_slot.addStretch(1)
@@ -2426,7 +2458,8 @@ class DashboardShell(QWidget):
     def _create_service(self, calibration_box, hardware_rgb, config_files,
                         preset_row, diagnostic_row, log_box) -> None:
         page, layout = self._content("Інструменти", "")
-        self._expandable_panel(self._calibration_slot, "Калібрування", calibration_box)
+        calibration_toggle=self._expandable_panel(self._calibration_slot, "Калібрування", calibration_box)
+        self._calibration_content=calibration_toggle.parentWidget()
         self.service_workspace_tabs = QTabWidget()
         self.service_workspace_tabs.setObjectName("serviceWorkspaceTabs")
         self.service_workspace_tabs.setDocumentMode(True)
@@ -2514,6 +2547,8 @@ class DashboardShell(QWidget):
     def open_fan(self, channel: int) -> None:
         if not self.is_channel_available(channel):
             return
+        if hasattr(self,"fan_group_board"):
+            self.fan_group_board.select(-1)
         self.controller.fan_box.setCurrentIndex(channel - 1)
         self.fan_control_tabs.setCurrentIndex(0)
         self.show_page("fans")
@@ -2852,8 +2887,10 @@ class DashboardShell(QWidget):
             choices=self.available_argb_mask or self.argb_installed_mask
             self.sync_zone(next(i for i in range(8) if choices & (1 << i)))
         present=bool(self.installed_channel_mask)
-        for widget in (self.fan_curve_editor,self.fan_history_panel):
-            widget.setVisible(present)
+        self.fan_history_panel.setVisible(present)
+        if hasattr(self,"fan_group_board"):
+            self.fan_group_board.refresh()
+        else:self.fan_curve_editor.setVisible(present)
         rgb_present=bool(self.argb_installed_mask)
         for widget in (self.argb_zone_map,self.argb_owner,self.argb_scene_editor,
                        self.argb_quick_card):

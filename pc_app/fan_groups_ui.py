@@ -12,18 +12,19 @@ except ImportError:
     from profiles import PRESETS
 import time
 import pyqtgraph as pg
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer, Signal
 try:
-    from .monitor import MAX_ALL, MAX_CPU_GPU
+    from .monitor import MAX_ALL, MAX_CPU_GPU, GROUP_AVG, GROUP_MAX, GROUP_WEIGHTED
     from .protocol import DEFAULT_CURVE, validate_curve, make_curve_command
 except ImportError:
-    from monitor import MAX_ALL, MAX_CPU_GPU
+    from monitor import MAX_ALL, MAX_CPU_GPU, GROUP_AVG, GROUP_MAX, GROUP_WEIGHTED
     from protocol import DEFAULT_CURVE, validate_curve, make_curve_command
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QGridLayout,
     QListWidget, QLineEdit, QCheckBox, QPushButton, QLabel, QMessageBox, QInputDialog,
-    QComboBox, QSpinBox, QDialogButtonBox)
+    QComboBox, QSpinBox, QDialogButtonBox, QWidget, QFrame, QSlider)
 
 class FanGroupsDialog(QDialog):
+    groups_changed = Signal()
     def __init__(self, settings, send, parent=None, manual_changed=None, *, embedded=False):
         super().__init__(parent)
         self.setWindowTitle("Групи вентиляторів")
@@ -276,6 +277,7 @@ class FanGroupsDialog(QDialog):
         self.notice.show()
         self.groups = clean
         self._refresh(len(clean) - 1 if index < 0 else index)
+        self.groups_changed.emit()
 
     def _delete(self):
         index = self.items.currentRow()
@@ -287,6 +289,7 @@ class FanGroupsDialog(QDialog):
         self.settings.sync()
         self.groups = candidate
         self._refresh()
+        self.groups_changed.emit()
 
     def _chosen(self):
         index = self.items.currentRow()
@@ -335,3 +338,435 @@ class FanGroupsDialog(QDialog):
             if not self.send(command_text):
                 QMessageBox.warning(self,"Групи","Передачу перервано; перечитай поточні криві.")
                 return
+
+
+GROUP_COLORS = ("#64b8fc", "#b69bfa", "#60d8a5", "#efb765",
+                "#f18db5", "#84d9dc", "#e5d474", "#a9b8ca")
+
+
+class FanGroupBoard(QWidget):
+    """v28 unified FAN tile targets. Group membership is local metadata only."""
+
+    def __init__(self, shell, model, tile_layout, toolbar_layout, editor_layout):
+        super().__init__()
+        self.shell, self.model, self.controller = shell, model, shell.controller
+        self.index = -1
+        self.editing = False
+        self.edit_index = -1
+        self.members = set()
+        self.drafts = {}
+        self._dragging = False
+        self._drawn_points = []
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(6)
+        header = QHBoxLayout()
+        label = QLabel("Вентилятори та групи")
+        label.setProperty("role", "labelTitle")
+        header.addWidget(label, 1)
+        self.new_button = QPushButton("＋ Створити групу")
+        self.new_button.clicked.connect(lambda: self.begin())
+        header.addWidget(self.new_button)
+        root.addLayout(header)
+        self.chips = QGridLayout()
+        self.chips.setSpacing(5)
+        root.addLayout(self.chips)
+        self.toolbar_layout = toolbar_layout
+        toolbar_layout.insertWidget(0, self)
+        self.step = QWidget()
+        sl = QHBoxLayout(self.step)
+        sl.setContentsMargins(0,0,0,0)
+        self.name = QLineEdit()
+        self.name.setPlaceholderText("Назва групи")
+        self.name.setMaxLength(48)
+        sl.addWidget(self.name, 2)
+        self.selection_label = QLabel()
+        self.selection_label.setWordWrap(True)
+        sl.addWidget(self.selection_label, 1)
+        self.finish_button = QPushButton("Об’єднати")
+        self.finish_button.setProperty("role","primary")
+        self.finish_button.clicked.connect(self.finish)
+        sl.addWidget(self.finish_button)
+        cancel = QPushButton("Скасувати")
+        cancel.clicked.connect(self.cancel)
+        sl.addWidget(cancel)
+        toolbar_layout.addWidget(self.step)
+        self.step.hide()
+
+        self.group_actions = QWidget()
+        al = QHBoxLayout(self.group_actions)
+        al.setContentsMargins(0,0,0,0)
+        self.group_hint = QLabel()
+        self.group_hint.setWordWrap(True)
+        al.addWidget(self.group_hint,1)
+        edit = QPushButton("Змінити склад")
+        edit.clicked.connect(lambda: self.begin(self.index))
+        al.addWidget(edit)
+        delete = QPushButton("Видалити групу")
+        delete.clicked.connect(self.delete)
+        al.addWidget(delete)
+        toolbar_layout.addWidget(self.group_actions)
+        self.group_actions.hide()
+
+        self.editor = QWidget()
+        split = QHBoxLayout(self.editor)
+        split.setContentsMargins(0,0,0,0)
+        split.setSpacing(12)
+        chart = QFrame()
+        chart.setObjectName("quietCard")
+        cl = QVBoxLayout(chart)
+        title = QLabel("Спільна крива")
+        title.setProperty("role","labelTitle")
+        cl.addWidget(title)
+        self.plot = pg.PlotWidget()
+        self.plot.setMinimumHeight(250)
+        self.plot.setMaximumHeight(340)
+        self.plot.setLabel("left","PWM", units="%")
+        self.plot.setLabel("bottom","Температура", units="°C")
+        self.plot.setXRange(0,125,padding=0)
+        self.plot.setYRange(0,100,padding=0)
+        self.plot.showGrid(x=True,y=True,alpha=.18)
+        self.plot.setMouseEnabled(x=False,y=False)
+        self.line = self.plot.plot(pen=pg.mkPen("#64b8fc",width=2))
+        self.points = []
+        cl.addWidget(self.plot)
+        self.feedback = QLabel("Локальна чернетка")
+        self.feedback.setWordWrap(True)
+        cl.addWidget(self.feedback)
+        self.save_button = QPushButton("Записати спільну криву")
+        self.save_button.setProperty("role","primary")
+        self.save_button.clicked.connect(self.save_curve)
+        cl.addWidget(self.save_button)
+        cl.addStretch(1)
+        split.addWidget(chart,7)
+        inspector = QFrame()
+        inspector.setObjectName("quietCard")
+        inspector.setMinimumWidth(255)
+        inspector.setMaximumWidth(360)
+        ir = QVBoxLayout(inspector)
+        self.title = QLabel()
+        self.title.setProperty("role","labelTitle")
+        ir.addWidget(self.title)
+        self.readings = QLabel()
+        self.readings.setWordWrap(True)
+        ir.addWidget(self.readings)
+        ir.addWidget(QLabel("Спільне джерело"))
+        self.source = QComboBox()
+        self.source.currentIndexChanged.connect(self.source_changed)
+        ir.addWidget(self.source)
+        self.preset = QComboBox()
+        self.preset.addItem("Власна крива",None)
+        for preset in PRESETS:
+            self.preset.addItem(preset,preset)
+        self.preset.activated.connect(self.choose_preset)
+        ir.addWidget(self.preset)
+        self.auto_button = QPushButton("Група → Авто")
+        self.auto_button.clicked.connect(lambda: self.apply_mode("auto"))
+        ir.addWidget(self.auto_button)
+        ir.addWidget(QLabel("Ручний PWM"))
+        self.manual = QSlider(Qt.Orientation.Horizontal)
+        self.manual.setRange(0,100)
+        self.manual.setValue(50)
+        self.manual_label = QLabel("50%")
+        self.manual.valueChanged.connect(lambda v:self.manual_label.setText(f"{v}%"))
+        row = QHBoxLayout()
+        row.addWidget(self.manual,1)
+        row.addWidget(self.manual_label)
+        ir.addLayout(row)
+        self.manual_button = QPushButton("Застосувати тимчасово")
+        self.manual_button.clicked.connect(lambda: self.apply_mode("manual"))
+        ir.addWidget(self.manual_button)
+        ir.addStretch(1)
+        split.addWidget(inspector,4)
+        editor_layout.addWidget(self.editor)
+        self.editor.hide()
+        self.edit_notice = QLabel("Об’єднай вентилятори: вибери плитки та введи назву. Виходи не змінюються.")
+        self.edit_notice.setWordWrap(True)
+        editor_layout.addWidget(self.edit_notice)
+        self.edit_notice.hide()
+        model.groups_changed.connect(self.refresh)
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.refresh_live)
+        self.timer.start(500)
+        self.refresh()
+
+    def active_group(self):
+        if not 0<=self.index<len(self.model.groups):
+            return None
+        group=self.model.groups[self.index]
+        members=tuple(ch for ch in group.channels if self.shell.is_channel_available(ch))
+        return FanGroup(group.name,members) if members else None
+
+    def refresh(self):
+        if self.index>=len(self.model.groups):
+            self.index=-1
+        if self.index>=0 and self.active_group() is None:
+            self.index=-1
+        while self.chips.count():
+            item=self.chips.takeAt(0)
+            if item.widget():item.widget().deleteLater()
+        choices=[(-1,"Окремий FAN")]
+        for i,group in enumerate(self.model.groups):
+            visible=[ch for ch in group.channels if self.shell.is_channel_installed(ch)]
+            if visible:
+                choices.append((i,group.name+"\nFAN "+" · ".join(f"{ch:02d}" for ch in visible)))
+        for pos,(i,caption) in enumerate(choices):
+            button=QPushButton(caption.replace("&","&&"))
+            button.setCheckable(True)
+            button.setChecked(not self.editing and self.index==i)
+            if i>=0:
+                color=GROUP_COLORS[i%len(GROUP_COLORS)]
+                button.setStyleSheet(f"QPushButton {{border-left:3px solid {color};}} QPushButton:checked {{border:1px solid {color};border-left:3px solid {color};}}")
+            button.clicked.connect(lambda _=False,j=i:self.select(j))
+            button.setEnabled(not self.editing)
+            self.chips.addWidget(button,pos//4,pos%4)
+        self.new_button.setEnabled(not self.editing and len(self.model.groups)<8)
+        self.group_actions.setVisible(not self.editing and self.index>=0)
+        self.step.setVisible(self.editing)
+        self.edit_notice.setVisible(self.editing)
+        self.editor.setVisible(not self.editing and self.index>=0)
+        self.shell.fan_curve_editor.setVisible(not self.editing and self.index<0 and bool(self.shell.installed_channel_mask))
+        if hasattr(self.shell,"_calibration_content"):
+            self.shell._calibration_content.setVisible(not self.editing and self.index<0)
+        self.group_hint.setText(f"{len(self.active_group().channels)} FAN · вибір не змінює швидкість" if self.active_group() else "")
+        self.selection_label.setText("Вибрано "+str(len(self.members)))
+        self.finish_button.setEnabled(len(self.members)>=2)
+        self.refresh_tiles()
+        self.refresh_live()
+
+    def refresh_tiles(self):
+        buttons=self.shell.fan_channel_buttons
+        active=self.active_group()
+        selected=set(self.members) if self.editing else set(active.channels) if active else {self.controller.fan_box.currentData()}
+        self.shell.fan_channel_group.setExclusive(False)
+        for ch,button in buttons.items():
+            member_index=next((i for i,g in enumerate(self.model.groups) if ch in g.channels),-1)
+            if self.editing and ch in self.members:
+                member_index=self.edit_index if self.edit_index>=0 else len(self.model.groups)
+            color=GROUP_COLORS[member_index%len(GROUP_COLORS)] if member_index>=0 else "#64b8fc"
+            button.setChecked(ch in selected)
+            button.setStyleSheet(f"QPushButton {{border-left:3px solid {color};}} QPushButton:checked {{border:1px solid {color};border-left:3px solid {color};}}")
+            if self.editing:
+                occupied=any(i!=self.edit_index and ch in g.channels for i,g in enumerate(self.model.groups))
+                button.setEnabled(self.shell.is_channel_available(ch) and not occupied)
+            else:
+                button.setEnabled(self.shell.is_channel_available(ch))
+        self.shell.fan_channel_group.setExclusive(not self.editing and self.index<0)
+
+    def tile_clicked(self,ch):
+        if self.editing:
+            if any(i!=self.edit_index and ch in g.channels for i,g in enumerate(self.model.groups)):
+                self.refresh_tiles()
+                return
+            if self.shell.is_channel_available(ch):
+                if ch in self.members:self.members.remove(ch)
+                else:self.members.add(ch)
+            self.selection_label.setText("Вибрано "+str(len(self.members)))
+            self.finish_button.setEnabled(len(self.members)>=2)
+            self.refresh_tiles()
+            return
+        self.select(-1)
+        self.controller.fan_box.setCurrentIndex(ch-1)
+        self.refresh_tiles()
+
+    def select(self,index):
+        self.editing=False
+        self.index=index
+        active=self.active_group()
+        if active:
+            self.model.items.setCurrentRow(index)
+            ch=active.channels[0]
+            key=self.model.groups[index].name
+            if key not in self.drafts:
+                self.drafts[key]={"points":list(self.controller.curves[ch]),
+                                  "source":self.controller.source_boxes[ch-1].currentData()}
+            self.title.setText(active.name)
+            self._load_source()
+            self.draw_curve()
+            self.manual.setValue(round(sum(getattr(self.controller.fan_status.get(c),"pwm",50) for c in active.channels)/len(active.channels)))
+        else:
+            self.index=-1
+        self.refresh()
+
+    def begin(self,index=-1):
+        self.editing=True
+        self.edit_index=index
+        self.members=set(self.model.groups[index].channels) if index>=0 else set()
+        self.name.setText(self.model.groups[index].name if index>=0 else "")
+        self.finish_button.setText("Готово" if index>=0 else "Об’єднати")
+        self.refresh()
+        self.name.setFocus()
+
+    def cancel(self):
+        self.editing=False
+        self.refresh()
+
+    def finish(self):
+        if len(self.members)<2:
+            return
+        candidate=list(self.model.groups)
+        group=FanGroup(self.name.text(),tuple(sorted(self.members)))
+        index=self.edit_index
+        if index>=0:candidate[index]=group
+        else:
+            index=len(candidate);candidate.append(group)
+        try:
+            clean=list(validate(candidate))
+        except ValueError as exc:
+            QMessageBox.warning(self,"Групи FAN",str(exc));return
+        self.model.settings.setValue("fanGroupsV1",dumps(clean))
+        self.model.settings.sync()
+        self.model.groups=clean
+        self.model._refresh(index)
+        self.editing=False
+        self.index=index
+        self.model.groups_changed.emit()
+        self.select(index)
+
+    def delete(self):
+        if self.index<0:return
+        if QMessageBox.question(self,"Групи FAN","Видалити групу? Криві та виходи не зміняться.",
+                                QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No)!=QMessageBox.StandardButton.Yes:return
+        candidate=list(self.model.groups)
+        candidate.pop(self.index)
+        self.model.settings.setValue("fanGroupsV1",dumps(candidate))
+        self.model.settings.sync()
+        self.model.groups=candidate
+        self.model._refresh()
+        self.index=-1
+        self.model.groups_changed.emit()
+        self.refresh()
+
+    def draft(self):
+        group=self.active_group()
+        return self.drafts.get(group.name) if group else None
+
+    def _load_source(self):
+        group=self.active_group()
+        draft=self.draft()
+        if not group or draft is None:return
+        source=self.controller.source_boxes[group.channels[0]-1]
+        blocked=self.source.blockSignals(True)
+        self.source.clear()
+        # Group-based aggregations need an explicit common group definition.
+        # Use a single sensor or MAX across all/CPU-GPU; never reuse differing lists.
+        for i in range(source.count()):
+            value=source.itemData(i)
+            if value in (GROUP_AVG,GROUP_MAX,GROUP_WEIGHTED):continue
+            self.source.addItem(source.itemText(i),value)
+        idx=self.source.findData(draft["source"])
+        if idx<0:
+            self.source.insertItem(0,"Обери спільне джерело",None)
+            idx=0
+        self.source.setCurrentIndex(idx)
+        self.source.blockSignals(blocked)
+
+    def source_changed(self,index):
+        draft=self.draft()
+        if draft is not None:
+            draft["source"]=self.source.itemData(index)
+            self.feedback.setText("Локальна чернетка · не записано")
+
+    def draw_curve(self):
+        draft=self.draft()
+        if draft is None:return
+        self._dragging=True
+        for item in self.points:self.plot.removeItem(item)
+        self.points=[]
+        for i,(temp,pwm) in enumerate(draft["points"]):
+            item=pg.TargetItem(pos=(temp,pwm),size=14,movable=True,
+                              pen=pg.mkPen("#eaf4ff",width=2),brush=pg.mkBrush("#64b8fc"))
+            self.plot.addItem(item)
+            item.sigPositionChanged.connect(lambda _item,j=i:self.move_point(j))
+            self.points.append(item)
+        self.line.setData([p[0] for p in draft["points"]],[p[1] for p in draft["points"]])
+        self._dragging=False
+
+    def move_point(self,index):
+        draft=self.draft()
+        if self._dragging or draft is None:return
+        self._dragging=True
+        pts=draft["points"]
+        pos=self.points[index].pos()
+        t=max(pts[index-1][0]+1 if index else 0,min(pts[index+1][0]-1 if index<4 else 125,round(pos.x())))
+        p=max(pts[index-1][1] if index else 0,min(pts[index+1][1] if index<4 else 100,round(pos.y())))
+        pts[index]=(t,p)
+        self.points[index].setPos(t,p)
+        self.line.setData([a for a,_ in pts],[b for _,b in pts])
+        self.feedback.setText(f"{t} °C · {p}% · чернетка")
+        self._dragging=False
+
+    def choose_preset(self,index):
+        name=self.preset.itemData(index)
+        if name and self.draft() is not None:
+            self.draft()["points"]=list(PRESETS[name])
+            self.draw_curve()
+            self.feedback.setText("Локальна чернетка · не записано")
+
+    def ready(self):
+        c=self.controller
+        group=self.active_group()
+        return bool(group and c.port and self.shell._channel_mask_known and not self.shell._demo
+                    and all(not self.shell._fan_telemetry_stale(ch) and
+                            getattr(c.fan_status.get(ch),"mode",None) not in (None,"cal") for ch in group.channels))
+
+    def save_curve(self):
+        group=self.active_group();draft=self.draft()
+        if not self.ready() or draft is None or not draft["source"]:return
+        points=list(draft["points"])
+        if not validate_curve(points):return
+        if any((ch,False) in self.controller._curve_pending for ch in group.channels):return
+        if QMessageBox.question(self,"Спільна крива",f"Записати криву і джерело для {group.name}?",
+                                QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No)!=QMessageBox.StandardButton.Yes:return
+        c=self.controller
+        c._disable_auto_for_manual_change()
+        for ch in group.channels:
+            if not c.send(make_curve_command(ch,points)):
+                self.feedback.setText("⚠ Передачу перервано; можливе часткове застосування")
+                return
+            c.curves[ch]=list(points)
+            c._curve_dirty.add((ch,False))
+            c._request_curve_readback((ch,False),points)
+            box=c.source_boxes[ch-1]
+            i=box.findData(draft["source"])
+            if i<0:
+                box.addItem("Датчик: "+str(draft["source"]),draft["source"])
+                i=box.count()-1
+            box.setCurrentIndex(i)
+            c.source_changed(ch)
+        c.settings.sync()
+        if not c.send(command(group,"auto")):
+            self.feedback.setText("⚠ Криві надіслано, режим не підтверджено")
+            return
+        c._update_targets()
+        self.feedback.setText("Очікуємо зчитування кривих ESP32")
+        self._pending_group=(tuple(group.channels),points)
+
+    def apply_mode(self,mode):
+        if not self.ready():return
+        group=self.active_group()
+        if mode=="manual" and self.manual.value()==0:
+            if QMessageBox.warning(self,"Ручний PWM","Запросити 0% для всієї групи? Захист ESP32 залишається активним.",
+                                    QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No)!=QMessageBox.StandardButton.Yes:return
+        self.controller._disable_auto_for_manual_change()
+        ok=self.controller.send(command(group,mode,self.manual.value() if mode=="manual" else None))
+        self.feedback.setText("Команду надіслано · очікуємо телеметрію" if ok else "Команду не надіслано")
+
+    def refresh_live(self):
+        group=self.active_group()
+        if not group:return
+        values=[]
+        for ch in group.channels:
+            status=self.controller.fan_status.get(ch)
+            fresh=status and not self.shell._fan_telemetry_stale(ch) and self.shell.is_connected
+            values.append(f"FAN {ch:02d}     "+(f"{status.rpm if status.rpm_feedback else '—'} RPM · {status.pwm}%" if fresh else "— RPM · —%"))
+        self.readings.setText("\n".join(values))
+        ready=self.ready()
+        self.manual_button.setEnabled(ready)
+        self.auto_button.setEnabled(ready)
+        self.save_button.setEnabled(ready and bool(self.draft() and self.draft()["source"]) and not any((ch,False) in self.controller._curve_pending for ch in group.channels))
+        pending=getattr(self,"_pending_group",None)
+        if pending and not any((ch,False) in self.controller._curve_pending for ch in pending[0]):
+            ok=all(self.controller.curves[ch]==pending[1] and (ch,False) not in self.controller._curve_dirty for ch in pending[0])
+            self.feedback.setText("✓ Спільну криву підтверджено ESP32" if ok else "⚠ Не всі криві підтверджені")
+            self._pending_group=None

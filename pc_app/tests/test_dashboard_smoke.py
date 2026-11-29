@@ -1708,26 +1708,36 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertFalse(panel.ota_download.isEnabled())
         self.assertFalse(shell.maintenance_panel.firmware_path)
 
-    def test_fan_groups_have_dedicated_editor_and_new_group_action(self):
+    def test_fan_groups_are_created_directly_on_channel_tiles_without_writes(self):
         from unittest.mock import patch
-        shell = self.window.dashboard
-        panel = shell.device_settings
+        shell=self.window.dashboard
+        board=shell.fan_group_board
         self.window.open_fan_groups()
-        self.assertTrue(shell.fan_control_tabs.widget(0).isAncestorOf(panel.fan_groups))
-        self.assertTrue(shell._fan_groups_toggle.isChecked())
-        editor = panel.fan_groups
-        with patch.object(self.window, "send", return_value=True) as send:
-            editor._new()
-            editor.name.setText("Радіатор")
-            editor.boxes[0].setChecked(True)
-            editor.boxes[1].setChecked(True)
-            editor._save()
-            editor._new()
-            self.assertFalse(editor.boxes[0].isEnabled())
-            editor.name.setText("Корпус")
-            editor.boxes[2].setChecked(True)
-            editor._save()
-            self.assertEqual([g.channels for g in editor.groups], [(1, 2), (3,)])
+        self.assertTrue(board.editing)
+        with patch.object(self.window,"send",return_value=True) as send:
+            board.name.setText("Радіатор")
+            shell.fan_channel_buttons[1].click()
+            shell.fan_channel_buttons[2].click()
+            board.finish()
+            self.assertEqual(board.model.groups[0].channels,(1,2))
+            self.assertEqual(board.index,0)
+            self.assertTrue(shell.fan_channel_buttons[1].isChecked())
+            self.assertTrue(shell.fan_channel_buttons[2].isChecked())
+            self.assertTrue(shell.fan_curve_editor.isHidden())
+            board.begin()
+            self.assertFalse(shell.fan_channel_buttons[1].isEnabled())
+            board.name.setText("Корпус")
+            shell.fan_channel_buttons[3].click()
+            shell.fan_channel_buttons[4].click()
+            board.finish()
+            self.assertEqual([g.channels for g in board.model.groups],[(1,2),(3,4)])
+            self.assertEqual(board.active_group().channels,(3,4))
+            board.points[1].setPos(45,45)
+            self.assertEqual(board.draft()["points"][1],(45,45))
+            send.assert_not_called()
+            shell.fan_channel_buttons[5].click()
+            self.assertEqual(board.index,-1)
+            self.assertEqual(self.window.current_fan,5)
             send.assert_not_called()
 
     def test_channel_selection_lives_only_in_settings(self):
