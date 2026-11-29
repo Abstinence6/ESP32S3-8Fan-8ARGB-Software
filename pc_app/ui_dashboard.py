@@ -10,7 +10,7 @@ from collections.abc import Iterable
 import math
 import time
 
-from PySide6.QtCore import QByteArray, QPointF, QRectF, QSize, Qt, QTimer
+from PySide6.QtCore import QByteArray, QPoint, QPointF, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPalette, QPen, QPixmap, QPolygonF, QShortcut
 from PySide6.QtSvg import QSvgRenderer
 from settings_widgets import DesktopSettingsPanel
@@ -43,7 +43,7 @@ from channel_names_ui import ChannelNames, ChannelTitle, plain_tooltip
 from protocol import FanStatus
 from monitor import resolve_temperature
 from PySide6.QtWidgets import (
-    QButtonGroup, QCheckBox, QComboBox, QFrame, QGridLayout, QGroupBox, QHBoxLayout,
+    QBoxLayout, QButtonGroup, QCheckBox, QComboBox, QFrame, QGridLayout, QGroupBox, QHBoxLayout,
     QLabel, QLayout, QPushButton, QProgressBar, QRadioButton, QScrollArea, QSplitter, QColorDialog,
     QStackedWidget, QVBoxLayout, QWidget, QDialog, QLineEdit, QListWidget,
     QListWidgetItem, QSizePolicy, QTabWidget, QToolButton, QStyle, QApplication, QDialogButtonBox,
@@ -335,8 +335,37 @@ def _page_header(title: str, subtitle: str) -> QWidget:
     return frame
 
 
-def _wrap_scroll(page: QWidget) -> QScrollArea:
-    scroller = QScrollArea()
+class _CoolingScroll(QScrollArea):
+    """Scroll to a complete editor rather than a graphics-view focus rectangle."""
+    def ensureWidgetVisible(self, childWidget, xmargin=50, ymargin=50):
+        body=self.widget()
+        if body is None or (childWidget is not body and not body.isAncestorOf(childWidget)):
+            return super().ensureWidgetVisible(childWidget,xmargin,ymargin)
+        # QGraphicsView can return a small input-method cursor rectangle.
+        # For curve editing the whole visible plot (including axes) matters.
+        # Work in viewport coordinates so layout margins and scroll offsets
+        # are included, and do not require unnecessary scrolling for a
+        # widget already wholly in view.
+        super().ensureWidgetVisible(childWidget,xmargin,ymargin)
+        pos=childWidget.mapTo(self.viewport(),QPoint(0,0))
+        for start,length,extent,bar,margin in (
+            (pos.x(),childWidget.width(),self.viewport().width(),self.horizontalScrollBar(),xmargin),
+            (pos.y(),childWidget.height(),self.viewport().height(),self.verticalScrollBar(),ymargin),
+        ):
+            if extent<=0 or length<=0 or bar.maximum()==0:
+                continue
+            if length>=extent:
+                bar.setValue(bar.value()+start)
+                continue
+            pad=min(max(0,margin),(extent-length)//2)
+            if start<0:
+                bar.setValue(bar.value()+start-pad)
+            elif start+length>extent:
+                bar.setValue(bar.value()+start+length+pad-extent)
+
+
+def _wrap_scroll(page: QWidget, *, cooling=False) -> QScrollArea:
+    scroller = _CoolingScroll() if cooling else QScrollArea()
     scroller.setWidgetResizable(True)
     scroller.setFrameShape(QFrame.Shape.NoFrame)
     scroller.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -753,7 +782,7 @@ class DashboardShell(QWidget):
         self.controller.settings.setValue("showAdvancedNavigation", visible)
 
     def _add_page(self, key: str, widget: QWidget) -> None:
-        self.page_index[key] = self.stack.addWidget(_wrap_scroll(widget))
+        self.page_index[key] = self.stack.addWidget(_wrap_scroll(widget,cooling=key=="fans"))
 
     @staticmethod
     def _content(title: str, subtitle: str) -> tuple[QWidget, QVBoxLayout]:
@@ -1282,6 +1311,7 @@ class DashboardShell(QWidget):
         super().resizeEvent(event)
         self._reflow_fan_cards()
         self._reflow_cooling_tiles()
+        self._arrange_cooling_editor()
         self._arrange_argb_workspace()
 
     def _update_cooling_health(self) -> None:
@@ -1465,9 +1495,9 @@ class DashboardShell(QWidget):
         if curve_actions is None or regulation_actions is None:
             raise RuntimeError("Fan editor controls were not found")
         curve_box.setTitle("Температурна крива")
-        self.controller.curve_plot.setMinimumSize(190,230)
+        self.controller.curve_plot.setMinimumWidth(190)
+        self.controller.curve_plot.setFixedHeight(250)
         curve_box.setMinimumWidth(0)
-        curve_box.setMaximumHeight(365)
         self.fan_chart_box=curve_box
         self.controller.curve_line.setPen("#83b6ff",width=2)
         self.controller.curve_line.setFillLevel(0)
@@ -1483,7 +1513,7 @@ class DashboardShell(QWidget):
         footer.addWidget(self.controller.save_button)
         original_layout.addLayout(footer)
         curve_box.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum
         )
 
         self.fan_live_card = QFrame()
@@ -1643,10 +1673,18 @@ class DashboardShell(QWidget):
             QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum
         )
 
-        split = QGridLayout()
-        split.setContentsMargins(0, 0, 0, 0)
-        split.setHorizontalSpacing(13)
-        chart = QVBoxLayout()
+        # Compact windows use one column. Do not let a previously wide
+        # chart/inspector split impose a minimum width on the scroll page.
+        self._fan_split=QBoxLayout(QBoxLayout.Direction.TopToBottom)
+        split=self._fan_split
+        split.setContentsMargins(0,0,0,0)
+        split.setSpacing(13)
+        self._fan_editor_stacked=True
+        self._fan_chart_column=QWidget()
+        self._fan_chart_column.setMinimumWidth(0)
+        self._fan_chart_column.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Maximum)
+        chart=QVBoxLayout(self._fan_chart_column)
+        chart.setContentsMargins(0,0,0,0)
         chart.setSpacing(6)
         chart.addWidget(curve_box)
         self.fan_curve_operating = _label("Робоча точка: —", "minor", True)
@@ -1655,11 +1693,9 @@ class DashboardShell(QWidget):
         self.fan_curve_numeric.setToolTip("Змінює локальну чернетку; запис у ESP32 — окремою кнопкою.")
         self.fan_curve_numeric.clicked.connect(self.controller.edit_curve_numbers)
         chart.addWidget(self.fan_curve_numeric, alignment=Qt.AlignmentFlag.AlignLeft)
-        chart.addStretch(1)
-        split.addLayout(chart, 0, 0)
-        split.addWidget(self.fan_control_panel, 0, 1, alignment=Qt.AlignmentFlag.AlignTop)
-        split.setColumnStretch(0, 7)
-        split.setColumnStretch(1, 4)
+        split.addWidget(self._fan_chart_column)
+        split.addWidget(self.fan_control_panel)
+        self.fan_control_panel.setMaximumWidth(16777215)
         # Channel-specific actions and the Windows temperature selector are
         # always accessible, even when the taller FAN / TACH tab is selected.
         self.fan_selected_controls = selected_controls
@@ -1707,6 +1743,27 @@ class DashboardShell(QWidget):
         )
         self._refresh_fan_detail()
         self._add_page("fans", page)
+        self._arrange_cooling_editor()
+
+    def _arrange_cooling_editor(self):
+        if not hasattr(self,'_fan_split') or 'fans' not in self.page_index:
+            return
+        # The shell width is authoritative during resize, even if the child
+        # page still has its old geometry. Reserve margins and a scrollbar.
+        width=max(0,min(1650,self.width()-self.sidebar_scroll.width()-48))
+        stacked=width<850
+        if stacked==self._fan_editor_stacked:
+            return
+        self._fan_editor_stacked=stacked
+        self.fan_control_panel.setMaximumWidth(16777215 if stacked else 360)
+        self._fan_split.setDirection(QBoxLayout.Direction.TopToBottom if stacked else QBoxLayout.Direction.LeftToRight)
+        self._fan_split.setStretch(0,0 if stacked else 7)
+        self._fan_split.setStretch(1,0 if stacked else 4)
+        self._fan_split.setAlignment(self._fan_chart_column,Qt.AlignmentFlag(0) if stacked else Qt.AlignmentFlag.AlignTop)
+        self._fan_split.setAlignment(self.fan_control_panel,Qt.AlignmentFlag(0) if stacked else Qt.AlignmentFlag.AlignTop)
+        self.controller.curve_plot.setFixedHeight(250 if stacked else 275)
+        self.fan_curve_editor.updateGeometry()
+        self.fan_control_tabs.updateGeometry()
 
     def _all_visible_auto(self):
         if not self.is_connected or self._demo or not self._channel_mask_known or not self.available_channel_mask:
@@ -2087,10 +2144,9 @@ class DashboardShell(QWidget):
         editor = QHBoxLayout()
         editor.addWidget(self.scene_box, 1)
         self.argb_draft_rotor = FanRotor(draft=True)
-        self.argb_draft_rotor.setFixedSize(58,58)
+        self.argb_draft_rotor.setFixedSize(78,78)
         self.argb_draft_caption = _label("", "minor", True)
-        editor.addWidget(self.argb_draft_rotor)
-        editor.addWidget(self.argb_draft_caption)
+        self.argb_draft_caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
         control.addLayout(editor)
         self._static_drafts={}
         self._static_channel=1
@@ -2185,8 +2241,20 @@ class DashboardShell(QWidget):
         self.scene_box.currentIndexChanged.connect(self._argb_effect_changed)
         self.native_effects.mode.currentIndexChanged.connect(self._native_effect_changed)
         right.addStretch(1)
+        self.argb_unavailable=QFrame()
+        self.argb_unavailable.setObjectName('quietCard')
+        unavailable_layout=QVBoxLayout(self.argb_unavailable)
+        unavailable_layout.addWidget(_label('ARGB недоступний','labelTitle'))
+        self.argb_unavailable_hint=_label('', 'minor', True)
+        unavailable_layout.addWidget(self.argb_unavailable_hint)
+        self.argb_unavailable_channels=QPushButton('Канали ARGB')
+        self.argb_unavailable_channels.clicked.connect(lambda:self.argb_workspace_tabs.setCurrentIndex(2))
+        unavailable_layout.addWidget(self.argb_unavailable_channels,alignment=Qt.AlignmentFlag.AlignLeft)
+        right.insertWidget(0,self.argb_unavailable)
+        self.argb_unavailable.hide()
         self.case_layout=CaseLayoutPanel(self.controller)
         self.case_layout.mount_individual_editor(self._argb_right)
+        self.case_layout.mount_individual_preview(self.argb_draft_rotor,self.argb_draft_caption)
         layout.addWidget(self.case_layout)
         self._arrange_argb_workspace()
 
@@ -2266,9 +2334,16 @@ class DashboardShell(QWidget):
 
     def _refresh_lighting_context(self, *_args):
         if not hasattr(self,"case_layout"):return
-        visible=bool(self.argb_installed_mask) and not self.case_layout.group_editor_active
+        individual=not self.case_layout.group_editor_active
+        ch=self.zone_box.currentData()
+        available=self.is_argb_available(ch)
+        visible=individual and available
         self.argb_scene_editor.setVisible(visible)
         self.argb_owner.setVisible(visible)
+        self.argb_unavailable.setVisible(individual and not available)
+        if individual and not available:
+            caption=(f'Канал {ch:02d} не має доступного ARGB.' if ch in range(1,9) else 'Немає доступних ARGB-каналів.')
+            self.argb_unavailable_hint.setText(caption+' Вибери інший канал на корпусі або відкрий налаштування каналів.')
         self._argb_left.hide()
         self.case_layout._arrange_workspace()
 
@@ -2326,6 +2401,7 @@ class DashboardShell(QWidget):
         self._show_argb_effect_panel()
         self._refresh_argb_targets()
         self._refresh_argb_owner()
+        self._refresh_lighting_context()
 
     def argb_targets(self, all_zones: bool) -> list[int]:
         selected = self.zone_box.currentData()
@@ -2703,16 +2779,24 @@ class DashboardShell(QWidget):
         gl.addWidget(chart)
         chart.show()
         self._sensor_service_pages.append((graphs,"Графіки"))
-        self._local_sensor_page=None
-        if features.LOCAL_ESP_SENSORS:
-            local = _ActiveTabPage()
-            ll = QVBoxLayout(local)
-            ll.addWidget(self.hardware_sensor)
-            ll.addStretch(1)
-            self._local_sensor_page=local
-        else:
-            self.hardware_sensor.setParent(self)
-            self.hardware_sensor.hide()
+        # The tab remains discoverable in production, but the existing
+        # feature flag still blocks all hardware access and configuration.
+        local=_ActiveTabPage()
+        ll=QVBoxLayout(local)
+        if not features.LOCAL_ESP_SENSORS:
+            notice=QFrame()
+            notice.setObjectName("systemBanner")
+            notice.setProperty("state","warning")
+            notice_layout=QVBoxLayout(notice)
+            notice_layout.addWidget(_label("Локальні датчики вимкнено","labelTitle",True))
+            notice_layout.addWidget(_label("DS18B20 / NTC недоступні у поточній конфігурації проєкту.", "minor",True))
+            ll.addWidget(notice)
+            self.hardware_sensor.setEnabled(False)
+            self.hardware_sensor.tabs.setTabVisible(self.hardware_sensor.ntc_tab,True)
+            self.hardware_sensor.tabs.setTabVisible(self.hardware_sensor.tabs.indexOf(self.hardware_sensor.graph_box),False)
+        ll.addWidget(self.hardware_sensor)
+        ll.addStretch(1)
+        self._local_sensor_page=local
 
     def refresh_sensor_mapping(self):
         if not hasattr(self,"_sensor_mapping_rows"):return
@@ -2925,7 +3009,9 @@ class DashboardShell(QWidget):
         self.stack.setCurrentIndex(self.page_index[key])
         self._active_page = key
         self._refresh_workspace_health()
-        if key=="fans":self._reflow_cooling_tiles()
+        if key=="fans":
+            self._reflow_cooling_tiles()
+            self._arrange_cooling_editor()
         if key=="argb":self._arrange_argb_workspace()
         self.setAccessibleDescription(f"Активний розділ: {key}")
         self.stack.widget(self.page_index[key]).verticalScrollBar().setValue(0)
@@ -3309,8 +3395,12 @@ class DashboardShell(QWidget):
             index = next(i for i in range(8) if choices & (1 << i))
             if getattr(self.controller, "dashboard", None) is self:
                 self.controller.fan_box.setCurrentIndex(index)
-        if self.argb_installed_mask and not self.is_argb_installed(self.zone_box.currentData()):
-            choices=self.available_argb_mask or self.argb_installed_mask
+        # A FAN-only icon is a valid selection on the combined case map.
+        # Only fall back if the selected position has neither kind installed.
+        selected=self.zone_box.currentData()
+        present_mask=self.installed_channel_mask|self.argb_installed_mask
+        if present_mask and (selected not in range(1,9) or not present_mask&(1<<(selected-1))):
+            choices=self.available_argb_mask or self.argb_installed_mask or self.available_channel_mask or present_mask
             self.sync_zone(next(i for i in range(8) if choices & (1 << i)))
         present=bool(self.installed_channel_mask)
         self.fan_history_panel.setVisible(present)

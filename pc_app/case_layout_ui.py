@@ -430,15 +430,13 @@ class CaseLayoutPanel(QWidget):
         heading=QHBoxLayout()
         heading.addWidget(_label("Vinga Elegant · mATX","labelTitle"),1)
         canvas_box.addLayout(heading)
-        toolbar=QGridLayout()
-        toolbar.addWidget(_label("Вигляд"),0,0)
-        self.appearance=QComboBox();self.appearance.addItems(("Vinga Elegant","Каркас","Схема"))
-        toolbar.addWidget(self.appearance,0,1)
-        self.snap=QCheckBox("Прив’язка до сітки");self.snap.setChecked(self.snap_enabled);toolbar.addWidget(self.snap,1,0,1,2)
-        self.route=QCheckBox("Порядок LED");self.route.setChecked(True);toolbar.addWidget(self.route,0,2)
-        toolbar.setColumnStretch(1,1)
-        canvas_box.addLayout(toolbar)
-        canvas_box.addWidget(_label("391 × 325 × 205 мм · умовні іконки каналів"))
+        # v34: the case itself is the selector. Keep local view-state
+        # controls for existing settings/handlers, not as a visible toolbar.
+        self.appearance=QComboBox(self);self.appearance.addItems(("Vinga Elegant","Каркас","Схема"))
+        self.snap=QCheckBox("Прив’язка до сітки",self);self.snap.setChecked(self.snap_enabled)
+        self.route=QCheckBox("Порядок LED",self);self.route.setChecked(True)
+        for control in (self.appearance,self.snap,self.route):control.hide()
+        self._draft_preview_widget=None
         self.scene=QGraphicsScene(0,0,CASE_W,CASE_H,self)
         self.backdrop=CaseBackdrop();self.backdrop.grid=self.snap_enabled;self.scene.addItem(self.backdrop)
         self.appearance.currentIndexChanged.connect(self._appearance_changed)
@@ -530,6 +528,7 @@ class CaseLayoutPanel(QWidget):
         self.selection.setParent(fan_card)
         self.selection.hide()
         selected_info=QHBoxLayout()
+        self.selected_info=selected_info
         self.selected_ring=LedRing(height=78)
         self.selected_ring.setFixedWidth(78)
         selected_info.addWidget(self.selected_ring)
@@ -652,6 +651,18 @@ class CaseLayoutPanel(QWidget):
         self.inspector.layout().insertWidget(1,editor)
         self.set_group_editor(False)
 
+    def mount_individual_preview(self,rotor,caption):
+        """One preview in the geometry card; the effect editor has no copy."""
+        self._draft_preview_widget=QWidget()
+        self._draft_preview_widget.setFixedWidth(100)
+        layout=QVBoxLayout(self._draft_preview_widget)
+        layout.setContentsMargins(0,0,0,0)
+        layout.setSpacing(2)
+        layout.addWidget(rotor,alignment=Qt.AlignmentFlag.AlignHCenter)
+        layout.addWidget(caption)
+        self.selected_info.insertWidget(0,self._draft_preview_widget)
+        self._update_inspector()
+
     def edit_group(self,slot):
         if self.pending is not None or not 1<=slot<=8:return
         self.group.setCurrentIndex(slot-1)
@@ -662,7 +673,7 @@ class CaseLayoutPanel(QWidget):
         self.group_editor.setVisible(self.group_editor_active)
         self.order_card.setVisible(self.group_editor_active)
         self.return_to_channel.setVisible(self.group_editor_active)
-        self.route.setVisible(self.group_editor_active)
+        self.route.hide()
         for widget in self.route_legend:
             widget.setVisible(self.group_editor_active)
         self.reverse.setVisible(self.group_editor_active)
@@ -1011,7 +1022,10 @@ class CaseLayoutPanel(QWidget):
         else:
             self.fan_summary.setText("Усі канали приховано. Охолодження → Канали FAN / Підсвітка → Канали ARGB.")
             self.selected_ring.set_colors(())
-        self.selected_ring.setVisible(present)
+        draft_visible=present and available and not self.group_editor_active and self._draft_preview_widget is not None
+        self.selected_ring.setVisible(present and not draft_visible)
+        if self._draft_preview_widget is not None:
+            self._draft_preview_widget.setVisible(draft_visible)
         self.selection.setEnabled(bool(self.installed_mask|self.fan_installed_mask))
         counts=self.controller.led_counts
         members=self._visible_channels()

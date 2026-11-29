@@ -1302,10 +1302,15 @@ class DashboardSmokeTests(unittest.TestCase):
         tabs=shell.fan_control_tabs
         self.assertEqual([tabs.tabText(i) for i in range(tabs.count())],
                          ["Керування","Канали FAN","CPU / GPU Power","За програмами","Історія"])
+        self.assertTrue(shell._fan_editor_stacked)
+        self.assertEqual(scroll.horizontalScrollBar().maximum(),0)
         for widget in (self.window.curve_plot,self.window.save_button,
                        self.window.reread_curve_button,shell.temperature_source_button):
             scroll.ensureWidgetVisible(widget)
-            self.assertTrue(scroll.viewport().rect().contains(widget.mapTo(scroll.viewport(),widget.rect().bottomRight())))
+            self.assertTrue(scroll.viewport().rect().contains(
+                widget.rect().translated(widget.mapTo(scroll.viewport(),widget.rect().topLeft()))),
+                f"{widget.objectName() or type(widget).__name__}: viewport={scroll.viewport().rect()}, "
+                f"widget={widget.rect().translated(widget.mapTo(scroll.viewport(),widget.rect().topLeft()))}")
         shell.open_fan(6)
         self.assertEqual(self.window.current_fan,6)
         tabs.setCurrentIndex(4)
@@ -1326,7 +1331,12 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertTrue(shell.fan_control_panel.isAncestorOf(self.window.pid_checkbox))
             self.assertGreater(self.window.curve_plot.width(), 190)
             self.assertGreaterEqual(shell.fan_control_panel.width(), 270)
-            self.assertLessEqual(shell.fan_control_panel.width(), 360)
+            if width==1080:
+                self.assertTrue(shell._fan_editor_stacked)
+                self.assertAlmostEqual(shell.fan_control_panel.width(),shell._fan_chart_column.width(),delta=3)
+            else:
+                self.assertFalse(shell._fan_editor_stacked)
+                self.assertLessEqual(shell.fan_control_panel.width(), 360)
             chart_parent = self.window.curve_plot.parentWidget()
             self.assertIsNotNone(chart_parent)
 
@@ -1355,8 +1365,9 @@ class DashboardSmokeTests(unittest.TestCase):
         plot = self.window.curve_plot
         scroll = shell.stack.currentWidget()
         scroll.ensureWidgetVisible(plot)
-        bottom_right = plot.mapTo(scroll.viewport(), QPoint(plot.width() - 1, plot.height() - 1))
-        self.assertTrue(scroll.viewport().rect().contains(bottom_right))
+        bounds=plot.rect().translated(plot.mapTo(scroll.viewport(),QPoint(0,0)))
+        self.assertTrue(scroll.viewport().rect().contains(bounds),
+                        f"Plot {bounds} outside {scroll.viewport().rect()}")
         (x_min, x_max), (y_min, y_max) = plot.viewRange()
         self.assertLessEqual(x_min, 15)
         self.assertGreaterEqual(x_max, 100)
@@ -2117,8 +2128,11 @@ class DashboardSmokeTests(unittest.TestCase):
         shell = self.window.dashboard
         self.assertNotIn("pc", shell.nav)
         self.assertNotIn("pc", shell.page_index)
-        self.assertFalse(shell.device_settings.select_tab("local"))
-        self.assertTrue(shell.hardware_sensor.isHidden())
+        self.assertTrue(shell.device_settings.select_tab("local"))
+        shell.show_page("esp32")
+        self.assertTrue(shell.device_settings.tabs.currentWidget().isAncestorOf(shell.hardware_sensor))
+        self.assertFalse(shell.hardware_sensor.isEnabled())
+        self.assertTrue(shell.hardware_sensor.tabs.isTabVisible(shell.hardware_sensor.ntc_tab))
         self.assertTrue(shell.temperature_source_button.isHidden())
         with patch.object(self.window, "send", return_value=True) as send:
             with patch.object(self.window, "port", object()):
@@ -2247,6 +2261,11 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertTrue(case.group_editor.isHidden())
         self.assertTrue(case.order_card.isHidden())
         self.assertFalse(shell.argb_zone_map.isVisible())
+        self.assertTrue(case.appearance.isHidden())
+        self.assertTrue(case.snap.isHidden())
+        self.assertTrue(case.route.isHidden())
+        self.assertFalse(case.selected_ring.isVisible())
+        self.assertTrue(shell.argb_draft_rotor.isVisible())
         with patch.object(self.window,"send") as send:
             case.select_fan(4)
             self.assertEqual(shell.zone_box.currentData(),4)
@@ -2256,6 +2275,8 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertTrue(case.group_editor.isVisible())
             self.assertTrue(case.order_card.isVisible())
             self.assertFalse(shell.argb_scene_editor.isVisible())
+            self.assertFalse(shell.argb_draft_rotor.isVisible())
+            self.assertTrue(case.selected_ring.isVisible())
             self.assertTrue(case.group_buttons[1].isChecked())
             case.select_fan(6)
             self.assertEqual(shell.zone_box.currentData(),6)
@@ -2270,6 +2291,17 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertTrue(case.group_editor_active)
             case.return_to_channel.click()
             self.assertFalse(case.group_editor_active)
+            case.select_fan(2)  # FAN installed; ARGB hidden.
+            self.assertEqual(shell.zone_box.currentData(),2)
+            self.assertTrue(shell.argb_unavailable.isVisible())
+            self.assertTrue(shell.argb_scene_editor.isHidden())
+            self.assertFalse(shell.argb_draft_rotor.isVisible())
+            shell.set_argb_installed_mask(255)
+            self.assertEqual(case.selected,2)
+            self.assertTrue(shell.argb_scene_editor.isVisible())
+            self.assertFalse(shell.argb_unavailable.isVisible())
+            self.assertTrue(shell.argb_draft_rotor.isVisible())
+            self.assertFalse(case.selected_ring.isVisible())
             send.assert_not_called()
         captions=[b.text() for b in shell.findChildren(QPushButton)]
         self.assertNotIn("Скинути позиції",captions)
