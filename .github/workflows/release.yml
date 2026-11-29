@@ -5,13 +5,226 @@ on:
     tags:
       - 'v[0-9]*.[0-9]*.[0-9]*'
     branches:
-      - 'release/v[0-9]*.[0-9]*.[0-9]*'
+      - main
+
+# Serialize version allocation and publishing. New pushes may replace a queued
+# run; an in-flight run must never publish an obsolete main revision.
+concurrency:
+  group: paired-github-release
+  cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Resolve immutable release version
+        id: resolve
+        shell: bash
+        run: |
+          set -euo pipefail
+          pattern='^v[0-9]+\.[0-9]+\.[0-9]+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run native and protocol tests
+        run: |
+          bash test/native/run.sh
+          python -m unittest discover -s pc_app/tests -v
+          python -m compileall -q pc_app
+      - name: Install PlatformIO
+        run: python -m pip install --upgrade platformio
+      - name: Build and inspect prototype R2 DC PWM 1 kHz firmware
+        run: |
+          pio run -e esp32s3_n16r8_native_usb_prototype_dc_validated
+          python -c 'from pc_app.lan_ota import inspect_ota; print(inspect_ota(".pio/build/esp32s3_n16r8_native_usb_prototype_dc_validated/firmware.bin", "FANARGB-OTA-V1:N16R8-PROTO2-DC")[1])'
+      - name: Assemble complete 0x0 N16R8 firmware release package
+        shell: bash
+        run: |
+          set -euo pipefail
+          envdir=".pio/build/esp32s3_n16r8_native_usb_prototype_dc_validated"
+          distdir="dist/esp32s3_n16r8_native_usb_prototype_dc_validated"
+          mkdir -p "$distdir"
+          cp "$envdir/firmware.bin" "$envdir/bootloader.bin" "$envdir/partitions.bin" "$distdir/"
+          BOOT_APP0="$(find "$HOME/.platformio/packages/framework-arduinoespressif32" -name boot_app0.bin -print -quit)"
+          test -n "$BOOT_APP0"
+          cp "$BOOT_APP0" "$distdir/boot_app0.bin"
+          python scripts/merge_flash_images.py --directory "$distdir" \
+            --output "$distdir/ESP32S3-N16R8-PROTOTYPE-R2-DC-VALIDATED-FULL.bin"
+          cat > "$distdir/FLASH.txt" <<'EOF'
+          Target: ESP32-S3-WROOM-1-N16R8 (16MB flash, 8MB Octal PSRAM).
+          Prototype R2 Native USB; all 8 channels active.
+          PWM2=GPIO17, TACH2=GPIO11, ARGB2=GPIO18, ARGB7=GPIO8.
+          DC supply PWM enabled at 1000 Hz by default for the user's qualified prototype.
+          Verify wiring and hardware fail-ON before powering peripherals.
+          If the computer is powered on, do NOT flash.
+          FULL.bin contains bootloader/partitions/boot_app0/application and must
+          be flashed at offset 0x0, NEVER 0x10000.
+          Flashing FULL.bin at 0x0 overwrites NVS and stored device settings:
+          back up your settings before flashing.
+          python -m esptool --chip esp32s3 --port COMx write_flash 0x0 ESP32S3-N16R8-PROTOTYPE-R2-DC-VALIDATED-FULL.bin
+          EOF
+          python scripts/build_manifest.py --component firmware \
+            --environment esp32s3_n16r8_native_usb_prototype_dc_validated \
+            --directory "$distdir" --commit "$GITHUB_SHA" \
+            --file bootloader.bin --file partitions.bin --file boot_app0.bin \
+            --file firmware.bin --file ESP32S3-N16R8-PROTOTYPE-R2-DC-VALIDATED-FULL.bin
+          python -c "from pc_app.firmware_update import inspect_full_firmware; print(inspect_full_firmware('$distdir/ESP32S3-N16R8-PROTOTYPE-R2-DC-VALIDATED-FULL.bin'))"
+          (
+            cd "$distdir"
+            zip -q ../ESP32S3-N16R8-PROTOTYPE-R2-firmware.zip \
+              firmware.bin bootloader.bin partitions.bin boot_app0.bin \
+              ESP32S3-N16R8-PROTOTYPE-R2-DC-VALIDATED-FULL.bin \
+              manifest.json SHA256SUMS FLASH.txt
+          )
+      - uses: actions/upload-artifact@v4
+        with:
+          name: github-release-firmware
+          path: dist/ESP32S3-N16R8-PROTOTYPE-R2-firmware.zip
+          if-no-files-found: error
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Inject release version
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          $version = $env:RELEASE_TAG
+          if ($version -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') {
+            throw 'Invalid release version tag'
+          }
+          "APP_VERSION = '$version'" | Set-Content pc_app/_release_version.py -Encoding utf8
+      - name: Unit tests
+        run: python -m unittest discover -s pc_app/tests -v
+      - name: Install dependencies
+        run: python -m pip install -r pc_app/requirements.txt pyinstaller
+      - name: Smoke test Windows UI
+        shell: pwsh
+        run: |
+          $env:QT_QPA_PLATFORM = "offscreen"
+          python -m unittest pc_app.tests.test_dashboard_smoke pc_app.tests.test_firmware_update -v
+      - name: Prepare verified NWinfo
+        shell: pwsh
+        run: ./pc_app/prepare_nwinfo.ps1 -OutputDirectory dist/nwinfo
+      - name: Build standalone Windows EXE
+        run: python -m PyInstaller --clean --noconfirm --windowed --onefile --paths pc_app --add-data "dist/nwinfo;nwinfo" --collect-all esptool --name FanARGBControl pc_app/main.py
+      - name: Verify bundled modules and NWinfo
+        run: python pc_app/verify_windows_bundle.py dist/FanARGBControl.exe
+      - name: Package Windows release
+        shell: pwsh
+        run: |
+          python scripts/build_manifest.py --component windows --directory dist --commit $env:GITHUB_SHA --file FanARGBControl.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Windows manifest failed' }
+          Compress-Archive -Path @("dist/FanARGBControl.exe","dist/manifest.json","dist/SHA256SUMS") -DestinationPath dist/FanARGBControl-Windows.zip -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: github-release-windows
+          path: dist/FanARGBControl-Windows.zip
+          if-no-files-found: error
+
+  publish:
+    needs: [version, firmware, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify release revision and tag
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git fetch origin main --tags
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$GITHUB_REF" == "refs/heads/main" ]]; then
+            # A newer main commit must be built and tested by its own run.
+            [[ "$GITHUB_SHA" == "$(git rev-parse origin/main)" ]]
+          else
+            [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" == "$RELEASE_TAG" ]]
+            git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          fi
+          if git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"; then
+            [[ "$(git rev-list -n 1 "refs/tags/$RELEASE_TAG")" == "$GITHUB_SHA" ]]
+          fi
+      - uses: actions/download-artifact@v4
+        with:
+          name: github-release-firmware
+          path: release
+      - uses: actions/download-artifact@v4
+        with:
+          name: github-release-windows
+          path: release
+      - name: Create paired GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          test -s release/FanARGBControl-Windows.zip
+          test -s release/ESP32S3-N16R8-PROTOTYPE-R2-firmware.zip
+          release_tag="$RELEASE_TAG"
+          options=(--title "FanARGBControl $release_tag")
+          # Never replace an existing published release. Retry an interrupted
+          # publication only with a tag pointing to this exact built commit.
+          if gh release view "$release_tag" >/dev/null 2>&1; then
+            echo "Release $release_tag already exists; refusing to overwrite it."
+            exit 1
+          fi
+          if git show-ref --verify --quiet "refs/tags/$release_tag"; then
+            [[ "$(git rev-list -n 1 "refs/tags/$release_tag")" == "$GITHUB_SHA" ]]
+            options+=(--verify-tag)
+          else
+            [[ "$GITHUB_REF" == "refs/heads/main" ]]
+            options+=(--target "$GITHUB_SHA")
+          fi
+          gh release create "$release_tag" \
+            release/FanARGBControl-Windows.zip \
+            release/ESP32S3-N16R8-PROTOTYPE-R2-firmware.zip \
+            "${options[@]}" \
+            --notes "Paired Windows EXE and ESP32-S3-WROOM-1-N16R8 PROTOTYPE-R2 DC 1000 Hz firmware (PWM2=17 TACH2=11 ARGB2=18 ARGB7=8) from commit $GITHUB_SHA. 8 channels, CHMASK 255. Firmware ZIP includes verified full merged BIN at 0x0 (NVS RESET!) and standalone components. SHA256SUMS and manifest.json are included. Install Windows EXE or flash firmware only on explicit action, after hardware/power-stage validation. SHA-256 is not a code signature."
+
+          if [[ "$GITHUB_REF" == "refs/heads/main" ]]; then
+            # Reuse an existing stable tag at this exact revision on a retry.
+            release_tag="$(git tag --points-at "$GITHUB_SHA" | grep -E "$pattern" | sort -V | tail -n 1 || true)"
+            if [[ -z "$release_tag" ]]; then
+              latest="$(git tag --list | grep -E "$pattern" | sort -V | tail -n 1 || true)"
+              if [[ -z "$latest" ]]; then
+                release_tag=v1.0.0
+              else
+                IFS=. read -r major minor patch <<< "${latest#v}"
+                release_tag="v${major}.${minor}.$((10#$patch + 1))"
+              fi
+            fi
+          else
+            [[ "$GITHUB_REF_TYPE" == "tag" ]]
+            release_tag="$GITHUB_REF_NAME"
+          fi
+          [[ "$release_tag" =~ $pattern ]]
+          echo "tag=$release_tag" >> "$GITHUB_OUTPUT"
+          echo "Release version: $release_tag"
+
   firmware:
+    needs: version
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
