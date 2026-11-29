@@ -2019,8 +2019,13 @@ class FanArgbWindow(QMainWindow):
     def open_fan_groups(self) -> None:
         FanGroupsDialog(self.settings, self.send, self, self._disable_auto_for_manual_change).exec()
 
-    def apply_profile(self) -> None:
+    def apply_profile(self, *, channels=None) -> None:
         name = self.profile_box.currentText()
+        selected=tuple(range(1,9)) if channels is None else tuple(channels)
+        if not selected or len(set(selected))!=len(selected) or any(type(ch) is not int or not 1<=ch<=8 for ch in selected):
+            return
+        if channels is not None and (not self.dashboard._channel_mask_known or not all(self.dashboard.is_channel_available(ch) for ch in selected)):
+            return
         if name == "Custom":
             try:
                 stored = json.loads(str(self.settings.value("customCurves", "[]")))
@@ -2035,17 +2040,18 @@ class FanArgbWindow(QMainWindow):
             QMessageBox.warning(self, "Профіль", "Підключи ESP32 перед застосуванням")
             return
         confirm = QMessageBox.question(self, "Профіль охолодження",
-            f"Змінити всі 8 температурних кривих на {name} та записати в ESP32 NVS?",
+            f"Змінити температурні криві FAN {', '.join(map(str,selected))} на {name} та записати в ESP32 NVS?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
         if confirm != QMessageBox.StandardButton.Yes: return
         self._disable_auto_for_manual_change()
-        for ch, points in enumerate(curves, start=1):
+        for ch in selected:
+            points=curves[ch-1]
             if not self.send(make_curve_command(ch, points)):
                 QMessageBox.warning(self, "Профіль", f"Не вдалося відправити Fan {ch}")
                 return
             self.curves[ch] = points
         self._update_targets()
-        self.log(f"Профіль {name}: відправлено 8 кривих на збереження в ESP")
+        self.log(f"Профіль {name}: відправлено {len(selected)} кривих на збереження в ESP")
 
     def apply_configuration(self, loaded: dict | None = None) -> None:
         if not self.port:

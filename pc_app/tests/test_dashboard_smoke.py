@@ -310,7 +310,7 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertTrue(scroll.viewport().rect().contains(top_left + frame.rect().bottomRight()))
             self.assertTrue(shell.fan_cards[channel]["rotor"].isVisible())
             self.assertTrue(shell.fan_cards[channel]["title"].text().startswith(f"FAN {channel:02d}"))
-        self.assertEqual(scroll.verticalScrollBar().maximum(), 0)
+        # A8 secondary cards may scroll; primary fan cards remain visible.
         self.assertFalse(shell.fan_cards[2]["settings_button"].isEnabled())
         shell.fan_cards[8]["settings_button"].click()
         self.assertEqual(self.window.current_fan, 8)
@@ -353,30 +353,59 @@ class DashboardSmokeTests(unittest.TestCase):
         shell.set_connected(False)
         self.assertEqual(rotor.rpm, 0)
 
-    def test_overview_status_and_four_metrics_are_one_row(self):
-        shell = self.window.dashboard
-        self.assertEqual(len(shell._summary_cards), 5)
-        self.assertIs(shell._summary_cards[0], shell.system_banner)
-        self.assertEqual(shell._summary_grid_columns, 5)
+    def test_overview_a8_live_metrics_and_rgb_structure(self):
+        import time
+        from unittest.mock import patch
+        from monitor import TemperatureSensor
+        shell=self.window.dashboard
+        self.assertEqual(len(shell._summary_cards),4)
+        self.assertNotIn(shell.system_banner,shell._summary_cards)
+        self.assertEqual(shell._summary_grid_columns,4)
         self.assertTrue(shell.show_sources.isHidden())
-        self.assertTrue(shell.attention_filter.isHidden())
-        self.assertFalse(any(
-            button.text() == "Усі канали"
-            for button in shell.stack.widget(shell.page_index["overview"]).findChildren(QPushButton)
-        ))
-        self.assertTrue(any(
-            label.text() == "Головна"
-            for label in shell.stack.widget(shell.page_index["overview"]).findChildren(QLabel)
-        ))
-        for width in (1080, 1510):
-            self.window.resize(width, 850)
+        self.assertEqual(set(shell.overview_profile_buttons),{"Silent","Balanced","Performance"})
+        self.assertEqual(len(shell.overview_rgb_tiles),8)
+        self.assertTrue(all(v.text()=="—" for v in shell.overview_metrics.values()))
+        self.window.temperatures=[
+            TemperatureSensor("nwinfo/cpu/package","CPU",42.1),
+            TemperatureSensor("nwinfo/cpu/core","CPU core",39.0),
+            TemperatureSensor("nwinfo/gpu/core","GPU",51.5),
+            TemperatureSensor("nwinfo/smart/ssd","SSD",70.0),
+        ]
+        self.window.last_temperature_sample_at=time.monotonic()
+        shell.set_sensor_count(4)
+        self.assertEqual(shell.overview_metrics["cpu"].text(),"42.1 °C")
+        self.assertEqual(shell.overview_metrics["gpu"].text(),"51.5 °C")
+        self.window.last_temperature_sample_at-=20
+        shell.refresh_telemetry_freshness()
+        self.assertEqual(shell.overview_metrics["cpu"].text(),"—")
+        shell.set_connected(True,"COM5")
+        shell.set_channel_mask(255)
+        self.window.handle_line("CH 1 FAN=50% RPM=1100 TEMP=440 MODE=auto SENSOR=ok TYPE=3 FAULT=0")
+        self.window.handle_line("CH 2 FAN=70% RPM=1400 TEMP=440 MODE=auto SENSOR=ok TYPE=3 FAULT=0")
+        self.assertEqual(shell.overview_metrics["running"].text(),"2/8")
+        self.assertEqual(shell.overview_metrics["pwm"].text(),"60 %")
+        shell._last_fan_update[2]-=30
+        shell.refresh_telemetry_freshness()
+        self.assertEqual(shell.overview_metrics["running"].text(),"1/8")
+        self.assertEqual(shell.overview_metrics["pwm"].text(),"50 %")
+        with patch.object(self.window,"send") as send, patch.object(self.window,"apply_profile") as apply:
+            shell.set_installed_mask(253)
+            self.assertTrue(shell.overview_rgb_tiles[2][0].isHidden())
+            shell.overview_profile_buttons["Silent"].click()
+            apply.assert_called_once_with(channels=[1,3,4,5,6,7,8])
+            shell.overview_rgb_buttons[3].click()
+            self.assertEqual(shell.stack.currentIndex(),shell.page_index["argb"])
+            self.assertEqual(shell.zone_box.currentData(),3)
+            send.assert_not_called()
+        shell.set_installed_mask(255)
+        shell.show_page("overview")
+        for width in (1080,1510):
+            self.window.resize(width,850)
             self.window.show()
             self.app.processEvents()
-            for index in range(5):
-                self.assertEqual(shell._summary_grid.itemAtPosition(0, index).widget(),
-                                 shell._summary_cards[index])
-            rows = {w.y() for w in shell._summary_cards}
-            self.assertEqual(len(rows), 1)
+            for index in range(4):
+                self.assertEqual(shell._summary_grid.itemAtPosition(0,index).widget(),shell._summary_cards[index])
+            self.assertEqual(len({w.y() for w in shell._summary_cards}),1)
 
     def test_argb_page_scrolls_from_colors_to_openrgb_without_tabs_or_writes(self):
         from unittest.mock import patch
@@ -952,7 +981,11 @@ class DashboardSmokeTests(unittest.TestCase):
         if os.environ.get("SAVE_DASHBOARD_PREVIEW") != "1":
             self.skipTest("Set SAVE_DASHBOARD_PREVIEW=1 to capture screenshots")
         self.window.dashboard.set_connected(True, "DEMO", demo=True)
-        self.window.dashboard.set_sensor_count(7)
+        from monitor import TemperatureSensor
+        import time
+        self.window.temperatures=[TemperatureSensor("nwinfo/cpu/package","CPU",42.1), TemperatureSensor("nwinfo/gpu/core","GPU",51.3)]
+        self.window.last_temperature_sample_at=time.monotonic()
+        self.window.dashboard.set_sensor_count(2)
         for ch in range(1, 9):
             line = (
                 f"CH {ch} FAN={28 + ch * 5}% RPM={760 + ch * 155} "
@@ -1039,10 +1072,10 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertLessEqual(max(summary_widths) - min(summary_widths), 3)
             if width == 1080:
                 self.assertIn(shell._fan_grid_columns, (3, 4))
-                self.assertEqual(shell._summary_grid_columns, 5)
+                self.assertEqual(shell._summary_grid_columns, 4)
             else:
                 self.assertEqual(shell._fan_grid_columns, 4)
-                self.assertEqual(shell._summary_grid_columns, 5)
+                self.assertEqual(shell._summary_grid_columns, 4)
             for key in ("overview", "fans", "sensors", "argb", "esp32", "service", "case"):
                 shell.show_page(key)
                 self.app.processEvents()

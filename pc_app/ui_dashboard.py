@@ -5,11 +5,13 @@ the firmware/serial/safety behaviour stay in main.py.
 """
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Iterable
+import math
 import time
 
-from PySide6.QtCore import QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QKeySequence, QPalette, QShortcut
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QKeySequence, QPainter, QPalette, QPen, QPolygonF, QShortcut
 from settings_widgets import DesktopSettingsPanel
 from hardware_sensor_ui import FanTemperatureSourceDialog, HardwareSensorPanel
 from argb_studio_ui import ArgbStudioPanel
@@ -67,9 +69,13 @@ QFrame#nativeQuickStart, QFrame#nativeActions {
 }
 QFrame#metricSlot { border: 1px solid palette(mid); background: palette(base); border-radius: 8px; }
 QFrame#systemBanner {
-    background: transparent; border: none; border-right: 1px solid palette(mid);
-    border-radius: 0px;
+    background-color: palette(base); border: 1px solid palette(mid); border-radius: 9px;
 }
+QFrame#overviewZone { background: palette(button); border: 1px solid palette(mid); border-radius: 8px; }
+QFrame#brandMark { background: palette(midlight); border: 1px solid palette(mid); border-radius: 10px; }
+QLabel[role="metricHero"] { font-size: 19pt; font-weight: 650; }
+QLabel[role="eyebrow"] { color: palette(placeholder-text); font-size: 8pt; font-weight: 650; }
+QPushButton[role="profileShortcut"] { padding: 6px 9px; }
 QFrame#fanCard:hover { border: 1px solid palette(highlight); }
 QFrame#fanCard[state="warning"] { border-color: #b68745; }
 QFrame#fanCard[state="critical"] { border-color: #bb5561; }
@@ -78,12 +84,12 @@ QFrame#systemBanner[state="critical"] { border-left: 3px solid #bb5561; }
 QFrame#fanCard[state="disabled"], QFrame#zoneTile[disabled="true"] { background-color: palette(window); }
 QFrame#zoneTile { background-color: palette(base); border: 1px solid palette(mid); border-radius: 6px; }
 QFrame#zoneTile[selected="true"] { border-color: palette(highlight); }
-QFrame#systemBanner[state="normal"] { border-left: 3px solid palette(highlight); }
+QFrame#systemBanner[state="normal"] { border-left: 3px solid #55b890; }
 QFrame#zonePixels { background-color: palette(midlight); border: none; border-radius: 3px; }
 QFrame#zonePixels[selected="true"] { background-color: palette(highlight); }
 QFrame#settingsActionFooter { background-color: palette(base); border: 1px solid palette(mid); }
 QLabel[role="brand"] { font-size: 17pt; font-weight: 700; }
-QLabel[role="pageTitle"] { font-size: 18pt; font-weight: 650; }
+QLabel[role="pageTitle"] { font-size: 20pt; font-weight: 650; }
 QLabel[role="bannerTitle"] { font-size: 15pt; font-weight: 650; }
 QLabel[role="bigNumber"] { font-size: 19pt; font-weight: 650; }
 QLabel[role="metricValue"] { font-size: 14pt; font-weight: 650; }
@@ -154,6 +160,65 @@ QLabel[role="minor"], QLabel[role="sectionLabel"] { color: palette(placeholder-t
 QProgressBar#fanDuty[state="warning"]::chunk { background-color: #b68745; }
 QProgressBar#fanDuty[state="critical"]::chunk { background-color: #bb5561; }
 """
+
+
+class _PixelStrip(QFrame):
+    """Only known requested colours; no assertion of physical LED state."""
+    def __init__(self, parent=None, *, height=12, pixels=12):
+        super().__init__(parent)
+        self.setFixedHeight(height)
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.pixels = pixels
+        self._colors = ()
+
+    def set_colors(self, colors):
+        colors = tuple(tuple(c) for c in colors)
+        if colors != self._colors:
+            self._colors = colors
+            self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        colors = self._colors
+        step = self.width() / self.pixels
+        for i in range(self.pixels):
+            color = QColor(*colors[i*len(colors)//self.pixels]) if colors else self.palette().color(QPalette.ColorRole.Mid)
+            p.setBrush(color)
+            p.drawRoundedRect(QRectF(i*step+1,1,max(1.,step-2),max(1.,self.height()-2)),2,2)
+
+
+class _TelemetrySpark(QWidget):
+    """Tiny graph of real local temperature samples, with no demo values."""
+    def __init__(self):
+        super().__init__()
+        self.values = deque(maxlen=30)
+        self.setFixedSize(58,24)
+        self.setToolTip("Останні фактичні виміри NWinfo")
+
+    def append(self,value):
+        self.values.append(value)
+        self.update()
+
+    def clear(self):
+        if self.values:
+            self.values.clear()
+            self.update()
+
+    def paintEvent(self,event):
+        if len(self.values)<2:
+            return
+        p=QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(self.palette().color(QPalette.ColorRole.Highlight),1.5))
+        lo,hi=min(self.values),max(self.values)
+        points=[QPointF(2+(self.width()-4)*i/(len(self.values)-1),
+                        self.height()-3-(self.height()-6)*(v-lo)/max(1.,hi-lo))
+                for i,v in enumerate(self.values)]
+        p.drawPolyline(QPolygonF(points))
 
 
 def _move_controls(source: QLayout, destination: QLayout) -> None:
@@ -429,10 +494,24 @@ class DashboardShell(QWidget):
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(14, 20, 14, 16)
         layout.setSpacing(5)
-        layout.addWidget(_label("FanARGB", "brand"))
-        layout.addWidget(_label("ESP32-S3 · керування", "minor"))
+        brand = QHBoxLayout()
+        mark = QFrame()
+        mark.setObjectName("brandMark")
+        mark.setFixedSize(40,40)
+        mark_layout = QVBoxLayout(mark)
+        mark_layout.setContentsMargins(0,0,0,0)
+        rotor = FanRotor()
+        rotor.setFixedSize(36,36)
+        mark_layout.addWidget(rotor, alignment=Qt.AlignmentFlag.AlignCenter)
+        brand.addWidget(mark)
+        names = QVBoxLayout()
+        names.setSpacing(0)
+        names.addWidget(_label("FanARGB.", "brand"))
+        names.addWidget(_label("ESP32-S3 / CONTROL", "eyebrow"))
+        brand.addLayout(names,1)
+        layout.addLayout(brand)
         layout.addSpacing(18)
-        layout.addWidget(_label("ОСНОВНЕ", "sectionLabel"))
+        layout.addWidget(_label("КЕРУВАННЯ", "sectionLabel"))
 
         icons = {
             "overview": QStyle.StandardPixmap.SP_DirHomeIcon,
@@ -482,8 +561,17 @@ class DashboardShell(QWidget):
         self._toggle_advanced(self.advanced_toggle.isChecked())
         layout.addStretch(1)
         layout.addWidget(_label("Ctrl+K — швидкий пошук", "minor", True))
-        self.sidebar_connection_hint = _label("ESP32 не підключено", "minor", True)
-        layout.addWidget(self.sidebar_connection_hint)
+        device=QFrame()
+        device.setObjectName("quietCard")
+        info=QVBoxLayout(device)
+        info.setContentsMargins(10,9,10,9)
+        info.addWidget(_label("ESP32-S3","labelTitle"))
+        info.addWidget(_label("N16R8 · USB / LAN","minor"))
+        self.sidebar_connection_hint=_label("ESP32 не підключено","minor",True)
+        info.addWidget(self.sidebar_connection_hint)
+        self.sidebar_channel_hint=_label("8 FAN / 8 ARGB","minor")
+        info.addWidget(self.sidebar_channel_hint)
+        layout.addWidget(device)
         return panel
 
     def apply_dashboard_theme(self, theme: str, *, persist: bool = True) -> None:
@@ -635,56 +723,74 @@ class DashboardShell(QWidget):
             "Головна",
             "Стан ESP32 і керування вентиляторами.",
         )
-        # Keep the page heading and a compact, live controller status strip.
-        layout.setContentsMargins(7, 18, 7, 18)
-        layout.setSpacing(12)
-        telemetry = QFrame()
-        telemetry.setObjectName("metricsStrip")
-        strip_layout = QVBoxLayout(telemetry)
-        strip_layout.setContentsMargins(7, 7, 7, 7)
-        self._summary_grid = QGridLayout()
-        self._summary_grid.setHorizontalSpacing(8)
-        self._summary_grid.setVerticalSpacing(8)
-        self._summary_grid_columns = 5
-        self._summary_cards: list[QWidget] = []
+        # A8: independent measurement cards, safety banner and profile actions.
+        layout.setContentsMargins(7,12,7,18)
+        layout.setSpacing(8)
+        header=layout.takeAt(0).widget()
+        headline=QHBoxLayout()
+        headline.addWidget(header,1)
+        self.overview_profile_buttons={}
+        for name in ("Silent","Balanced","Performance"):
+            button=QPushButton(name)
+            button.setProperty("role","profileShortcut")
+            button.setToolTip("Застосувати до встановлених доступних FAN після підтвердження")
+            button.clicked.connect(lambda _=False,profile=name:self._apply_overview_profile(profile))
+            self.overview_profile_buttons[name]=button
+            headline.addWidget(button)
+        layout.addLayout(headline)
 
-        banner = QFrame()
+        banner=QFrame()
         banner.setObjectName("systemBanner")
-        banner.setProperty("state", "idle")
-        self.system_banner = banner
-        status_layout = QVBoxLayout(banner)
-        status_layout.setContentsMargins(10, 5, 10, 5)
-        status_layout.setSpacing(3)
-        status_layout.addWidget(_label("ESP32-S3", "sectionLabel"))
-        self.health_title = _label("Контролер не підключено", "metricValue", True)
-        status_layout.addWidget(self.health_title)
-        self.summary_esp = _label("USB · —", "minor", True)
+        banner.setProperty("state","idle")
+        self.system_banner=banner
+        status_layout=QHBoxLayout(banner)
+        status_layout.setContentsMargins(12,6,12,6)
+        self.health_title=_label("Контролер не підключено","labelTitle",True)
+        status_layout.addWidget(self.health_title,1)
+        self.summary_esp=_label("USB · —","minor")
         status_layout.addWidget(self.summary_esp)
-        # Preserve the detailed state for diagnostics/accessibility, not as a
-        # multi-line block that needlessly doubles the dashboard height.
-        self.health_description = _label(
-            "Підключи ESP32 через USB для перевірки охолодження.", "minor", True
-        )
+        self.health_description=_label("","minor",True)
+        self.health_description.setParent(banner)
         self.health_description.hide()
-        banner.setMinimumWidth(0)
-        banner.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self._summary_cards.append(banner)
+        layout.addWidget(banner)
 
-        for key, title, hint in (
-            ("temp", "Датчики", "NWinfo · температури ПК"),
-            ("rgb", "ARGB", "OpenRGB"),
-            ("mqtt", "MQTT", "Home Assistant"),
-            ("pc", "Живлення ПК", "PWR_SW"),
-        ):
-            card, value = self._summary_card(title, "—", hint)
+        self._summary_grid=QGridLayout()
+        self._summary_grid.setSpacing(8)
+        self._summary_grid_columns=4
+        self._summary_cards=[]
+        self.overview_metrics={}
+        self._metric_sparks={}
+        self._overview_temp_sample=float("-inf")
+        for index,(key,title,hint) in enumerate((
+            ("cpu","CPU · максимум","NWinfo · температура"),
+            ("gpu","GPU · максимум","NWinfo · температура"),
+            ("running","Обертання FAN","TACH · актуальні дані"),
+            ("pwm","Середній PWM","Доступні канали"),
+        )):
+            card=QFrame()
+            card.setObjectName("metricSlot")
+            card.setMinimumWidth(0)
+            card.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
+            box=QVBoxLayout(card)
+            box.setContentsMargins(10,5,10,5)
+            box.setSpacing(2)
+            box.addWidget(_label(title,"minor"))
+            value=_label("—","metricHero")
+            value.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
+            read=QHBoxLayout()
+            read.setSpacing(3)
+            read.addWidget(value,1)
+            if key in ("cpu","gpu"):
+                spark=_TelemetrySpark()
+                self._metric_sparks[key]=spark
+                read.addWidget(spark)
+            box.addLayout(read)
+            box.addWidget(_label(hint,"minor",True))
             self._summary_cards.append(card)
-            setattr(self, f"summary_{key}", value)
-
-        for index, card in enumerate(self._summary_cards):
-            self._summary_grid.addWidget(card, 0, index)
-            self._summary_grid.setColumnStretch(index, 1)
-        strip_layout.addLayout(self._summary_grid)
-        layout.addWidget(telemetry)
+            self.overview_metrics[key]=value
+            self._summary_grid.addWidget(card,0,index)
+            self._summary_grid.setColumnStretch(index,1)
+        layout.addLayout(self._summary_grid)
 
         heading = QHBoxLayout()
         heading.setSpacing(12)
@@ -717,8 +823,7 @@ class DashboardShell(QWidget):
         )
         self.attention_filter.setAccessibleName("Показати тільки проблемні вентилятори")
         self.attention_filter.toggled.connect(self._toggle_attention_filter)
-        self.attention_filter.setParent(self)  # retained logic without extra toolbar
-        self.attention_filter.hide()
+        heading.addWidget(self.attention_filter)
         layout.addLayout(heading)
 
         grid = QGridLayout()
@@ -787,9 +892,135 @@ class DashboardShell(QWidget):
         empty_box.addWidget(self.attention_empty_text)
         self.attention_empty_card.setVisible(False)
         layout.addWidget(self.attention_empty_card)
+        self._create_overview_extras(layout)
         layout.addStretch(1)
         self._add_page("overview", page)
         self._reflow_fan_cards()
+
+    def _apply_overview_profile(self,profile):
+        if not self.is_connected or self._demo or not self._channel_mask_known:
+            return
+        channels=[ch for ch in range(1,9) if self.is_channel_available(ch)]
+        if channels:
+            self.controller.profile_box.setCurrentText(profile)
+            self.controller.apply_profile(channels=channels)
+
+    def _create_overview_extras(self,layout):
+        extras=QHBoxLayout()
+        extras.setSpacing(12)
+        rgb=QFrame()
+        rgb.setObjectName("quietCard")
+        box=QVBoxLayout(rgb)
+        box.setContentsMargins(12,10,12,10)
+        row=QHBoxLayout()
+        row.addWidget(_label("Підсвітка ARGB","labelTitle"),1)
+        edit=QPushButton("Редактор")
+        edit.clicked.connect(lambda:self.show_page("argb"))
+        row.addWidget(edit)
+        box.addLayout(row)
+        self.overview_rgb_grid=QGridLayout()
+        self.overview_rgb_grid.setSpacing(6)
+        self.overview_rgb_tiles={}
+        self.overview_rgb_buttons={}
+        self.overview_rgb_counts={}
+        for ch in range(1,9):
+            tile=QFrame()
+            tile.setObjectName("overviewZone")
+            cell=QVBoxLayout(tile)
+            cell.setContentsMargins(6,5,6,5)
+            cell.setSpacing(3)
+            pick=QPushButton(f"ARGB {ch:02d}")
+            pick.setProperty("role","ghost")
+            pick.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
+            pick.clicked.connect(lambda _=False,c=ch:self._open_overview_zone(c))
+            cell.addWidget(pick)
+            strip=_PixelStrip()
+            cell.addWidget(strip)
+            count=_label("— LED","minor")
+            cell.addWidget(count)
+            self.overview_rgb_tiles[ch]=(tile,strip)
+            self.overview_rgb_buttons[ch]=pick
+            self.overview_rgb_counts[ch]=count
+            self.overview_rgb_grid.addWidget(tile,(ch-1)//4,(ch-1)%4)
+        for col in range(4):
+            self.overview_rgb_grid.setColumnStretch(col,1)
+        box.addLayout(self.overview_rgb_grid)
+        box.addWidget(_label("Кольори останніх локальних команд · не зчитування фізичних LED","minor",True))
+        extras.addWidget(rgb,2)
+        integrations=QFrame()
+        integrations.setObjectName("quietCard")
+        side=QVBoxLayout(integrations)
+        side.setContentsMargins(12,10,12,10)
+        side.setSpacing(6)
+        side.addWidget(_label("Інтеграції та система","labelTitle"))
+        for key,title,hint in (
+            ("temp","Датчики","NWinfo"),
+            ("rgb","OpenRGB","Мережевий міст"),
+            ("mqtt","MQTT","Home Assistant"),
+            ("pc","Живлення ПК","PWR_SW"),
+        ):
+            side.addWidget(_label(title,"sectionLabel"))
+            value=_label("—","minor",True)
+            value.setToolTip(hint)
+            side.addWidget(value)
+            setattr(self,f"summary_{key}",value)
+        side.addStretch(1)
+        extras.addWidget(integrations,1)
+        layout.addLayout(extras)
+
+    def _open_overview_zone(self,ch):
+        if self.is_channel_available(ch):
+            self.zone_box.setCurrentIndex(ch-1)
+            self.show_page("argb")
+
+    def _refresh_overview_metrics(self):
+        now=time.monotonic()
+        stamp=self.controller.last_temperature_sample_at
+        fresh=0<=now-stamp<=7.0
+        for kind in ("cpu","gpu"):
+            samples=[s.celsius for s in self.controller.temperatures
+                     if (s.sensor_id.casefold().startswith("nwinfo/"+kind+"/")
+                         or s.sensor_id.casefold()==kind)
+                     and math.isfinite(s.celsius) and 0<=s.celsius<=125]
+            value=max(samples) if fresh and samples else None
+            self.overview_metrics[kind].setText("—" if value is None else f"{value:.1f} °C")
+            spark=self._metric_sparks[kind]
+            if value is None:
+                spark.clear()
+            elif stamp!=self._overview_temp_sample:
+                spark.append(value)
+        self._overview_temp_sample=stamp
+        active=[s for ch,s in self._fan_statuses.items()
+                if self.is_connected and self.is_channel_available(ch)
+                and not self._fan_telemetry_stale(ch,now)]
+        tach=[s for s in active if s.rpm_feedback]
+        self.overview_metrics["running"].setText(
+            f"{sum(s.rpm>0 for s in tach)}/{self.available_channel_mask.bit_count()}" if tach else "—")
+        self.overview_metrics["running"].setToolTip(f"TACH підтверджено для {len(tach)} каналів")
+        self.overview_metrics["pwm"].setText(f"{sum(s.pwm for s in active)/len(active):.0f} %" if active else "—")
+        self.overview_metrics["pwm"].setToolTip(f"Актуальні статуси PWM: {len(active)} каналів")
+
+    def _refresh_zone_previews(self):
+        if not hasattr(self,"overview_rgb_tiles"):
+            return
+        counts=self.controller.led_counts
+        for ch,(tile,strip) in self.overview_rgb_tiles.items():
+            colors=self._argb_colors.get(ch,())
+            bright=self._argb_brightness.get(ch,255)
+            shown=tuple(tuple(round(v*bright/255) for v in rgb) for rgb in colors)
+            strip.set_colors(shown)
+            self.overview_rgb_counts[ch].setText(f"{counts[ch-1]} LED" if counts is not None and len(counts)==8 else "— LED")
+
+    def _reflow_overview_zones(self):
+        for tile,_ in self.overview_rgb_tiles.values():
+            self.overview_rgb_grid.removeWidget(tile)
+            tile.hide()
+        visible=[ch for ch in range(1,9) if self.is_channel_installed(ch)]
+        for i,ch in enumerate(visible):
+            tile=self.overview_rgb_tiles[ch][0]
+            self.overview_rgb_grid.addWidget(tile,i//4,i%4)
+            tile.show()
+            self.overview_rgb_buttons[ch].setEnabled(self.is_channel_available(ch))
 
     def _edit_channel_names(self) -> None:
         if not self.channel_names.edit(self):
@@ -820,6 +1051,8 @@ class DashboardShell(QWidget):
     def refresh_telemetry_freshness(self) -> None:
         """Expire individual card values even while PONG/USB stays connected."""
         self.controller.refresh_pc_temperature_evidence()
+        self._refresh_overview_metrics()
+        self._refresh_zone_previews()
         if not self.is_connected:
             return
         now = time.monotonic()
@@ -972,6 +1205,7 @@ class DashboardShell(QWidget):
         if self._demo:
             title = "DEMO · тестові дані"
             detail = "Локальна демонстрація; ці дані не підтверджують стан контролера."
+        self._refresh_overview_metrics()
         self.health_title.setText(title)
         self.health_description.setText(detail)
         self.system_banner.setToolTip(detail)
@@ -1644,6 +1878,9 @@ class DashboardShell(QWidget):
     def _refresh_argb_names(self) -> None:
         for channel, button in self.argb_channel_buttons.items():
             name = self.channel_names.title("ARGB", channel)
+            self.overview_rgb_buttons[channel].setText(self.channel_names.names["ARGB", channel] or f"ARGB {channel:02d}")
+            self.overview_rgb_buttons[channel].setToolTip(plain_tooltip(name))
+            self.overview_rgb_buttons[channel].setAccessibleName(f"Відкрити {name}")
             button.setAccessibleName(f"Вибрати {name}")
             button.setToolTip(plain_tooltip(f"{name} · вибір каналу без відправлення команд"))
 
@@ -1673,6 +1910,7 @@ class DashboardShell(QWidget):
         for ch in channels:
             if self._argb_colors.pop(ch, None) is not None:
                 self.fan_cards[ch]["rotor"].set_strip_preview(None)
+        self._refresh_zone_previews()
 
     def note_argb_readback(self, channel: int, source: str, active: bool) -> None:
         if not self.is_connected or self._demo or not self.is_channel_available(channel):
@@ -1809,6 +2047,7 @@ class DashboardShell(QWidget):
             brightness = self._argb_brightness.get(channel, 255)
             shown = [tuple(round(value * brightness / 255) for value in rgb) for rgb in colors]
             self.fan_cards[channel]["rotor"].set_strip_preview(shown, animated=len(colors) > 1)
+        self._refresh_zone_previews()
 
     def _create_pc(self, pc_box: QGroupBox) -> None:
         page, layout = self._content(
@@ -2190,6 +2429,8 @@ class DashboardShell(QWidget):
                    and self.is_channel_available(self.controller.current_fan))
         for button in self.fan_preset_buttons.values():
             button.setEnabled(enabled)
+        for button in self.overview_profile_buttons.values():
+            button.setEnabled(self.is_connected and not self._demo and self._channel_mask_known and bool(self.available_channel_mask))
 
     def _advance_fan_rotors(self) -> None:
         now = time.monotonic()
@@ -2269,6 +2510,7 @@ class DashboardShell(QWidget):
     def _apply_channel_masks(self) -> None:
         self.available_channel_mask = self.hardware_channel_mask & self.installed_channel_mask
         active = self.available_channel_mask.bit_count()
+        self.sidebar_channel_hint.setText(f"{self.installed_channel_mask.bit_count()} FAN / {self.installed_channel_mask.bit_count()} ARGB")
         self.channel_availability.setText(f"Доступно {active}/8 каналів" if self.installed_channel_mask == 255 else f"Встановлено {self.installed_channel_mask.bit_count()}/8")
         self.channel_availability.setToolTip(
             "Локально встановлені канали; доступність GPIO визначає ESP32. Приховування не змінює роботу контролера."
@@ -2325,6 +2567,8 @@ class DashboardShell(QWidget):
                 button.setEnabled(enabled)
             tile.style().unpolish(tile)
             tile.style().polish(tile)
+        self._reflow_overview_zones()
+        self._refresh_zone_previews()
         self.case_layout.set_installed_mask(self.installed_channel_mask)
         self.case_layout.set_mask(self.available_channel_mask)
         self.diagnostics.set_installed_mask(self.installed_channel_mask)
@@ -2356,6 +2600,7 @@ class DashboardShell(QWidget):
             f"{count} температур · {metric_count} інших" if count else
             f"0 температур · {metric_count} інших" if available else "Датчики недоступні"
         )
+        self._refresh_overview_metrics()
 
     def set_bridge_state(self, enabled: bool, frames: int = 0) -> None:
         if enabled:
