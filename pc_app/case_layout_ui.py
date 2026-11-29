@@ -5,23 +5,25 @@ import time
 import json
 try:
     from .brightness_widgets import BrightnessSlider
+    from .v28_widgets import LedRing, paint_ring
 except ImportError:
     from brightness_widgets import BrightnessSlider
+    from v28_widgets import LedRing, paint_ring
 
-from PySide6.QtCore import QPointF,QRectF,QSize,Qt,QTimer
+from PySide6.QtCore import QEvent,QPointF,QRect,QRectF,QSize,Qt,QTimer
 from PySide6.QtGui import (QColor,QBrush,QPen,QPainter,QFont,QPolygonF,
-    QPainterPath,QLinearGradient,QRadialGradient)
+    QPainterPath,QLinearGradient,QRadialGradient,QPalette,QKeySequence,QShortcut)
 from PySide6.QtWidgets import (QWidget,QHBoxLayout,QVBoxLayout,QFormLayout,QGraphicsView,
     QGraphicsScene,QGraphicsObject,QGraphicsItem,QLabel,QComboBox,QSpinBox,QCheckBox,
     QPushButton,QListWidget,QListWidgetItem,QAbstractItemView,QColorDialog,
-    QFrame,QGridLayout,QSizePolicy,QDialog,QDialogButtonBox,QLineEdit,QInputDialog,QSlider)
+    QFrame,QGridLayout,QSizePolicy,QDialog,QDialogButtonBox,QLineEdit,QInputDialog,QSlider,
+    QBoxLayout,QStyledItemDelegate,QStyle)
 try:
     from .case_layout import (KEY,LAYOUTS,MODES,DEFAULT_POSITIONS,CASE_W,CASE_H,FAN_SIZE,GRID,clamp_position,loads,dumps,group_command,parse_group,preview_group)
 except ImportError:
     from case_layout import (KEY,LAYOUTS,MODES,DEFAULT_POSITIONS,CASE_W,CASE_H,FAN_SIZE,GRID,clamp_position,loads,dumps,group_command,parse_group,preview_group)
 
-# The canvas is deliberately dark in either application theme: lit LEDs
-# remain readable, while every ordinary control follows the dashboard palette.
+# Chassis follows the current theme; ring artwork retains its contrast.
 ACCENT = "#6bbdff"
 GROUP_COLORS = ("#57c9ed","#bfa0ff","#69e2b2","#ffc46b","#ff859c","#8ab6ff","#d8df7b","#b3bdce")
 
@@ -36,6 +38,7 @@ def _gradient(x1,y1,x2,y2,a,b):
 def _label(text,role="minor"):
     label=QLabel(text)
     label.setProperty("role",role)
+    label.setTextFormat(Qt.TextFormat.PlainText)
     label.setWordWrap(True)
     return label
 
@@ -164,6 +167,9 @@ class CaseBackdrop(QGraphicsItem):
         if frame:
             p.setPen(QPen(QColor(ACCENT),.7,Qt.PenStyle.DashLine));p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRect(R(124,59,255,256));p.drawRect(R(38,42,86,143))
+            p.drawLine(point(25,43),point(390,43));p.drawLine(point(25,316),point(390,316))
+            text(205,37,"3 × 120 / 2 × 140",6.2)
+            text(382,101,"120",6,False,90);text(34,258,"120",6,False,-90)
             text(80,191,"КРІПЛЕННЯ",6)
 
 class FanItem(QGraphicsObject):
@@ -221,27 +227,10 @@ class FanItem(QGraphicsObject):
         if selected:
             p.setPen(_pen(ACCENT,1.4));p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRoundedRect(QRectF(-46,-46,92,92),11,11)
-        p.setPen(_pen("#425268"));p.setBrush(QColor("#101923"))
-        p.drawEllipse(QRectF(-35,-35,70,70))
-        p.save();p.rotate(self.angle)
-        blade=QPainterPath(QPointF(0,-6))
-        blade.cubicTo(QPointF(-8,-15),QPointF(-6,-22),QPointF(8,-22))
-        blade.cubicTo(QPointF(19,-20),QPointF(19,-9),QPointF(10,-5))
-        blade.quadTo(QPointF(4,-2),QPointF(0,-6))
-        for _ in range(7):
-            p.setPen(_pen("#485668",.65));p.setBrush(QColor("#354353"))
-            p.drawPath(blade);p.rotate(360/7)
-        p.restore()
-        if self.owner.installed_mask & (1 << (self.channel-1)):
-            for i in range(24):
-                rgb=self.preview[i*len(self.preview)//24] if self.preview else (47,59,73)
-                angle=math.radians(i*15-90)
-                center=QPointF(math.cos(angle)*31,math.sin(angle)*31)
-                color=QColor(*rgb)
-                p.setPen(_pen("#4d5c70",.55));p.setBrush(color)
-                p.drawEllipse(center,3.35,3.35)
-        p.setPen(_pen("#546477",.65));p.setBrush(QColor("#273340"))
-        p.drawEllipse(QRectF(-7,-7,14,14))
+        counts = self.owner.controller.led_counts
+        count = counts[self.channel-1] if counts and len(counts)==8 else 24
+        paint_ring(p, QRectF(-42,-42,84,84), self.preview, count=count,
+                   angle=self.angle, leds=bool(self.owner.installed_mask & (1 << (self.channel-1))))
         # A real RPM / PWM status marker, never generated demo telemetry.
         shell=getattr(self.owner.controller,"dashboard",None)
         status=shell._fan_statuses.get(self.channel) if shell else None
@@ -290,6 +279,106 @@ class CaseView(QGraphicsView):
         super().showEvent(event)
         self.fitInView(self.sceneRect(),Qt.AspectRatioMode.KeepAspectRatio)
 
+class CaseOrderList(QListWidget):
+    """Use native internal drag/drop, then restore the hidden membership slots."""
+    def __init__(self, owner):
+        super().__init__()
+        self.owner = owner
+
+    def dropEvent(self, event):
+        previous = self.owner._channels()
+        super().dropEvent(event)
+        self.owner._finish_order_drop(previous)
+
+
+class CaseOrderDelegate(QStyledItemDelegate):
+    """A v28 chain row with drag grip, number, swatch and three row actions."""
+    def __init__(self, owner):
+        super().__init__(owner.order)
+        self.owner = owner
+
+    def sizeHint(self, option, index):
+        return QSize(230, 46)
+
+    @staticmethod
+    def action_rects(rect):
+        # Identical hit testing and artwork, including after a resize.
+        return [QRect(rect.right()-84+i*27, rect.center().y()-12, 24, 24)
+                for i in range(3)]
+
+    def paint(self, p, option, index):
+        channel = index.data(Qt.ItemDataRole.UserRole)
+        visible = self.owner._visible_channels()
+        if channel not in visible:
+            return
+        row = visible.index(channel)
+        rect = option.rect.adjusted(1, 2, -1, -2)
+        palette = option.palette
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        foreground = palette.color(QPalette.ColorRole.Text)
+        muted = palette.color(QPalette.ColorRole.PlaceholderText)
+        border = palette.color(QPalette.ColorRole.Highlight if selected else QPalette.ColorRole.Mid)
+        group_color = QColor(GROUP_COLORS[self.owner.slot-1])
+        p.save()
+        p.setClipRect(option.rect)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(border, 1))
+        p.setBrush(palette.color(QPalette.ColorRole.Midlight if selected else QPalette.ColorRole.Button))
+        p.drawRoundedRect(QRectF(rect), 6, 6)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(muted)
+        for x in (rect.left()+7, rect.left()+11):
+            for dy in (-6, 0, 6):
+                p.drawEllipse(QPointF(x, rect.center().y()+dy), 1.2, 1.2)
+        number = QRect(rect.left()+18, rect.center().y()-11, 22, 22)
+        p.setBrush(group_color)
+        p.drawRoundedRect(QRectF(number), 5, 5)
+        p.setPen(QColor("#101820"))
+        font = p.font()
+        font.setBold(True)
+        p.setFont(font)
+        p.drawText(number, Qt.AlignmentFlag.AlignCenter, str(row+1))
+        fan = self.owner.fans.get(channel)
+        sample = QColor(*fan.preview[0]) if fan and fan.preview else palette.color(QPalette.ColorRole.Mid)
+        p.setPen(QPen(palette.color(QPalette.ColorRole.Mid), 1))
+        p.setBrush(sample)
+        p.drawRoundedRect(QRectF(rect.left()+47, rect.center().y()-7, 13, 13), 3, 3)
+        actions = self.action_rects(option.rect)
+        label_x = rect.left()+68
+        width = max(1, actions[0].left()-label_x-6)
+        title = self.owner.channel_names.title("ARGB", channel) if self.owner.channel_names else f"ARGB {channel:02d}"
+        p.setPen(foreground)
+        title_rect = QRect(label_x, rect.top()+2, width, 19)
+        p.drawText(title_rect, Qt.AlignmentFlag.AlignLeft|Qt.AlignmentFlag.AlignVCenter,
+                   p.fontMetrics().elidedText(title, Qt.TextElideMode.ElideRight, width))
+        font.setBold(False)
+        p.setFont(font)
+        counts = self.owner.controller.led_counts
+        count = f"{counts[channel-1]} LED" if counts and len(counts)==8 else "— LED"
+        p.setPen(muted)
+        p.drawText(QRect(label_x, rect.top()+20, width, 18),
+                   Qt.AlignmentFlag.AlignLeft|Qt.AlignmentFlag.AlignVCenter, count)
+        for target, glyph, enabled in zip(actions, ("↑", "↓", "×"),
+                                           (row>0, row<len(visible)-1, True)):
+            p.setPen(QPen(palette.color(QPalette.ColorRole.Mid), 1))
+            p.setBrush(palette.color(QPalette.ColorRole.Base))
+            p.drawRoundedRect(QRectF(target), 4, 4)
+            p.setPen(QColor("#cd6571") if glyph=="×" else foreground if enabled else muted)
+            p.drawText(target, Qt.AlignmentFlag.AlignCenter, glyph)
+        p.restore()
+
+    def editorEvent(self, event, model, option, index):
+        if event.type()==QEvent.Type.MouseButtonRelease and event.button()==Qt.MouseButton.LeftButton:
+            for rect, delta in zip(self.action_rects(option.rect), (-1, 1, 0)):
+                if rect.contains(event.position().toPoint()):
+                    channel = index.data(Qt.ItemDataRole.UserRole)
+                    slot = self.owner.slot
+                    # Do not reset the item model from inside its paint/editor callback.
+                    QTimer.singleShot(0, lambda c=channel,d=delta,s=slot: self.owner._order_action(c,d,s))
+                    return True
+        return super().editorEvent(event, model, option, index)
+
+
 class CaseLayoutPanel(QWidget):
     def __init__(self,controller):
         super().__init__()
@@ -328,8 +417,9 @@ class CaseLayoutPanel(QWidget):
         self.group.currentIndexChanged.connect(self._switch)
         self.group_summary=_label("0 каналів")
 
-        self.workspace=QHBoxLayout()
-        self.workspace.setSpacing(10)
+        self.workspace=QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self.workspace.setSpacing(12)
+        self._stacked = False
         canvas,canvas_box=_card()
         heading=QHBoxLayout()
         heading.addWidget(_label("Vinga Elegant · mATX","labelTitle"),1)
@@ -339,6 +429,7 @@ class CaseLayoutPanel(QWidget):
         heading.addWidget(self.reset_layout)
         canvas_box.addLayout(heading)
         toolbar=QHBoxLayout()
+        toolbar.addWidget(_label("Вигляд"))
         self.appearance=QComboBox();self.appearance.addItems(("Vinga Elegant","Каркас","Схема"))
         toolbar.addWidget(self.appearance)
         self.snap=QCheckBox("Прив’язка до сітки");self.snap.setChecked(self.snap_enabled);toolbar.addWidget(self.snap)
@@ -363,7 +454,15 @@ class CaseLayoutPanel(QWidget):
             item.angle=pos[2];item.setPos(pos[0],pos[1])
         self.scene.selectionChanged.connect(self._selected_item)
         legend=QHBoxLayout()
-        legend.addWidget(_label("● FAN працює   ·   ● зупинено / немає даних   ·   порядок LED"),1)
+        status_legend = QHBoxLayout()
+        status_legend.setSpacing(7)
+        for dot, caption, color in (("●","FAN працює","#72d6ad"),("●","Зупинено / немає даних","#9baabc"),("→","Порядок LED",ACCENT)):
+            marker = _label(dot)
+            marker.setStyleSheet(f"color:{color};")
+            status_legend.addWidget(marker)
+            status_legend.addWidget(_label(caption))
+        status_legend.addStretch(1)
+        legend.addLayout(status_legend,1)
         self.identify_button=QPushButton("Блимнути ARGB")
         self.identify_button.setToolTip("Три спалахи; ефект і NVS не змінюються.")
         self.identify_button.clicked.connect(self._identify)
@@ -376,48 +475,75 @@ class CaseLayoutPanel(QWidget):
         order_card,order_box=_card()
         order_box.addWidget(_label("Порядок LED у групі","labelTitle"))
         order_box.addWidget(self.group_summary)
-        self.order=QListWidget()
-        self.order.setMinimumHeight(180);self.order.setMaximumHeight(340)
+        self.order=CaseOrderList(self)
+        self.order.setObjectName("caseChain")
         self.order.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
-        self.order.model().rowsMoved.connect(lambda *args:self._changed())
+        self.order.setDefaultDropAction(Qt.DropAction.MoveAction)
+        self.order.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.order.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.order.setAccessibleName("Порядок LED у групі")
+        self.order.setAccessibleDescription("Alt+стрілка вгору/вниз — перемістити, Delete — виключити")
+        self.order_delegate=CaseOrderDelegate(self)
+        self.order.setItemDelegate(self.order_delegate)
         self.order.itemClicked.connect(lambda item:self.select_fan(item.data(Qt.ItemDataRole.UserRole)))
-        self.order.setToolTip("Перетягни рядки для зміни послідовності LED")
+        self.order.setToolTip("Перетягни рядок або натисни ↑ ↓ ×. Alt+↑/↓ та Delete — клавіатура.")
         order_box.addWidget(self.order)
-        buttons=QHBoxLayout()
-        for title,delta in (("↑ Вище",-1),("↓ Нижче",1)):
-            btn=QPushButton(title);btn.clicked.connect(lambda _=False,d=delta:self._move_order(d));buttons.addWidget(btn)
-        remove=QPushButton("Виключити");remove.clicked.connect(self._remove_order);buttons.addWidget(remove)
-        order_box.addLayout(buttons)
+        self.empty_order=_label("У групі немає доступних каналів")
+        order_box.addWidget(self.empty_order)
+        self._order_shortcuts=[]
+        for key, action in (("Alt+Up",lambda:self._move_order(-1)),
+                            ("Alt+Down",lambda:self._move_order(1)),("Delete",self._remove_order)):
+            shortcut=QShortcut(QKeySequence(key),self.order)
+            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(action)
+            self._order_shortcuts.append(shortcut)
         add_row=QHBoxLayout();self.add_channel=QComboBox()
         add_row.addWidget(self.add_channel,1)
-        add=QPushButton("+ Додати");add.clicked.connect(self._add_order);add_row.addWidget(add)
+        self.add_button=QPushButton("+ Додати");self.add_button.clicked.connect(self._add_order);add_row.addWidget(self.add_button)
         order_box.addLayout(add_row)
         order_box.addWidget(_label("Перетягни рядок або скористайся ↑ ↓. Схема оновлюється одразу."))
         left_layout.addWidget(order_card);left_layout.addStretch(1)
         self.workspace.addWidget(left,7)
 
         inspector=QWidget()
-        inspector.setMinimumWidth(255)
+        self.inspector=inspector
+        inspector.setMinimumWidth(270)
         inspector.setMaximumWidth(520)
         side=QVBoxLayout(inspector);side.setContentsMargins(0,0,0,0);side.setSpacing(8)
         fan_card,fan_box=_card()
-        fan_box.addWidget(_label("FAN / ARGB","labelTitle"))
+        self.inspector_title=_label("FAN / ARGB 01","labelTitle")
+        fan_box.addWidget(self.inspector_title)
         self.selection=QComboBox()
         self.selection.setAccessibleName("Вентилятор на макеті")
         for i in range(1,9):self.selection.addItem(f"FAN {i:02d} / ARGB {i:02d}",i)
         self.selection.currentIndexChanged.connect(lambda: self.select_fan(self.selection.currentData()))
         fan_box.addWidget(self.selection)
+        selected_info=QHBoxLayout()
+        self.selected_ring=LedRing(height=78)
+        self.selected_ring.setFixedWidth(78)
+        selected_info.addWidget(self.selected_ring)
         self.fan_summary=_label("Позиція / група")
-        fan_box.addWidget(self.fan_summary)
+        selected_info.addWidget(self.fan_summary,1)
+        fan_box.addLayout(selected_info)
+        fan_box.addWidget(_label("Поворот","sectionLabel"))
         row=QHBoxLayout()
         self.angle=QSpinBox();self.angle.setRange(0,359);self.angle.setSuffix("°");self.angle.setWrapping(True)
         self.angle.setAccessibleName("Кут повороту LED")
         self.angle.valueChanged.connect(self._rotate)
+        self.angle_slider=QSlider(Qt.Orientation.Horizontal)
+        self.angle_slider.setRange(0,359)
+        self.angle_slider.setAccessibleName("Поворот на макеті, градуси")
+        self.angle_slider.valueChanged.connect(self.angle.setValue)
+        self.angle.valueChanged.connect(self.angle_slider.setValue)
+        angle_row=QHBoxLayout()
+        angle_row.addWidget(self.angle_slider,1)
+        angle_row.addWidget(self.angle)
+        fan_box.addLayout(angle_row)
         self.rotate_buttons=[]
         for name,delta in (("−90°",-90),("+90°",90)):
             btn=QPushButton(name);btn.clicked.connect(lambda _=False,d=delta:self.angle.setValue((self.angle.value()+d)%360))
             self.rotate_buttons.append(btn)
-        row.addWidget(self.rotate_buttons[0]);row.addWidget(self.angle,1);row.addWidget(self.rotate_buttons[1])
+        row.addWidget(self.rotate_buttons[0]);row.addStretch(1);row.addWidget(self.rotate_buttons[1])
         fan_box.addLayout(row)
         self.reverse=QCheckBox("Реверс LED");self.reverse.toggled.connect(self._reverse);fan_box.addWidget(self.reverse)
         self.membership=QPushButton("Додати до групи");self.membership.clicked.connect(self._toggle_member);fan_box.addWidget(self.membership)
@@ -425,9 +551,22 @@ class CaseLayoutPanel(QWidget):
 
         effects_card,effect_box=_card()
         effect_box.addWidget(_label("Груповий світловий ефект","labelTitle"))
-        group_row=QHBoxLayout();group_row.addWidget(self.group,1)
-        new_group=QPushButton("+ Група");new_group.clicked.connect(self._new_group);group_row.addWidget(new_group)
-        effect_box.addLayout(group_row)
+        # Keep the original slot combo as the canonical state (profiles/readback).
+        self.group.setParent(effects_card)
+        self.group.hide()
+        self.group_chips=QGridLayout()
+        self.group_chips.setSpacing(5)
+        self.group_buttons={}
+        for slot in range(1,9):
+            button=QPushButton(self.group_names[slot-1])
+            button.setCheckable(True)
+            button.setStyleSheet(f"QPushButton {{border-left:3px solid {GROUP_COLORS[slot-1]};}} "
+                                 f"QPushButton:checked {{border:1px solid {GROUP_COLORS[slot-1]};border-left:3px solid {GROUP_COLORS[slot-1]};}}")
+            button.clicked.connect(lambda _=False,s=slot:self.group.setCurrentIndex(s-1))
+            self.group_buttons[slot]=button
+        self.new_group_button=QPushButton("+ Група")
+        self.new_group_button.clicked.connect(self._new_group)
+        effect_box.addLayout(self.group_chips)
         form=QFormLayout();form.setSpacing(5)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.group_name=QLineEdit();self.group_name.setMaxLength(48);self.group_name.editingFinished.connect(self._rename_group)
@@ -435,7 +574,13 @@ class CaseLayoutPanel(QWidget):
         self.layout=QComboBox();self.layout.addItems(LAYOUTS);form.addRow("Режим",self.layout)
         self.effect=QComboBox();self.effect.addItems(MODES);form.addRow("Ефект",self.effect)
         self.gap=QSpinBox();self.gap.setRange(0,64);form.addRow("Проміжок",self.gap)
-        self.speed=QSpinBox();self.speed.setRange(1,10);form.addRow("Швидкість",self.speed)
+        speed_row=QHBoxLayout()
+        self.speed=QSlider(Qt.Orientation.Horizontal);self.speed.setRange(1,10)
+        self.speed.setAccessibleName("Швидкість групового ефекту")
+        self.speed_value=_label("1 / 10")
+        self.speed.valueChanged.connect(lambda value:self.speed_value.setText(f"{value} / 10"))
+        speed_row.addWidget(self.speed,1);speed_row.addWidget(self.speed_value)
+        form.addRow("Швидкість",speed_row)
         self.bright=BrightnessSlider();form.addRow("Яскравість",self.bright)
         self.fade=QSpinBox();self.fade.setRange(0,10000);self.fade.setSuffix(" мс");form.addRow("Перехід",self.fade)
         self.direction=QCheckBox("Зворотний напрям групи");form.addRow(self.direction)
@@ -455,17 +600,20 @@ class CaseLayoutPanel(QWidget):
         side.addWidget(effects_card)
         self.workspace.addWidget(inspector,4)
         outer.addLayout(self.workspace,1)
-        footer,footer_box=_card()
+        footer_box=effect_box
         actions=QHBoxLayout();actions.setSpacing(6)
-        self.apply=QPushButton("Застосувати");self.apply.clicked.connect(lambda:self._apply(False))
-        self.save=QPushButton("Зберегти в ESP32");self.save.setProperty("role","primary");self.save.clicked.connect(lambda:self._apply(True))
+        self.apply=QPushButton("Застосувати зараз");self.apply.setProperty("role","primary");self.apply.clicked.connect(lambda:self._apply(False))
+        self.save=QPushButton("Зберегти в ESP32");self.save.clicked.connect(lambda:self._apply(True))
         self.read=QPushButton("Зчитати");self.read.clicked.connect(self._read)
         self.stop=QPushButton("Зупинити");self.stop.clicked.connect(self._stop)
-        for btn in (self.apply,self.save,self.read,self.stop):actions.addWidget(btn)
+        for btn in (self.apply,self.save):actions.addWidget(btn,1)
         footer_box.addLayout(actions)
+        secondary=QHBoxLayout()
+        self.stop.setProperty("role","danger")
+        for btn in (self.read,self.stop):secondary.addWidget(btn,1)
+        footer_box.addLayout(secondary)
         self.status=_label("Локальна чернетка · ESP32 ще не підтвердив групу")
         footer_box.addWidget(self.status)
-        side.addWidget(footer)
         side.addStretch(1)
         for field in (self.layout,self.effect): field.currentIndexChanged.connect(self._changed)
         for field in (self.gap,self.speed,self.bright,self.fade): field.valueChanged.connect(self._changed)
@@ -477,11 +625,24 @@ class CaseLayoutPanel(QWidget):
         self.timer=QTimer(self);self.timer.setInterval(120);self.timer.timeout.connect(self._preview);self.timer.start()
         self.deadline=QTimer(self);self.deadline.setSingleShot(True);self.deadline.timeout.connect(self._timeout)
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if not hasattr(self, "inspector"):
+            return
+        stacked = self.width() < 745
+        if stacked != self._stacked:
+            self._stacked=stacked
+            self.workspace.setDirection(QBoxLayout.Direction.TopToBottom if stacked else QBoxLayout.Direction.LeftToRight)
+            self.workspace.setStretch(0,0 if stacked else 7)
+            self.workspace.setStretch(1,0 if stacked else 4)
+            self.inspector.setMaximumWidth(16777215 if stacked else 520)
+
     def set_theme(self, dark):
         self.backdrop.dark = bool(dark)
         self.view.setBackgroundBrush(QBrush(QColor("#101318" if dark else "#eef2f7")))
         self.backdrop.update()
         for fan in self.fans.values():fan.update()
+        self.order.viewport().update()
 
     def _current(self): return self.data["groups"][self.slot-1]
     def _visible_channels(self):
@@ -500,7 +661,7 @@ class CaseLayoutPanel(QWidget):
         for ch, fan in self.fans.items():
             name = names.title("FAN", ch)
             argb = names.title("ARGB", ch)
-            self.selection.setItemText(ch-1, name)
+            self.selection.setItemText(ch-1, name if self.fan_installed_mask & (1 << (ch-1)) else argb)
             # Escape arbitrary local names in Qt rich-text tooltips.
             from html import escape
             fan.setToolTip("<span>" + escape(name + " / " + argb) + "</span>")
@@ -515,6 +676,7 @@ class CaseLayoutPanel(QWidget):
             title=self.channel_names.title("ARGB",c) if self.channel_names else f"ARGB {c:02d}"
             item=QListWidgetItem(title);item.setData(Qt.ItemDataRole.UserRole,c);self.order.addItem(item)
             item.setHidden(not bool((self.installed_mask & self.mask)&(1<<(c-1))))
+        self.order.setCurrentRow(channels.index(self.selected) if self.selected in self._visible_channels() else -1)
 
     def _switch(self):
         if self.loading or not hasattr(self,"order"):return
@@ -598,13 +760,42 @@ class CaseLayoutPanel(QWidget):
     def _route_changed(self,value):
         self.show_route=bool(value);self._draw_links()
 
+    def _free_slots(self):
+        return [slot for slot,g in enumerate(self.data["groups"],1)
+                if not g["channels"] and not self.active_masks.get(slot)
+                and self.group_names[slot-1]==f"Група {slot:02d}"]
+
+    def _refresh_group_buttons(self):
+        slots = tuple(slot for slot,g in enumerate(self.data["groups"],1)
+                      if slot==self.slot or g["channels"] or self.active_masks.get(slot)
+                      or self.group_names[slot-1]!=f"Група {slot:02d}")
+        if slots != getattr(self,"_shown_group_slots",None):
+            self._shown_group_slots=slots
+            for button in (*self.group_buttons.values(),self.new_group_button):
+                self.group_chips.removeWidget(button)
+                button.hide()
+            for i,slot in enumerate(slots):
+                button=self.group_buttons[slot]
+                self.group_chips.addWidget(button,i//2,i%2)
+                button.show()
+            self.group_chips.addWidget(self.new_group_button,len(slots)//2,len(slots)%2)
+            self.new_group_button.show()
+            self.group_chips.setColumnStretch(0,1);self.group_chips.setColumnStretch(1,1)
+        for slot,button in self.group_buttons.items():
+            name=self.group_names[slot-1].replace("&","&&")
+            if button.text()!=name:button.setText(name)
+            button.setChecked(slot==self.slot)
+            button.setEnabled(self.pending is None)
+        self.new_group_button.setEnabled(self.pending is None and bool(self._free_slots()))
+
     def _new_group(self):
-        for slot,g in enumerate(self.data["groups"],1):
-            if not g["channels"] and not self.active_masks.get(slot):
-                self.group.setCurrentIndex(slot-1)
-                self.group_name.setFocus();self.group_name.selectAll()
-                return
-        self.status.setText("Усі 8 слотів груп зайняті")
+        if self.pending is not None:return
+        free=self._free_slots()
+        if free:
+            slot=next((s for s in free if s!=self.slot),free[0])
+            self.group.setCurrentIndex(slot-1)
+            self.group_name.setFocus();self.group_name.selectAll()
+        else:self.status.setText("Усі 8 слотів груп зайняті")
 
     def _rename_group(self):
         name=self.group_name.text().strip() or f"Група {self.slot:02d}"
@@ -612,6 +803,7 @@ class CaseLayoutPanel(QWidget):
         self.group.setItemText(self.slot-1,name)
         self.group_name.setText(name)
         self.controller.settings.setValue("caseGroupNamesV28",json.dumps(self.group_names,ensure_ascii=False))
+        self._refresh_group_buttons()
 
     def _refresh_order_labels(self):
         counts=self.controller.led_counts
@@ -623,6 +815,12 @@ class CaseLayoutPanel(QWidget):
             n=f"{counts[ch-1]} LED" if counts and len(counts)==8 else "— LED"
             label=f"{number}    {name}    ·    {n}"
             if item.text()!=label:item.setText(label)
+            item.setToolTip(f"{name} · {n} · позиція {number}")
+        height=max(46,len(visible)*46+4)
+        if self.order.height()!=height:self.order.setFixedHeight(height)
+        self.order.setVisible(bool(visible))
+        self.empty_order.setVisible(not visible)
+        self.order.viewport().update()
         entries=[]
         for ch in range(1,9):
             if self.mask&(1<<(ch-1)) and self.installed_mask&(1<<(ch-1)) and ch not in self._channels():
@@ -633,6 +831,26 @@ class CaseLayoutPanel(QWidget):
             self.add_channel.clear()
             for name,ch in entries:self.add_channel.addItem(name,ch)
             if previous is not None:self.add_channel.setCurrentIndex(max(0,self.add_channel.findData(previous)))
+        self.add_channel.setEnabled(bool(entries))
+        self.add_button.setEnabled(bool(entries))
+
+    def _order_action(self,ch,delta,slot):
+        if self.slot!=slot or ch not in self._visible_channels():return
+        self.select_fan(ch)
+        if delta:self._move_order(delta)
+        else:self._remove_order()
+
+    def _finish_order_drop(self,previous):
+        moved=self._channels()
+        if len(moved)!=len(previous) or set(moved)!=set(previous):
+            self._order(previous)
+            return
+        visible=set(ch for ch in previous if self.mask & self.installed_mask & (1 << (ch-1)))
+        sequence=iter(ch for ch in moved if ch in visible)
+        normalized=[next(sequence) if ch in visible else ch for ch in previous]
+        if moved!=normalized:self._order(normalized)
+        self._changed()
+        self.select_fan(self.selected)
 
     def _move_order(self,delta):
         row=self.order.currentRow()
@@ -651,6 +869,7 @@ class CaseLayoutPanel(QWidget):
         row=self.order.currentRow()
         if row<0:return
         ch=self.order.item(row).data(Qt.ItemDataRole.UserRole)
+        if ch not in self._visible_channels():return
         self._order([c for c in self._channels() if c!=ch]);self._changed()
 
     def _add_order(self):
@@ -695,7 +914,8 @@ class CaseLayoutPanel(QWidget):
         present=bool((self.installed_mask|self.fan_installed_mask)&(1<<(self.selected-1)))
         member=self.selected in self._visible_channels()
         available=bool(self.installed_mask&self.mask&(1<<(self.selected-1)))
-        for w in (self.angle,*self.rotate_buttons):w.setEnabled(present)
+        for w in (self.angle,self.angle_slider,*self.rotate_buttons):w.setEnabled(present)
+        self.inspector_title.setText(f"FAN / ARGB {self.selected:02d}" if present else "FAN / ARGB")
         self.membership.setEnabled(available or member)
         self.reverse.setEnabled(member)
         self.membership.setText("Вилучити з групи" if member else "Додати до групи")
@@ -715,10 +935,17 @@ class CaseLayoutPanel(QWidget):
             counts = self.controller.led_counts
             rgb_count = f"{counts[self.selected-1]} LED" if counts and len(counts)==8 else "— LED"
             readback = shell._argb_readback.get(self.selected) if shell else None
-            mode = readback[0] if available and shell.is_connected and not shell._demo and readback and time.monotonic()-readback[1]<=15 else "режим невідомий"
+            # DashboardShell attaches to the controller only after this panel is constructed.
+            mode = readback[0] if available and shell is not None and shell.is_connected and not shell._demo and readback and time.monotonic()-readback[1]<=15 else "режим невідомий"
             rgb_info = f"ARGB · {rgb_count} · {mode}" if available else "ARGB недоступний"
             self.fan_summary.setText(name+"\n"+fan_info+"\n"+rgb_info+"\n"+("у цій групі" if member else "поза групою"))
-        else:self.fan_summary.setText("Усі канали приховано. Охолодження → Канали FAN / Підсвітка → Канали ARGB.")
+            self.selected_ring.set_led_count(counts[self.selected-1] if counts and len(counts)==8 else None)
+            self.selected_ring.set_geometry_preview(self.fans[self.selected].angle, leds=bool(self.installed_mask & (1 << (self.selected-1))))
+            self.selected_ring.set_colors(self.fans[self.selected].preview if available else ())
+        else:
+            self.fan_summary.setText("Усі канали приховано. Охолодження → Канали FAN / Підсвітка → Канали ARGB.")
+            self.selected_ring.set_colors(())
+        self.selected_ring.setVisible(present)
         self.selection.setEnabled(bool(self.installed_mask|self.fan_installed_mask))
         counts=self.controller.led_counts
         members=self._visible_channels()
@@ -846,6 +1073,7 @@ class CaseLayoutPanel(QWidget):
         for b in (self.apply,self.save):b.setEnabled(ready and bool(self._visible_channels()))
         for b in (self.read,self.stop):b.setEnabled(ready)
         self.group.setEnabled(self.pending is None)
+        self._refresh_group_buttons()
         self.identify_button.setEnabled(self._can_identify())
 
     def _apply(self,persist):

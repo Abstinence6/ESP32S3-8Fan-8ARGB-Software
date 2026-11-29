@@ -7,7 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (
     QFileDialog, QGroupBox, QHBoxLayout, QLabel,
-    QMessageBox, QProgressBar, QPushButton, QVBoxLayout, QSizePolicy,
+    QMessageBox, QProgressBar, QPushButton, QVBoxLayout, QSizePolicy,QGridLayout,
 )
 
 try:
@@ -48,13 +48,25 @@ class FlashWorker(QThread):
 
 class MaintenancePanel(QGroupBox):
     def __init__(self, controller):
-        super().__init__("Прошивка ESP32-S3")
+        super().__init__("")
+        self.setObjectName("maintenanceWorkspace")
         self.controller = controller
         self.worker = None
         self.firmware_path = ""
         self.selected_sha256 = ""
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
-        layout = QVBoxLayout(self)
+        layout = QGridLayout(self)
+        layout.setContentsMargins(0,0,0,0)
+        layout.setSpacing(10)
+        self.github_updates = GitHubUpdatePanel(self)
+        self.github_updates.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
+        layout.addWidget(self.github_updates,0,0)
+        usb = QGroupBox("USB · прошивка ESP32-S3")
+        usb_layout = QVBoxLayout(usb)
+        ota = QGroupBox("OTA через Wi-Fi")
+        ota_layout = QVBoxLayout(ota)
+        backup = QGroupBox("Резервні копії ПК")
+        backup_layout = QVBoxLayout(backup)
         backup_row = QHBoxLayout()
         export = QPushButton("Експорт налаштувань ПК…")
         export.clicked.connect(self.export_settings)
@@ -63,7 +75,7 @@ class MaintenancePanel(QGroupBox):
         restore.clicked.connect(self.import_settings)
         backup_row.addWidget(restore)
         backup_row.addStretch(1)
-        layout.addLayout(backup_row)
+        backup_layout.addLayout(backup_row)
 
         flash_row = QHBoxLayout()
         choose = QPushButton("Вибрати BIN…")
@@ -73,12 +85,12 @@ class MaintenancePanel(QGroupBox):
         self.status.setWordWrap(True)
         self.status.setMinimumWidth(0)
         flash_row.addWidget(self.status, 1)
-        layout.addLayout(flash_row)
+        usb_layout.addLayout(flash_row)
         self.flash_button = QPushButton("Прошити ESP32 через USB")
         self.flash_button.clicked.connect(self.flash)
+        self.flash_button.setProperty("role","primary")
         self.flash_button.setToolTip("Перед записом перевір живлення вентиляторів. FULL BIN стирає NVS.")
-        actions = QHBoxLayout()
-        actions.addWidget(self.flash_button, 1)
+        usb_layout.addWidget(self.flash_button)
         self.progress = QProgressBar()
         self.progress.setVisible(False)
         self.ota_dialog = None
@@ -86,19 +98,22 @@ class MaintenancePanel(QGroupBox):
         self.ota_supported = False
         self.ota_button = QPushButton("OTA через Wi-Fi…")
         self.ota_button.clicked.connect(self.open_ota)
-        actions.addWidget(self.ota_button, 1)
+        self.ota_button.setProperty("role","primary")
+        ota_layout.addWidget(QLabel("Перевір з’єднання та сумісність образу перед OTA."))
+        ota_layout.addWidget(self.ota_button)
         self.lan_button=QPushButton("LAN…")
         self.lan_button.clicked.connect(self.controller.open_lan_settings)
-        actions.addWidget(self.lan_button)
-        layout.addLayout(actions)
-        layout.addWidget(self.progress)
-        self.github_updates = GitHubUpdatePanel(self)
-        self.github_updates.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
-        layout.addWidget(self.github_updates)
+        ota_layout.addWidget(self.lan_button)
+        usb_layout.addWidget(self.progress)
         info = QLabel("FULL BIN скидає NVS. Перед записом забезпеч незалежне охолодження ПК.")
         info.setWordWrap(True)
         info.setProperty("role", "minor")
-        layout.addWidget(info)
+        usb_layout.addWidget(info)
+        layout.addWidget(usb,0,1)
+        layout.addWidget(ota,1,0)
+        layout.addWidget(backup,1,1)
+        layout.setColumnStretch(0,1)
+        layout.setColumnStretch(1,1)
 
     def open_ota(self) -> None:
         if self.ota_dialog is None:

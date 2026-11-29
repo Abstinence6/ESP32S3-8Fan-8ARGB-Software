@@ -103,7 +103,8 @@ class DeviceSettingsPanel(QWidget):
         root.addWidget(self.tabs)
 
         # Wi-Fi is persisted to ESP32 NVS, not to Windows QSettings.
-        wifi_box = QWidget()
+        wifi_box = QFrame()
+        wifi_box.setObjectName("settingsForm")
         wifi_form = QFormLayout(wifi_box)
         wifi_form.setContentsMargins(19, 18, 19, 17)
         wifi_form.setSpacing(11)
@@ -153,7 +154,8 @@ class DeviceSettingsPanel(QWidget):
         self.wifi_open.toggled.connect(self._toggle_open_wifi)
         self.tabs.addTab(wifi_box, "Wi-Fi")
 
-        mqtt_box = QWidget()
+        mqtt_box = QFrame()
+        mqtt_box.setObjectName("settingsForm")
         mqtt_form = QFormLayout(mqtt_box)
         mqtt_form.setContentsMargins(19, 18, 19, 17)
         mqtt_form.setSpacing(11)

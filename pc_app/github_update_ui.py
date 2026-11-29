@@ -65,6 +65,7 @@ class GitHubUpdatePanel(QGroupBox):
         layout.addWidget(self.status)
         buttons = QHBoxLayout()
         self.check_button = QPushButton("Перевірити оновлення")
+        self.check_button.setProperty("role","primary")
         self.check_button.clicked.connect(self.check)
         buttons.addWidget(self.check_button)
         self.firmware_button = QPushButton("FULL BIN…")

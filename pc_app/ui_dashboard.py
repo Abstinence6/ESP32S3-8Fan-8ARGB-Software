@@ -115,6 +115,9 @@ QPushButton[role="zoneHeader"] { background: transparent; border: 1px solid tran
 QPushButton[role="zoneHeader"]:checked { color: palette(highlight); font-weight: 650; }
 QPushButton[role="zoneHeader"]:focus { border-color: palette(highlight); }
 QFrame#zoneTile:hover { border-color: palette(highlight); }
+QListWidget#caseChain { border: none; background: transparent; padding: 0; }
+QGroupBox#maintenanceWorkspace { background: transparent; border: 0; margin: 0; padding: 0; }
+QFrame#settingsForm { background: palette(base); border: 1px solid palette(mid); border-radius: 9px; }
 QSlider::groove:horizontal { height: 5px; background: palette(mid); border-radius: 2px; }
 QSlider::sub-page:horizontal { background: palette(highlight); border-radius: 2px; }
 QSlider::handle:horizontal { width: 14px; height: 14px; margin: -5px 0; border: 1px solid palette(highlight); border-radius: 7px; background: palette(base); }
@@ -478,6 +481,12 @@ class DashboardShell(QWidget):
         case_box.setContentsMargins(7, 10, 7, 12)
         case_box.setSpacing(8)
         case_box.addWidget(self.case_layout)
+        case_header=case_box.itemAt(0).widget().layout()
+        case_title=case_header.takeAt(0).widget()
+        case_title_row=QHBoxLayout()
+        case_title_row.addWidget(case_title,1)
+        case_title_row.addWidget(self.case_layout.reset_layout)
+        case_header.insertLayout(0,case_title_row)
         case_box.addStretch(1)
         self._add_page("case", case_page)
         if features.PC_POWER:

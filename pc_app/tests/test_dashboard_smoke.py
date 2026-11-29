@@ -2194,6 +2194,38 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertTrue(case.backdrop.dark)
             send.assert_not_called()
 
+    def test_v28_case_rows_group_chips_and_rotation_are_local(self):
+        from unittest.mock import patch
+        shell=self.window.dashboard
+        case=shell.case_layout
+        shell.show_page("case")
+        with patch.object(self.window,"send") as send:
+            for ch in (3,1,2):
+                case.select_fan(ch)
+                case._toggle_member()
+            case.set_mask(253)  # ARGB 2 hidden by hardware, but membership retained.
+            case._order_action(1,-1,1)
+            self.assertEqual(case._channels(),[1,3,2])
+            case._order_action(3,0,1)
+            self.assertEqual(case._channels(),[1,2])
+            case._order_action(2,0,1)
+            self.assertEqual(case._channels(),[1,2])
+            case.set_mask(255)
+            case.select_fan(1)
+            case.angle_slider.setValue(135)
+            self.assertEqual(case.angle.value(),135)
+            self.assertEqual(case.data["positions"][0][2],135)
+            self.assertEqual(case.selected_ring._angle,135)
+            case.new_group_button.click()
+            self.assertEqual(case.slot,2)
+            case.group_name.setText("Корпус")
+            case.group_name.editingFinished.emit()
+            self.assertEqual(case.group_buttons[2].text(),"Корпус")
+            case.group_buttons[1].click()
+            self.assertEqual(case.slot,1)
+            self.assertEqual(case._channels(),[1,2])
+            send.assert_not_called()
+
     def test_case_layout_drag_rotation_and_group_draft_do_not_write(self):
         from unittest.mock import patch
         shell=self.window.dashboard
