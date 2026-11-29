@@ -568,7 +568,7 @@ class DashboardSmokeTests(unittest.TestCase):
         ):
             shell.scene_box.setCurrentText("За температурою")
             shell.argb_channel_buttons[3].click()
-            self.assertEqual(shell.scene_box.currentText(), "Off")
+            self.assertEqual(shell.scene_box.currentText(), "Статичний")
             shell.scene_box.setCurrentText("Static warm")
             with patch.object(settings, "setValue") as persist:
                 shell.argb_channel_buttons[1].click()
@@ -591,7 +591,7 @@ class DashboardSmokeTests(unittest.TestCase):
             restarted.dashboard.argb_channel_buttons[3].click()
             self.assertEqual(restarted.dashboard.scene_box.currentText(), "Static warm")
             restarted.dashboard.argb_channel_buttons[8].click()
-            self.assertEqual(restarted.dashboard.scene_box.currentText(), "Off")
+            self.assertEqual(restarted.dashboard.scene_box.currentText(), "Статичний")
         finally:
             restarted.close()
 

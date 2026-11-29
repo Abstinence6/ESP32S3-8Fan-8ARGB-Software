@@ -9,7 +9,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QCheckBox, QColorDialog, QComboBox, QGroupBox, QHBoxLayout, QLabel,
-    QMessageBox, QPushButton, QSlider, QVBoxLayout,
+    QMessageBox, QPushButton, QSlider, QVBoxLayout, QGridLayout,
 )
 try:
     from .native_effects_protocol import MODES, make_fx_set, parse_fx_line
@@ -30,7 +30,7 @@ class NativeEffectsPanel(QGroupBox):
         self.colors = ((20,160,255),(255,50,140))
         self._default = (0, self.colors, 3, 64, False, False)
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("Ефекти працюють без ПК. Аварійна індикація має пріоритет."))
+        self.setToolTip("Ефекти працюють без ПК. Аварійна індикація має пріоритет.")
         row = QHBoxLayout()
         self.mode = QComboBox()
         self.mode.addItems(MODES)
@@ -38,23 +38,31 @@ class NativeEffectsPanel(QGroupBox):
         self.direction = QCheckBox("Реверс")
         row.addWidget(self.direction)
         layout.addLayout(row)
-        colors = QHBoxLayout()
+        form=QGridLayout()
+        self.swatches=[]
         for i in range(2):
-            btn = QPushButton(f"Колір {i+1}…")
+            form.addWidget(QLabel(f"Колір {i+1}"),i,0)
+            btn=QPushButton()
+            btn.setAccessibleName(f"Колір {i+1}")
             btn.clicked.connect(lambda _=False,j=i:self._pick(j))
-            colors.addWidget(btn)
-        layout.addLayout(colors)
-        row = QHBoxLayout()
-        row.addWidget(QLabel("Швидкість"))
-        self.speed = QSlider(Qt.Orientation.Horizontal)
-        self.speed.setRange(1,10)
-        self.speed.setValue(3)
-        row.addWidget(self.speed)
-        row.addWidget(QLabel("Яскравість"))
-        self.brightness = BrightnessSlider()
+            self.swatches.append(btn)
+            form.addWidget(btn,i,1)
+        form.addWidget(QLabel("Яскравість"),2,0)
+        self.brightness=BrightnessSlider()
         self.brightness.setValue(64)
-        row.addWidget(self.brightness)
-        layout.addLayout(row)
+        form.addWidget(self.brightness,2,1)
+        form.addWidget(QLabel("Швидкість"),3,0)
+        speed_row=QHBoxLayout()
+        self.speed=QSlider(Qt.Orientation.Horizontal)
+        self.speed.setRange(1,10);self.speed.setValue(3)
+        speed_row.addWidget(self.speed,1)
+        speed_text=QLabel("3 / 10")
+        self.speed.valueChanged.connect(lambda v:speed_text.setText(f"{v} / 10"))
+        speed_row.addWidget(speed_text)
+        form.addLayout(speed_row,3,1)
+        form.setColumnStretch(1,1)
+        layout.addLayout(form)
+        self._refresh_swatches()
         self.boot = QCheckBox("Відтворювати при запуску ESP32 після збереження")
         layout.addWidget(self.boot)
         row = QHBoxLayout()
@@ -101,6 +109,7 @@ class NativeEffectsPanel(QGroupBox):
     def _fill(self, mode, colors, speed, brightness, direction, boot):
         self.mode.setCurrentIndex(mode)
         self.colors = colors
+        self._refresh_swatches()
         self.speed.setValue(speed)
         self.brightness.setValue(brightness)
         self.direction.setChecked(direction)
@@ -139,6 +148,13 @@ class NativeEffectsPanel(QGroupBox):
             colors = list(self.colors)
             colors[index] = (c.red(),c.green(),c.blue())
             self.colors = tuple(colors)
+            self._refresh_swatches()
+
+    def _refresh_swatches(self):
+        for button,rgb in zip(self.swatches,self.colors):
+            c=QColor(*rgb)
+            button.setText(c.name().upper())
+            button.setStyleSheet(f"background:{c.name()};color:{'#101318' if c.lightness()>120 else '#ffffff'}")
 
     def _ready(self):
         return self.supported and self._channel_available and self.controller.port is not None

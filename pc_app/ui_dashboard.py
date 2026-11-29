@@ -27,6 +27,7 @@ from application_profiles_ui import ApplicationProfilesDialog
 from profile_bank_ui import GlobalProfileSelector, ProfileOperation
 from fan_groups_ui import FanGroupBoard
 from native_effects_ui import NativeEffectsPanel
+from brightness_widgets import BrightnessSlider
 from native_effects_protocol import MODES as NATIVE_ARGB_MODES
 from reactive_argb_ui import ReactiveArgbPanel
 from audio_reactive_ui import AudioReactivePanel
@@ -41,7 +42,7 @@ from channel_names_ui import ChannelNames, ChannelTitle, plain_tooltip
 from protocol import FanStatus
 from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QComboBox, QFrame, QGridLayout, QGroupBox, QHBoxLayout,
-    QLabel, QLayout, QPushButton, QProgressBar, QRadioButton, QScrollArea, QSplitter,
+    QLabel, QLayout, QPushButton, QProgressBar, QRadioButton, QScrollArea, QSplitter, QColorDialog,
     QStackedWidget, QVBoxLayout, QWidget, QDialog, QLineEdit, QListWidget,
     QListWidgetItem, QSizePolicy, QTabWidget, QToolButton, QStyle, QApplication, QDialogButtonBox,
 )
@@ -1082,6 +1083,11 @@ class DashboardShell(QWidget):
             if hasattr(self,"argb_zone_tiles") and ch in self.argb_zone_tiles:
                 self.argb_zone_tiles[ch][1].set_colors(shown)
                 self.argb_zone_counts[ch].setText(caption)
+                name=self.channel_names.names["ARGB",ch]
+                self.argb_tile_names[ch].setText(name or f"ARGB {ch:02d}")
+                readback=self._argb_readback.get(ch)
+                state=readback[0] if readback and time.monotonic()-readback[1]<=ARGB_EVIDENCE_TTL else "—"
+                self.argb_tile_states[ch].setText(state)
 
     def _reflow_overview_zones(self):
         visible=[ch for ch in range(1,9) if self.is_argb_installed(ch)]
@@ -1809,8 +1815,8 @@ class DashboardShell(QWidget):
 
     def _create_argb(self, rgb_box, scenes: Iterable[str]) -> None:
         page, layout = self._content(
-            "Підсвітка ARGB",
-            "Кольори, автоматичні ефекти та синхронізація з OpenRGB.",
+            "Підсвітка",
+            "",
         )
         page_layout = layout
         self.argb_workspace_tabs = QTabWidget()
@@ -1845,6 +1851,8 @@ class DashboardShell(QWidget):
         map_layout.setSpacing(6)
         self.argb_zone_grid=map_layout
         self.argb_zone_counts={}
+        self.argb_tile_names={}
+        self.argb_tile_states={}
         self.argb_zone_tiles: dict[int, tuple[QFrame, QFrame]] = {}
         self.argb_channel_buttons: dict[int, QPushButton] = {}
         self.argb_channel_group = QButtonGroup(self)
@@ -1870,8 +1878,17 @@ class DashboardShell(QWidget):
             strip.setObjectName("zonePixels")
             strip.setProperty("selected", False)
             cell.addWidget(strip)
+            name=_label("", "labelTitle",True)
+            name.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            state=_label("—", "minor", True)
+            state.setAlignment(Qt.AlignmentFlag.AlignCenter)
             count=_label("— LED","minor")
+            count.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            cell.addWidget(name)
             cell.addWidget(count)
+            cell.addWidget(state)
+            self.argb_tile_names[ch]=name
+            self.argb_tile_states[ch]=state
             self.argb_zone_counts[ch]=count
             self.argb_channel_buttons[ch] = pick
             self.argb_zone_tiles[ch] = (tile, strip)
@@ -1879,7 +1896,9 @@ class DashboardShell(QWidget):
         for col in range(4):map_layout.setColumnStretch(col,1)
         self.argb_zone_map = zone_map
         left.addWidget(zone_map)
-        self.argb_owner = _label("", "minor", True)
+        self.argb_owner = _label("", "labelTitle", True)
+        self.argb_owner.setObjectName("selectedArgbZone")
+        self.argb_owner.setMargin(8)
         left.addWidget(self.argb_owner)
         self.argb_preview_card=QFrame()
         self.argb_preview_card.setObjectName("quietCard")
@@ -1906,6 +1925,7 @@ class DashboardShell(QWidget):
         self.zone_box.hide()  # internal state model, replaced by eight buttons
         control.addWidget(_label("Ефект", "labelTitle"))
         self.scene_box = QComboBox()
+        self.scene_box.addItem("Статичний", "static")
         for scene in scenes:
             if scene != "OpenRGB":
                 self.scene_box.addItem(scene, f"preset:{scene}")
@@ -1917,8 +1937,26 @@ class DashboardShell(QWidget):
         editor.addWidget(self.argb_draft_rotor)
         editor.addWidget(self.argb_draft_caption)
         control.addLayout(editor)
-        self.scope_one = QRadioButton("Лише вибрана зона")
-        self.scope_all = QRadioButton("Усі доступні зони")
+        self._static_drafts={}
+        self._static_channel=1
+        self.static_color=(112,201,255)
+        self.static_panel=QWidget()
+        static_form=QGridLayout(self.static_panel)
+        static_form.setContentsMargins(0,8,0,6)
+        static_form.addWidget(_label("Колір","minor"),0,0)
+        self.static_color_button=QPushButton("#70C9FF")
+        self.static_color_button.setAccessibleName("Колір статичного ефекту")
+        self.static_color_button.clicked.connect(self._pick_static_color)
+        static_form.addWidget(self.static_color_button,0,1)
+        static_form.addWidget(_label("Яскравість","minor"),1,0)
+        self.static_brightness=BrightnessSlider()
+        self.static_brightness.setValue(153)
+        static_form.addWidget(self.static_brightness,1,1)
+        static_form.setColumnStretch(1,1)
+        control.addWidget(self.static_panel)
+        self._refresh_static_swatch()
+        self.scope_one = QRadioButton("Ця зона")
+        self.scope_all = QRadioButton("Усі зони")
         self.scope_one.setChecked(True)
         scope_row = QHBoxLayout()
         scope_row.addWidget(self.scope_one)
@@ -1965,14 +2003,15 @@ class DashboardShell(QWidget):
         self.argb_effect_panels: dict[str, QWidget] = {}
         self.argb_effect_target_hint = _label("", "minor", True)
         self.argb_effect_target_hint.setTextFormat(Qt.TextFormat.PlainText)
-        right.addWidget(self.argb_effect_target_hint)
+        control.addWidget(self.argb_effect_target_hint)
         self.scene_box.insertSeparator(self.scene_box.count())
         # All native patterns are choices in the same effect selector.
         for mode, title in enumerate(NATIVE_ARGB_MODES):
             self.scene_box.addItem(title, f"native:{mode}")
         self.argb_effect_panels["native"] = self.native_effects
         self.native_effects.mode.hide()
-        right.addWidget(self.native_effects)
+        self.native_effects.setTitle("")
+        control.addWidget(self.native_effects)
         for key, title, panel in (
             ("temperature", "За температурою", self.temperature_argb),
             ("sensors", "За показниками датчиків", self.reactive_argb),
@@ -1980,11 +2019,11 @@ class DashboardShell(QWidget):
         ):
             self.scene_box.addItem(title, key)
             self.argb_effect_panels[key] = panel
-            right.addWidget(panel)
+            control.addWidget(panel)
         self.studio = ArgbStudioPanel(self.controller)
         self.scene_box.addItem("Власний ефект (Studio)", "studio")
         self.argb_effect_panels["studio"] = self.studio
-        right.addWidget(self.studio)
+        control.addWidget(self.studio)
         self.scene_box.currentIndexChanged.connect(self._argb_effect_changed)
         self.native_effects.mode.currentIndexChanged.connect(self._native_effect_changed)
         right.addStretch(1)
@@ -1992,7 +2031,10 @@ class DashboardShell(QWidget):
 
         # Put the active effect immediately under its selector. Hardware
         # setup and quick commands remain available further down the page.
-        control.addWidget(quick)
+        # Compatibility actions stay available to internal callers, but
+        # the one visible effect editor replaces the duplicate quick card.
+        quick.setParent(self)
+        quick.hide()
 
         openrgb = QWidget()
         openrgb_layout = QVBoxLayout(openrgb)
@@ -2081,7 +2123,13 @@ class DashboardShell(QWidget):
             for panel in (self.native_effects, self.reactive_argb, self.audio_reactive):
                 panel.set_channel(selected, available)
             self.temperature_argb.set_channel(selected, self.available_argb_mask)
-            key = self.controller.settings.value(f"argb/editor/{selected}", "")
+            if selected!=self._static_channel:
+                self._static_drafts[self._static_channel]=(self.static_color,self.static_brightness.value())
+                self._static_channel=selected
+                self.static_color,brightness=self._static_drafts.get(selected,((112,201,255),153))
+                self.static_brightness.setValue(brightness)
+                self._refresh_static_swatch()
+            key = self.controller.settings.value(f"argb/editor/{selected}", "static")
             if key == "native":  # Migrate the earlier family selector without a write.
                 key = f"native:{self.native_effects.mode.currentIndex()}"
             index = self.scene_box.findData(key)
@@ -2104,12 +2152,24 @@ class DashboardShell(QWidget):
         for channel, button in self.argb_channel_buttons.items():
             name = self.channel_names.title("ARGB", channel)
             caption=self.channel_names.names["ARGB",channel] or f"ARGB {channel:02d}"
-            button.setText(caption)
+            button.setText(f"ARGB {channel:02d}")
+            self.argb_tile_names[channel].setText(caption)
             self.overview_rgb_buttons[channel].setText(caption)
             self.overview_rgb_buttons[channel].setToolTip(plain_tooltip(name))
             self.overview_rgb_buttons[channel].setAccessibleName(f"Відкрити {name}")
             button.setAccessibleName(f"Вибрати {name}")
             button.setToolTip(plain_tooltip(f"{name} · вибір каналу без відправлення команд"))
+
+    def _refresh_static_swatch(self):
+        color=QColor(*self.static_color)
+        self.static_color_button.setText(color.name().upper())
+        self.static_color_button.setStyleSheet(f"background:{color.name()};color:{'#101318' if color.lightness()>120 else '#ffffff'}")
+
+    def _pick_static_color(self):
+        color=QColorDialog.getColor(QColor(*self.static_color),self,"Колір ARGB")
+        if color.isValid():
+            self.static_color=(color.red(),color.green(),color.blue())
+            self._refresh_static_swatch()
 
     def _refresh_argb_targets(self) -> None:
         targets = self.argb_targets(self.scope_all.isChecked())
@@ -2150,6 +2210,7 @@ class DashboardShell(QWidget):
         self._argb_readback[channel] = (f"{labels[mode]} · {round(brightness*100/255)}%", time.monotonic())
         self._argb_request.pop(channel, None)
         self._argb_brightness[channel] = brightness
+        self._refresh_zone_previews()
         if channel == self.zone_box.currentData():
             self._refresh_argb_owner()
 
@@ -2183,6 +2244,9 @@ class DashboardShell(QWidget):
         caption = "Чернетка · локально"
         if not self.is_argb_available(channel):
             caption = "Чернетка · зона недоступна"
+        elif key=="static":
+            colors=(self.static_color,)
+            brightness=self.static_brightness.value()
         elif key.startswith("preset:"):
             preset = RGB_SCENES.get(key.removeprefix("preset:"), {})
             brightness = preset.get("brightness", 255)
@@ -2233,7 +2297,10 @@ class DashboardShell(QWidget):
                 detail = request[0]
             elif readback or request:
                 detail = "дані застаріли"
-        text = f"Керування ARGB {channel:02d}: {owner}" + (f" · {detail}" if detail else "")
+        counts=self.controller.led_counts
+        count=f"{counts[channel-1]} LED" if counts and len(counts)==8 else "— LED"
+        name=self.channel_names.title("ARGB",channel)
+        text = f"{name}  ·  {count}  ·  {owner}" + (f" · {detail}" if detail else "")
         if self.argb_owner.text() != text:
             self.argb_owner.setText(text)
         enabled = [label for active, label in (
@@ -2362,8 +2429,7 @@ class DashboardShell(QWidget):
     def _create_sensors(self, sensors_box: QGroupBox) -> None:
         page, layout = self._content(
             "Датчики",
-            "Температури NWinfo та джерела для кривих вентиляторів." if not features.LOCAL_ESP_SENSORS
-            else "Температури NWinfo, фізичні DS18B20 / NTC та джерела для кривих вентиляторів.",
+            "",
         )
         sensors_box.setTitle("Датчики ПК · NWinfo")
         sensors_box.setMinimumHeight(360)
@@ -2636,14 +2702,24 @@ class DashboardShell(QWidget):
         self.argb_effect_target_hint.setVisible(bool(self.argb_installed_mask) and family in self.argb_effect_panels)
         for key, panel in self.argb_effect_panels.items():
             panel.setVisible(bool(self.argb_installed_mask) and family == key)
-        for control in (self.scope_one, self.scope_all,
-                        self.argb_scene_target, self.argb_apply_button):
-            control.setVisible(bool(family and family.startswith("preset:")))
+        self.static_panel.setVisible(family=="static")
+        basic=family=="static" or family.startswith("preset:")
+        for control in (self.scope_one, self.scope_all,self.argb_scene_target,self.argb_apply_button):
+            control.setVisible(bool(basic))
         self._refresh_argb_draft(time.monotonic())
         self._arrange_argb_workspace()
 
     def _apply_scene(self) -> None:
         key = self.scene_box.currentData()
+        if key=="static":
+            if not self.is_connected or self._demo:return
+            targets=self.argb_targets(self.scope_all.isChecked())
+            if not targets:return
+            self.controller.stop_host_argb()
+            for ch in targets:
+                if not self.controller.send(f"BRIGHT {ch} {self.static_brightness.value()}"):return
+                if not self.controller.send(f"LED {ch} "+" ".join(map(str,self.static_color))):return
+            return
         if not key or not key.startswith("preset:"):
             return
         self.controller.apply_argb_scene(
@@ -2922,7 +2998,7 @@ class DashboardShell(QWidget):
         else:self.fan_curve_editor.setVisible(present)
         rgb_present=bool(self.argb_installed_mask)
         for widget in (self.argb_zone_map,self.argb_owner,self.argb_scene_editor,
-                       self.argb_quick_card):
+                       ):
             widget.setVisible(rgb_present)
         self._refresh_argb_zone_tiles()
         self._update_cooling_health()
