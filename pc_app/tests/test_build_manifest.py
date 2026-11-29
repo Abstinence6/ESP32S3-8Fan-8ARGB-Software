@@ -71,7 +71,7 @@ class ManifestTests(unittest.TestCase):
             self.assertEqual(target["disabled_channels"], [])
             self.assertEqual(target["channel_mask"], 255)
             self.assertEqual(target["fan2_gpio_reroute"],
-                             {"pwm": 8, "tach": 11, "argb": 17})
+                             {"pwm": 11, "tach": 8, "argb": 17})
             self.assertTrue(target["physical_reroute_required"])
             self.assertTrue(target["nvs_reset_when_merged_flashing"])
             self.assertEqual(target["merged_flash_offset"],"0x0")
@@ -104,7 +104,7 @@ class ManifestTests(unittest.TestCase):
                 "fan_argb_gpio_outputs_disabled": False,
                 "disabled_channels": [],
                 "channel_mask": 255,
-                "fan2_gpio_reroute": {"pwm": 8, "tach": 11, "argb": 17},
+                "fan2_gpio_reroute": {"pwm": 11, "tach": 8, "argb": 17},
                 "physical_reroute_required": True,
                 "merged_image": merged,
                 "merged_flash_offset": "0x0",
@@ -142,7 +142,7 @@ class ManifestTests(unittest.TestCase):
                 self.assertEqual(target["disabled_channels"], [])
                 self.assertEqual(target["channel_mask"], 255)
                 self.assertEqual(target["fan2_gpio_reroute"], 
-                                 {"pwm": 8, "tach": 11, "argb": 17})
+                                 {"pwm": 11, "tach": 8, "argb": 17})
                 self.assertTrue(target["physical_reroute_required"])
                 self.assertEqual(target.get("dc_pwm_unlocked", False), dc)
                 if dc:
@@ -198,7 +198,7 @@ class ManifestTests(unittest.TestCase):
                 **basic, **n16r8, "diagnostic_only": False,
                 "fan_argb_gpio_outputs_disabled": False,
                 "disabled_channels": [], "channel_mask": 255,
-                "fan2_gpio_reroute": {"pwm": 8, "tach": 11, "argb": 17},
+                "fan2_gpio_reroute": {"pwm": 11, "tach": 8, "argb": 17},
                 "physical_reroute_required": True,
                 "merged_image": "ESP32S3-N16R8-NativeUSB-FULL.bin",
                 "merged_flash_offset": "0x0",

@@ -29,7 +29,7 @@ class N16R8PreflightTests(unittest.TestCase):
                 "merged_flash_offset": "0x0",
                 "channel_mask": 255,
                 "disabled_channels": [],
-                "fan2_gpio_reroute": {"pwm": 8, "tach": 11, "argb": 17},
+                "fan2_gpio_reroute": {"pwm": 11, "tach": 8, "argb": 17},
                 "physical_reroute_required": True,
                 "diagnostic_only": False,
                 "nvs_reset_when_merged_flashing": True,
