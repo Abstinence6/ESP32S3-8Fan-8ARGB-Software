@@ -469,7 +469,7 @@ class DashboardShell(QWidget):
             ))
         for key, caption in (
             ("wifi", "Wi-Fi ESP32"), ("mqtt", "MQTT і Home Assistant"),
-            ("channels", "Канали FAN / ARGB"),
+            ("channels", "Канали FAN / ARGB"), ("groups", "Групи вентиляторів"),
             ("argb", "ARGB у ESP32"), ("fan", "TACH і пороги"),
         ):
             choices.append((
@@ -1300,6 +1300,9 @@ class DashboardShell(QWidget):
         self._refresh_fan_channel_buttons()
         self.controller.type_box.setMaximumWidth(220)
         layout.addWidget(toolbar)
+        group_shortcut = QPushButton("Групи вентиляторів…")
+        group_shortcut.clicked.connect(self.controller.open_fan_groups)
+        layout.addWidget(group_shortcut, alignment=Qt.AlignmentFlag.AlignLeft)
         self.fan_curve_editor = QWidget()
         curve_layout = QVBoxLayout(self.fan_curve_editor)
         curve_layout.setContentsMargins(0, 0, 0, 0)

@@ -139,7 +139,7 @@ class DashboardSmokeTests(unittest.TestCase):
         shell = self.window.dashboard
         panel = shell.device_settings
         self.assertEqual([panel.tabs.tabText(i) for i in range(panel.tabs.count())],
-                         ["Wi-Fi", "MQTT / HA", "GPIO", "CPU/GPU Power", "Канали"])
+                         ["Wi-Fi", "MQTT / HA", "GPIO", "CPU/GPU Power", "Канали", "Групи FAN"])
         self.assertTrue(shell.fan_control_panel.isAncestorOf(panel.fan_ppr))
         self.assertTrue(shell.stack.widget(shell.page_index["argb"])
                         .isAncestorOf(panel.rgb_count))
@@ -1697,6 +1697,27 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertFalse(panel.ota_download.isEnabled())
         self.assertFalse(shell.maintenance_panel.firmware_path)
 
+    def test_fan_groups_have_dedicated_editor_and_new_group_action(self):
+        from unittest.mock import patch
+        shell = self.window.dashboard
+        panel = shell.device_settings
+        self.window.open_fan_groups()
+        self.assertIs(panel.tabs.currentWidget(), panel.fan_groups)
+        editor = panel.fan_groups
+        with patch.object(self.window, "send", return_value=True) as send:
+            editor._new()
+            editor.name.setText("Радіатор")
+            editor.boxes[0].setChecked(True)
+            editor.boxes[1].setChecked(True)
+            editor._save()
+            editor._new()
+            self.assertFalse(editor.boxes[0].isEnabled())
+            editor.name.setText("Корпус")
+            editor.boxes[2].setChecked(True)
+            editor._save()
+            self.assertEqual([g.channels for g in editor.groups], [(1, 2), (3,)])
+            send.assert_not_called()
+
     def test_channel_selection_lives_only_in_settings(self):
         from unittest.mock import patch
         shell = self.window.dashboard
@@ -2183,7 +2204,7 @@ class DashboardSmokeTests(unittest.TestCase):
         panel = shell.device_settings
         self.window.show()
         shell.show_page("esp32")
-        self.assertEqual(panel.tabs.count(), 5)
+        self.assertEqual(panel.tabs.count(), 6)
         for key, editor in (("gpio", panel.gpio_dialog), ("assist", panel.assist_dialog)):
             self.assertTrue(panel.select_tab(key))
             self.app.processEvents()
@@ -2286,7 +2307,7 @@ class DashboardSmokeTests(unittest.TestCase):
 
     def test_esp32_tabs_preserve_safe_readback_and_password_masking(self):
         panel = self.window.dashboard.device_settings
-        self.assertEqual(panel.tabs.count(), 5)
+        self.assertEqual(panel.tabs.count(), 6)
         self.assertFalse(panel.tabs.tabBar().drawBase())
         self.assertTrue(panel.select_tab("mqtt"))
         self.assertFalse(panel.select_tab("unsupported"))
@@ -2396,7 +2417,7 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertTrue(shell.fan_control_tabs.widget(1).isAncestorOf(panel.fan_ppr))
         self.assertTrue(shell.fan_control_tabs.widget(1).isAncestorOf(self.window.type_box))
         self.assertIn("усі вентилятори", panel.fan_pwm_box.title().lower())
-        self.assertEqual(panel.tabs.count(), 5)
+        self.assertEqual(panel.tabs.count(), 6)
         sent = []
         self.window.send = lambda command: sent.append(command) or True
         shell.set_connected(True, "COM7")

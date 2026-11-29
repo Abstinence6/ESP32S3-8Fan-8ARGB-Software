@@ -56,7 +56,6 @@ from ui_dashboard import DashboardShell
 from smart_control import SafeTemperatureFilter, AutoProfileSelector
 from tray_monitor import FaultNotificationGate
 from tach_health import TachHealthMonitor, dump_references
-from fan_groups_ui import FanGroupsDialog
 from autonomy_ui import OfflineProfilesDialog, AirflowDialog
 from reactive_argb import MAPPING_KEY, value_commands
 from audio_capture import LoopbackAudioCapture, audio_command
@@ -287,10 +286,6 @@ class FanArgbWindow(QMainWindow):
         all_auto.setToolTip("Повертає всі вентилятори в автоматичний режим, не замінюючи їхні криві.")
         all_auto.clicked.connect(lambda: self.send("ALLAUTO"))
         all_fans_layout.addWidget(all_auto, alignment=Qt.AlignmentFlag.AlignLeft)
-        fan_group_button = QPushButton("Групи вентиляторів…")
-        fan_group_button.setToolTip("Об’єднати кілька вентиляторів для спільного керування.")
-        fan_group_button.clicked.connect(self.open_fan_groups)
-        all_fans_layout.addWidget(fan_group_button, alignment=Qt.AlignmentFlag.AlignLeft)
 
         selected_controls = QWidget()
         controls = QHBoxLayout(selected_controls)
@@ -2116,7 +2111,7 @@ class FanArgbWindow(QMainWindow):
         self.airflow_dialog.exec()
 
     def open_fan_groups(self) -> None:
-        FanGroupsDialog(self.settings, self.send, self, self._disable_auto_for_manual_change).exec()
+        self.dashboard._open_device_tab("groups")
 
     def apply_profile(self, *, channels=None) -> None:
         name = self.profile_box.currentText()

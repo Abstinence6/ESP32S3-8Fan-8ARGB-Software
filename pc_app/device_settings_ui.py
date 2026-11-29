@@ -11,8 +11,10 @@ from collections import deque
 
 try:
     from .brightness_widgets import BrightnessSlider
+    from .fan_groups_ui import FanGroupsDialog
 except ImportError:
     from brightness_widgets import BrightnessSlider
+    from fan_groups_ui import FanGroupsDialog
 
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import (
@@ -88,7 +90,7 @@ class DeviceSettingsPanel(QWidget):
         root.addLayout(refresh_row)
 
         # One settings category at a time, without the long dense scrolling form.
-        self._tab_keys = ("wifi", "mqtt", "gpio", "assist", "channels")
+        self._tab_keys = ("wifi", "mqtt", "gpio", "assist", "channels", "groups")
         self.tabs = QTabWidget(self)
         self.tabs.setObjectName("esp32ConfigTabs")
         self.tabs.setDocumentMode(True)
@@ -411,6 +413,10 @@ class DeviceSettingsPanel(QWidget):
         channel_layout.addLayout(controls)
         channel_layout.addStretch(1)
         self.tabs.addTab(self.channel_page, "Канали")
+        self.fan_groups = FanGroupsDialog(
+            controller.settings, lambda message: controller.send(message), controller,
+            controller._disable_auto_for_manual_change, embedded=True)
+        self.tabs.addTab(self.fan_groups, "Групи FAN")
         self._tab_policies = [self.tabs.widget(i).sizePolicy() for i in range(self.tabs.count())]
         limitations = QLabel(
             "GPIO 8 PWM / 8 TACH / 8 ARGB налаштовуються у вкладці GPIO. "
@@ -501,9 +507,11 @@ class DeviceSettingsPanel(QWidget):
                         field.setText(names.names[kind, ch])
             box.setToolTip("Доступний фізичний канал" if hardware & (1 << (ch-1)) else "Фізичний канал недоступний у цій прошивці")
             box.blockSignals(blocked)
+        if names is not None:
+            self.fan_groups.sync_channels(mask, hardware, names)
 
     def _show_tab_actions(self, index: int) -> None:
-        channels = 0 <= index < len(self._tab_keys) and self._tab_keys[index] == "channels"
+        channels = 0 <= index < len(self._tab_keys) and self._tab_keys[index] in ("channels", "groups")
         self.header.setVisible(not channels)
         self.refresh_button.setVisible(not channels)
         self.result.setVisible(not channels)
