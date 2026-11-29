@@ -1,0 +1,58 @@
+from pathlib import Path
+import hashlib
+import tempfile
+import unittest
+from unittest.mock import Mock
+
+from pc_app.windows_updater import install_staged, cleanup_stage
+
+
+class WindowsUpdaterTests(unittest.TestCase):
+    def setup_stage(self, root):
+        target = root / "Renamed Fan Control.exe"
+        target.write_bytes(b"MZ-old")
+        stage = root / ".fanargb-update-abc12345"
+        stage.mkdir()
+        (stage / "helper.exe").write_bytes(target.read_bytes())
+        (stage / "new.exe").write_bytes(b"MZ-new")
+        return stage, target, hashlib.sha256(b"MZ-new").hexdigest()
+
+    def test_atomic_replace_and_restart_original_path(self):
+        with tempfile.TemporaryDirectory() as folder:
+            stage, target, sha = self.setup_stage(Path(folder))
+            launch = Mock()
+            install_staged(stage, target, sha, launch=launch)
+            self.assertEqual(target.read_bytes(), b"MZ-new")
+            launch.assert_called_once_with(target, "--fanargb-cleanup-update", str(stage))
+            self.assertTrue(cleanup_stage(stage, target))
+
+    def test_bad_digest_and_locked_target_preserve_previous_exe(self):
+        with tempfile.TemporaryDirectory() as folder:
+            stage, target, sha = self.setup_stage(Path(folder))
+            launch = Mock()
+            with self.assertRaises(ValueError):
+                install_staged(stage, target, "0"*64, launch=launch)
+            replace = Mock(side_effect=PermissionError("locked"))
+            with self.assertRaises(PermissionError):
+                install_staged(stage, target, sha, replace=replace, launch=launch)
+            self.assertEqual(target.read_bytes(), b"MZ-old")
+            launch.assert_not_called()
+
+    def test_failed_restart_rolls_back(self):
+        with tempfile.TemporaryDirectory() as folder:
+            stage, target, sha = self.setup_stage(Path(folder))
+            with self.assertRaises(OSError):
+                install_staged(stage, target, sha, launch=Mock(side_effect=OSError("cannot start")))
+            self.assertEqual(target.read_bytes(), b"MZ-old")
+            self.assertTrue((stage / "helper.exe").exists())
+
+    def test_cleanup_rejects_unrelated_folder(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            target = root / "app.exe"
+            target.write_bytes(b"MZ-old")
+            unrelated = root / "important"
+            unrelated.mkdir()
+            (unrelated / "helper.exe").write_bytes(b"important")
+            self.assertFalse(cleanup_stage(unrelated, target))
+            self.assertTrue((unrelated / "helper.exe").exists())

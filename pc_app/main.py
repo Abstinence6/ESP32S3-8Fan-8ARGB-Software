@@ -2567,6 +2567,10 @@ class FanArgbWindow(QMainWindow):
 
 
 def main() -> None:
+    from windows_updater import (INSTALL_FLAG, CLEANUP_FLAG, SKIP_FLAG,
+                                 run_helper, cleanup_stage, supported)
+    if len(sys.argv) > 1 and sys.argv[1] == INSTALL_FLAG:
+        sys.exit(run_helper(sys.argv[2:]))
     if "--headless" in sys.argv:
         from agent import run_agent
         sys.exit(run_agent())
@@ -2579,7 +2583,18 @@ def main() -> None:
     QTimer.singleShot(250, window.restore_last_connection)
     from startup_update_ui import StartupUpdater
     window.startup_updater = StartupUpdater(window)
-    QTimer.singleShot(500, window.startup_updater.check)
+    if SKIP_FLAG not in sys.argv:
+        QTimer.singleShot(500, window.startup_updater.check)
+    if supported() and CLEANUP_FLAG in sys.argv:
+        from pathlib import Path
+        index = sys.argv.index(CLEANUP_FLAG)
+        if index + 1 < len(sys.argv):
+            stage = Path(sys.argv[index + 1])
+            target = Path(sys.executable).resolve()
+            def clean(attempt=0):
+                if not cleanup_stage(stage, target) and attempt < 12:
+                    QTimer.singleShot(2000, lambda: clean(attempt + 1))
+            QTimer.singleShot(2000, clean)
     sys.exit(app.exec())
 
 
