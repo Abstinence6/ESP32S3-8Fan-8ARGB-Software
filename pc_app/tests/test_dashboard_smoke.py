@@ -1547,16 +1547,16 @@ class DashboardSmokeTests(unittest.TestCase):
         self.window.send = lambda _command: True
         self.window.dashboard.set_connected(True, "COM9")
         panel.set_supported(True, n16r8=True)
-        panel.handle_line("GPIO PWM 21 8 39 42 6 16 10 14")
-        panel.handle_line("GPIO TACH 47 11 40 2 5 15 9 13")
+        panel.handle_line("GPIO PWM 21 11 39 42 6 16 10 14")
+        panel.handle_line("GPIO TACH 47 8 40 2 5 15 9 13")
         panel.handle_line("GPIO ARGB 48 17 41 1 4 7 46 12")
         panel.handle_line("GPIO_END REBOOT=0")
         self.assertTrue(panel._loaded)
         with patch.object(QMessageBox, "question",
                           return_value=QMessageBox.StandardButton.Yes):
             panel.factory()
-        self.assertEqual(panel._expected["PWM"][1], 8)
-        self.assertEqual(panel._expected["TACH"][1], 11)
+        self.assertEqual(panel._expected["PWM"][1], 11)
+        self.assertEqual(panel._expected["TACH"][1], 8)
         self.assertEqual(panel._expected["ARGB"][1], 17)
 
     def test_flash_only_needs_explicit_button_not_bench_popup(self):
@@ -2593,6 +2593,31 @@ class DashboardSmokeTests(unittest.TestCase):
             "TACH=seen TACH_VALID=1 SENSOR=ok FAULT=0 DC_READY=0 MODE=auto"
         )
         self.assertIn("заблоковано", shell.diagnostics.table.item(0, 7).text())
+
+    def test_ntc_configuration_and_sensor_mapping(self):
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QMessageBox
+        shell = self.window.dashboard
+        panel = shell.hardware_sensor
+        shell.set_connected(True, "COM7")
+        with patch.object(self.window, "send", return_value=True) as sent:
+            self.window.handle_line("FW VERSION=13 SERIAL=8 NTC_NVS=1 DS18B20=0")
+            sent.assert_any_call("NTC?")
+            self.window.handle_line("NTC PIN=0 R25=10000 BETA=3950 RPULL=10000 MV=3300")
+            self.assertTrue(panel.ntc_save.isEnabled())
+            panel.ntc_gpio.setCurrentIndex(panel.ntc_gpio.findData(18))
+            with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+                panel.save_ntc()
+            sent.assert_any_call("NTC 18 10000 3950 10000 3300")
+            self.assertFalse(panel.ntc_save.isEnabled())
+            self.window.handle_line("OK NTC_SAVED")
+            self.window.handle_line("NTC PIN=18 R25=10000 BETA=3950 RPULL=10000 MV=3300")
+            self.assertTrue(panel.ntc_save.isEnabled())
+        self.window.handle_line("HTEMP ENABLED=1 VALID=1 TEMP=250 AGE_MS=0")
+        self.window.handle_line("HTSENSOR 1 ROM=FE4E544300000001 VALID=1 KIND=NTC TEMP=250")
+        self.window.handle_line("HTSENSOR_END COUNT=1")
+        self.assertIn("NTC", panel.probes["FE4E544300000001"])
+        self.assertTrue(shell.temperature_source_button.isEnabled())
 
     def test_disconnect_clears_previous_controller_hardware_sensor_support(self):
         shell = self.window.dashboard

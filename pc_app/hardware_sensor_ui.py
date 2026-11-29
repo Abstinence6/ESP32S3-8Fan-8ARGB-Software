@@ -1,14 +1,14 @@
-"""UI for an opt-in physical DS18B20 attached directly to ESP32-S3."""
+"""Local ESP32-S3 DS18B20 and NTC temperature inputs."""
 from __future__ import annotations
 import re
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QDialogButtonBox, QGroupBox, QHBoxLayout, QLabel,
+    QComboBox, QDialog, QDialogButtonBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QSpinBox,
     QMessageBox, QPushButton, QVBoxLayout, QWidget,
 )
 
 
-_UNCHECKED = "Не опитано — підключіть ESP32-S3 і перевірте підтримку DS18B20."
+_UNCHECKED = "Не опитано — підключіть ESP32-S3 і перевірте підтримку локальних датчиків."
 
 
 class HardwareSensorPanel(QGroupBox):
@@ -16,7 +16,7 @@ class HardwareSensorPanel(QGroupBox):
     probes_changed = Signal()
 
     def __init__(self, controller):
-        super().__init__("Датчик ESP32-S3 · DS18B20")
+        super().__init__("Датчики ESP32-S3 · DS18B20 / NTC")
         self.controller = controller
         self.available = False
         self.probes: dict[str, str] = {}
@@ -29,7 +29,7 @@ class HardwareSensorPanel(QGroupBox):
         query = QPushButton("Перевірити датчик")
         query.clicked.connect(self.refresh)
         actions.addWidget(query)
-        self.rescan = QPushButton("Сканувати 1-Wire")
+        self.rescan = QPushButton("Сканувати датчики")
         self.rescan.clicked.connect(self.scan)
         self.rescan.hide()
         actions.addWidget(self.rescan)
@@ -43,6 +43,103 @@ class HardwareSensorPanel(QGroupBox):
         hint = QLabel("Призначення: Охолодження → вибраний FAN → Джерело температури.")
         hint.setWordWrap(True)
         layout.addWidget(hint)
+        self.ntc_supported = False
+        self.ntc_pending = None
+        self.ntc_box = QGroupBox("Терморезистор NTC · один аналоговий вхід")
+        form = QFormLayout(self.ntc_box)
+        self.ntc_gpio = QComboBox()
+        self.ntc_gpio.addItem("Вимкнено", 0)
+        for gpio in range(1, 19):
+            if gpio != 3:
+                self.ntc_gpio.addItem(f"GPIO{gpio} · ADC{'1' if gpio <= 10 else '2'}", gpio)
+        form.addRow("GPIO:", self.ntc_gpio)
+        self.ntc_fields = []
+        for title, minimum, maximum, default, suffix in (
+            ("R25", 100, 1000000, 10000, " Ом"),
+            ("Beta", 1000, 10000, 3950, " K"),
+            ("Резистор дільника", 100, 1000000, 10000, " Ом"),
+            ("Напруга дільника", 1800, 3300, 3300, " мВ"),
+        ):
+            field = QSpinBox()
+            field.setRange(minimum, maximum)
+            field.setValue(default)
+            field.setSuffix(suffix)
+            form.addRow(title + ":", field)
+            self.ntc_fields.append(field)
+        wiring = QLabel(
+            "Схема: VCC → резистор → ADC → NTC → GND. ADC1 бажаний; "
+            "ADC2 може втрачати виміри при Wi-Fi. Перевір вимоги ESP32-S3 "
+            "до напруги ADC під час RESET перед підключенням дільника."
+        )
+        wiring.setWordWrap(True)
+        form.addRow(wiring)
+        self.ntc_save = QPushButton("Зберегти NTC в ESP32")
+        self.ntc_save.clicked.connect(self.save_ntc)
+        self.ntc_read = QPushButton("Прочитати NTC")
+        self.ntc_read.clicked.connect(lambda: self.controller.send("NTC?"))
+        form.addRow(self.ntc_save, self.ntc_read)
+        self.ntc_status = QLabel("Очікуємо підтримку NTC")
+        self.ntc_status.setWordWrap(True)
+        form.addRow(self.ntc_status)
+        layout.addWidget(self.ntc_box)
+        self.ntc_box.hide()
+
+    def set_ntc_supported(self, supported: bool) -> None:
+        if self.ntc_supported == supported:
+            return
+        self.ntc_supported = supported
+        self.ntc_box.setVisible(supported)
+        self.ntc_save.setEnabled(False)
+        self.ntc_pending = None
+        if supported:
+            self.controller.send("NTC?")
+
+    def save_ntc(self) -> None:
+        if not self.ntc_supported or self.ntc_pending is not None:
+            return
+        values = (self.ntc_gpio.currentData(), *(field.value() for field in self.ntc_fields))
+        if QMessageBox.question(
+            self, "Зберегти NTC",
+            "Підтвердь, що GPIO вільний, дільник відповідає схемі й перевірено запуск ESP32. "
+            "Зберегти налаштування датчика?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        if self.controller.send("NTC " + " ".join(map(str, values))):
+            self.ntc_pending = values
+            self.ntc_save.setEnabled(False)
+            self.ntc_status.setText("Очікуємо підтвердження ESP32")
+
+    def handle_ntc_line(self, line: str) -> bool:
+        if line == "OK NTC_SAVED":
+            if self.ntc_supported:
+                self.controller.send("NTC?")
+                self.refresh()
+            return True
+        if line.startswith("ERR NTC"):
+            self.ntc_pending = None
+            self.ntc_status.setText("ESP32 відхилив NTC: " + line)
+            self.ntc_save.setEnabled(self.ntc_supported)
+            return True
+        if not line.startswith("NTC "):
+            return False
+        try:
+            fields = dict(x.split("=", 1) for x in line.split()[1:])
+            values = tuple(int(fields[k]) for k in ("PIN", "R25", "BETA", "RPULL", "MV"))
+        except (KeyError, ValueError):
+            return True
+        if not self.ntc_supported or self.ntc_gpio.findData(values[0]) < 0:
+            return True
+        self.ntc_gpio.setCurrentIndex(self.ntc_gpio.findData(values[0]))
+        for field, value in zip(self.ntc_fields, values[1:]):
+            field.setValue(value)
+        expected, self.ntc_pending = self.ntc_pending, None
+        self.ntc_status.setText(
+            "Підтверджено ESP32" if expected is None or expected == values
+            else "Налаштування не підтверджені — перевір значення"
+        )
+        self.ntc_save.setEnabled(True)
+        return True
 
     def _set_available(self, available: bool) -> None:
         if self.available == available:
@@ -53,6 +150,7 @@ class HardwareSensorPanel(QGroupBox):
         self.support_changed.emit(available)
 
     def reset_status(self) -> None:
+        self.set_ntc_supported(False)
         self._set_available(False)
         self.probes.clear()
         self._pending_probes.clear()
@@ -88,24 +186,25 @@ class HardwareSensorPanel(QGroupBox):
                 reading = f"{int(fields['TEMP']) / 10:.1f} °C"
             except (KeyError, ValueError):
                 pass
-        self._pending_probes[rom] = f"{rom} · {reading}"
+        name = "NTC" if fields.get("KIND") == "NTC" else "DS18B20"
+        self._pending_probes[rom] = f"{name} · {rom} · {reading}"
 
     def handle_status(self, text: str) -> None:
         flags = dict(x.split("=", 1) for x in text.split() if "=" in x)
         self._set_available(flags.get("ENABLED") == "1")
         if flags.get("ENABLED") == "0":
-            self.status.setText("DS18B20 вимкнено у прошивці — призначення недоступні.")
+            self.status.setText("Локальні датчики не активовані — налаштуй DS18B20 або NTC.")
         elif not self.available:
-            self.status.setText("Не вдалося перевірити підтримку DS18B20.")
+            self.status.setText("Не вдалося перевірити підтримку локальних датчиків.")
         elif flags.get("VALID") != "1":
-            self.status.setText("DS18B20 увімкнений, але датчик відсутній або показання недійсні")
+            self.status.setText("Локальний датчик відсутній або показання недійсні")
         else:
             try:
                 temp = int(flags["TEMP"]) / 10
             except (KeyError, ValueError):
                 self.status.setText("Некоректна відповідь датчика")
                 return
-            self.status.setText(f"DS18B20: {temp:.1f} °C · свіжий вимір")
+            self.status.setText(f"Локальний датчик: {temp:.1f} °C · свіжий вимір")
 
 
 class FanTemperatureSourceDialog(QDialog):
@@ -122,7 +221,7 @@ class FanTemperatureSourceDialog(QDialog):
         note = QLabel(
             "Налаштування основної кривої ESP32. Датчик Windows вибирається окремо; "
             "друга крива (DUAL) не змінюється.\n"
-            "Основний DS18B20 працює без Windows; резервний — після 6 с без даних ПК."
+            "Основний локальний датчик працює без Windows; резервний — після 6 с без даних ПК."
         )
         note.setWordWrap(True)
         note.setMinimumWidth(410)
@@ -132,18 +231,18 @@ class FanTemperatureSourceDialog(QDialog):
         self.mode.setPlaceholderText("Очікуємо режим з ESP32…")
         self.mode.setAccessibleName("Джерело температури для основної кривої")
         self.mode.addItem("Температура Windows", "PC")
-        self.mode.addItem("DS18B20 · основне джерело", "LOCAL")
-        self.mode.addItem("DS18B20 · резервне джерело", "BACKUP")
+        self.mode.addItem("DS18B20 / NTC · основне джерело", "LOCAL")
+        self.mode.addItem("DS18B20 / NTC · резервне джерело", "BACKUP")
         layout.addWidget(self.mode)
         self.save_mode = QPushButton("Зберегти джерело в ESP32")
         self.save_mode.clicked.connect(self._apply_mode)
         layout.addWidget(self.save_mode, alignment=Qt.AlignmentFlag.AlignLeft)
 
-        self.mapping = QGroupBox("Прив’язка DS18B20 (ROM)")
+        self.mapping = QGroupBox("Прив’язка локального датчика")
         mapping_layout = QVBoxLayout(self.mapping)
         self.probe_box = QComboBox()
         self.probe_box.setPlaceholderText("Очікуємо прив’язку з ESP32…")
-        self.probe_box.setAccessibleName("ROM датчика DS18B20")
+        self.probe_box.setAccessibleName("ID локального датчика")
         mapping_layout.addWidget(self.probe_box)
         self.save_map = QPushButton("Зберегти прив’язку в ESP32")
         self.save_map.clicked.connect(self._apply_map)
@@ -193,7 +292,7 @@ class FanTemperatureSourceDialog(QDialog):
 
     def _populate_probe_box(self) -> None:
         self.probe_box.clear()
-        self.probe_box.addItem("AUTO · лише один DS18B20 на шині", "AUTO")
+        self.probe_box.addItem("AUTO · лише один локальний датчик", "AUTO")
         for rom, label in sorted(self.sensor.probes.items()):
             self.probe_box.addItem(label, rom)
         for rom in (self._mapped_rom, self._draft_rom):
@@ -228,9 +327,9 @@ class FanTemperatureSourceDialog(QDialog):
                 or self.mode.currentData() not in ("LOCAL", "BACKUP")):
             return
         if QMessageBox.question(
-            self, "Призначення DS18B20",
-            "Зберегти прив’язку DS18B20 для цього вентилятора? "
-            "AUTO працює лише з одним датчиком на шині. Вказаний ROM не підміняється іншим датчиком.",
+            self, "Призначення локального датчика",
+            "Зберегти прив’язку локального датчика для цього вентилятора? "
+            "AUTO працює лише з одним локальним датчиком. Вказаний ROM не підміняється іншим датчиком.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         ) != QMessageBox.StandardButton.Yes:
             return

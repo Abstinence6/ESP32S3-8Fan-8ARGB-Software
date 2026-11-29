@@ -740,6 +740,8 @@ class FanArgbWindow(QMainWindow):
             self.send("PC STATUS")
             self.send("MQTT?")
             self.send("HTEMP?")
+            if self.dashboard.hardware_sensor.ntc_supported:
+                self.send("HTLIST?")
             self.dashboard.device_settings.refresh_online()
 
     def set_audio_capture_enabled(self, enabled: bool) -> None:
@@ -893,6 +895,8 @@ class FanArgbWindow(QMainWindow):
             return
         if self.airflow_dialog and self.airflow_dialog.handle_line(line):
             return
+        if self.dashboard.hardware_sensor.handle_ntc_line(line):
+            return
         if self.dashboard.device_settings.handle_line(line):
             return
         if self.dashboard.diagnostics.handle_line(line):
@@ -937,6 +941,7 @@ class FanArgbWindow(QMainWindow):
                 version = int(fields["VERSION"])
                 dc_ready = {"0": False, "1": True}.get(fields.get("DC_READY", ""))
                 self.dashboard.note_esp_response(dc_ready)
+                self.dashboard.hardware_sensor.set_ntc_supported(fields.get("NTC_NVS") == "1")
                 self.dashboard.firmware_status.setText(
                     f"ESP32 firmware v{version} · "
                     + ("сумісна" if version >= 8 else "оновлення потрібне для налаштувань ESP32")

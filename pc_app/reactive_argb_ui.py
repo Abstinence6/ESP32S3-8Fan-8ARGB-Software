@@ -36,7 +36,7 @@ def _local_sources():
     for index in range(8):
         choices.append((9+index, f"ESP: температура керування FAN {index+1}"))
     for index in range(8):
-        choices.append((17+index, f"ESP: DS18B20 №{index+1}"))
+        choices.append((17+index, f"ESP: локальний датчик №{index+1}"))
     for index in range(8):
         choices.append((33+index, f"ESP: фактичний PWM FAN {index+1}"))
     return choices
@@ -66,7 +66,7 @@ class ReactiveArgbPanel(QGroupBox):
         root=QVBoxLayout(self)
         help_text=QLabel(
             "Рендер анімації та конфігурація зберігаються в ESP32. Локальні "
-            "RPM/PWM/DS18B20 працюють без ПК. Для GPU/CPU load, W, RAM, MHz "
+            "RPM/PWM/локальні датчики працюють без ПК. Для GPU/CPU load, W, RAM, MHz "
             "та інших NWinfo-датчиків ПК передає лише числове значення. "
             "Той самий слот можна оновлювати через MQTT/Home Assistant.")
         help_text.setWordWrap(True)

@@ -1,4 +1,4 @@
-# External hardware temperature sensor: DS18B20 (1-Wire)
+# External hardware temperature sensors: DS18B20 and NTC
 
 Optional: ESP32-S3 can read a **physical DS18B20** without Windows/NWinfo
 and use it as a local or backup input for any of its eight fan curves.
@@ -55,3 +55,40 @@ The Windows agent is optional for the LOCAL source.
 **Bench test temperature sensors and MOSFET driver before relying on this
 for autonomous PC cooling.** `FAN_DC_PWM_VALIDATED=0` remains the default;
 changing sensors does not bypass this safety guard.
+
+## NTC thermistor (runtime setup, one input)
+
+The operational firmware advertises `NTC_NVS=1`. NTC is disabled on fresh NVS;
+no GPIO is touched until explicitly configured. Windows: **Датчики → Терморезистор
+NTC**, select an unused ADC GPIO, R25, Beta, fixed pull-up resistance and measured
+divider supply voltage in mV. Defaults are an example NTC 10 kOhm B3950 and
+10 kOhm pull-up, 3300 mV. Do not assume these match the installed sensor.
+
+Wiring: regulated VCC -- Rpull -- ADC node -- NTC -- GND. Add 100 nF at the ADC
+node. Verify the ESP32-S3 startup ADC voltage restriction: during the first 5 ms
+after CHIP_PU rises, the ADC pin voltage must be <=1.4 V or >=2.0 V. A permanent
+equal-resistance divider at 25 C produces ~1.65 V and can violate this condition.
+Use an external delayed excitation/isolation circuit if necessary; software
+cannot enforce pre-boot analog voltage. See
+https://docs.espressif.com/projects/esp-hardware-design-guidelines/en/latest/esp32s3/schematic-checklist.html#adc.
+
+Use ADC1 GPIO1–10 (excluding strapping GPIO3) if a physical free pin exists.
+In the current N16R8 default map, GPIO18 is free but is ADC2; ADC2 reads may fail
+while Wi-Fi is active. The driver checks conversion status; no invalid reading
+refreshes cooling telemetry. If simultaneous reliable Wi-Fi and NTC operation
+is required, free a suitable ADC1 pin through a verified physical reroute or
+use an external ADC in a future hardware revision. ADC2 continuous mode is not used.
+
+`NTC?` reads the persisted configuration. `NTC 18 10000 3950 10000 3300` enables
+an example configuration; `NTC 0 10000 3950 10000 3300` disables it. NVS pin
+reservation rejects active/saved fan, TACH, ARGB, PC-power and DS18B20 collisions.
+An active reservation also prevents GPIO map commits that reuse that pin.
+
+The NTC has stable synthetic ID `FE4E544300000001` (not a DS18B20 ROM) and appears
+in HTLIST? with KIND=NTC, alongside DS18B20 sensors (up to eight total, including
+one NTC). Assign the ID in Cooling → FAN → temperature source, LOCAL or BACKUP.
+It can also be selected as a local-sensor ARGB source. The ADC uses calibrated
+one-shot voltage conversion and a median of five samples every second. Invalid
+ADC, open/short and out-of-range readings do not refresh the cooling watchdog;
+without another permitted fresh source the existing 10-second full-power
+fail-safe applies. Verify accuracy, wiring and fail-safe on actual hardware.

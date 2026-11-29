@@ -1247,8 +1247,8 @@ class DashboardShell(QWidget):
                    and self.is_channel_available(channel))
         self.temperature_source_button.setEnabled(enabled)
         self.temperature_source_button.setToolTip(
-            "Джерело основної кривої ESP32: Windows, DS18B20 (основний або резервний)."
-            if enabled else "Потрібні доступний FAN і підтримка DS18B20 на підключеному ESP32."
+            "Джерело основної кривої ESP32: Windows, DS18B20 або NTC (основний або резервний)."
+            if enabled else "Потрібні доступний FAN і підтримка локальних датчиків на підключеному ESP32."
         )
         dialog = self.temperature_source_dialog
         if dialog.channel is not None and (not enabled or dialog.channel != channel):
@@ -1325,7 +1325,7 @@ class DashboardShell(QWidget):
         elif self.is_connected and not self._demo and self.is_channel_available(channel) and report:
             health, received = report
             elapsed = time.monotonic() - received
-            source = {"usb": "USB", "ds18b20": "DS18B20", "mqtt": "MQTT"}.get(health.source)
+            source = {"usb": "USB", "ds18b20": "DS18B20", "ntc": "NTC", "mqtt": "MQTT"}.get(health.source)
             if elapsed > FAN_TELEMETRY_TTL or (health.age_ms is not None and (
                     not health.fresh or elapsed + health.age_ms / 1000 > ESP_TEMPERATURE_TTL)):
                 text = "Джерело ESP32: дані застаріли"
@@ -1841,7 +1841,7 @@ class DashboardShell(QWidget):
     def _create_sensors(self, sensors_box: QGroupBox) -> None:
         page, layout = self._content(
             "Температури",
-            "Температури NWinfo, фізичні DS18B20 та джерела для кривих вентиляторів.",
+            "Температури NWinfo, фізичні DS18B20 / NTC та джерела для кривих вентиляторів.",
         )
         sensors_box.setTitle("Датчики ПК · NWinfo")
         sensors_box.setMinimumHeight(360)
