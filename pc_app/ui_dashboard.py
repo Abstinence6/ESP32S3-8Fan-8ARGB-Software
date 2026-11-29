@@ -469,6 +469,7 @@ class DashboardShell(QWidget):
             ))
         for key, caption in (
             ("wifi", "Wi-Fi ESP32"), ("mqtt", "MQTT і Home Assistant"),
+            ("channels", "Канали FAN / ARGB"),
             ("argb", "ARGB у ESP32"), ("fan", "TACH і пороги"),
         ):
             choices.append((
@@ -836,9 +837,6 @@ class DashboardShell(QWidget):
         self.channel_names_button = QPushButton("Назви каналів…")
         self.channel_names_button.clicked.connect(self._edit_channel_names)
         heading.addWidget(self.channel_names_button)
-        self.installed_channels_button = QPushButton("Канали…")
-        self.installed_channels_button.clicked.connect(self.open_installed_channels)
-        heading.addWidget(self.installed_channels_button)
         details = QCheckBox("Джерела температур")
         details.setToolTip("Показувати джерело температури під RPM")
         self.show_sources = details
@@ -1075,6 +1073,7 @@ class DashboardShell(QWidget):
         self._refresh_fan_name(self.controller.fan_box.currentData())
         self._refresh_argb_names()
         self._refresh_argb_targets()
+        self.device_settings.sync_installed_channels(self.installed_channel_mask, self.hardware_channel_mask, self.channel_names)
 
     def _toggle_sources(self, checked: bool) -> None:
         for labels in self.fan_cards.values():
@@ -1186,7 +1185,7 @@ class DashboardShell(QWidget):
                 self._fan_grid.setColumnStretch(col, 1 if col < columns else 0)
         self.attention_empty_card.setVisible(not visible)
         if not self.installed_channel_mask:
-            self.attention_empty_text.setText("Усі вентилятори приховано. Поверни потрібні через «Канали…».")
+            self.attention_empty_text.setText("Усі вентилятори приховано. Поверни потрібні у Налаштування ESP32 → Канали.")
         elif self._attention_only and not visible:
             self.attention_empty_text.setText(
                 f"Усі {self.available_channel_mask.bit_count()} доступних вентиляторів передають актуальний стан без аварій. "
@@ -1201,7 +1200,7 @@ class DashboardShell(QWidget):
     def _update_cooling_health(self) -> None:
         if not self.installed_channel_mask:
             title = "Немає встановлених вентиляторів"
-            detail = "Поверни потрібні канали через «Канали…». Захисти ESP32 працюють незалежно від відображення."
+            detail = "Поверни потрібні канали у Налаштування ESP32 → Канали. Захисти ESP32 працюють незалежно від відображення."
             state = "idle"
         elif not self.is_connected:
             title = "Контролер не підключено"
@@ -1295,9 +1294,6 @@ class DashboardShell(QWidget):
             self.fan_channel_buttons[ch] = button
             self._refresh_fan_channel_telemetry(ch)
             bar.addWidget(button, 1)
-        manage = QPushButton("Канали…")
-        manage.clicked.connect(self.open_installed_channels)
-        bar.addWidget(manage)
         self.controller.fan_box.currentIndexChanged.connect(
             lambda _index: self._refresh_fan_channel_buttons()
         )
@@ -1762,9 +1758,6 @@ class DashboardShell(QWidget):
         case_button.clicked.connect(lambda: self.show_page("case"))
         case_actions = QHBoxLayout()
         case_actions.addWidget(case_button, 1)
-        manage = QPushButton("Канали…")
-        manage.clicked.connect(self.open_installed_channels)
-        case_actions.addWidget(manage)
         left.addLayout(case_actions)
         self.argb_preview_card=QFrame()
         self.argb_preview_card.setObjectName("quietCard")
@@ -2293,7 +2286,7 @@ class DashboardShell(QWidget):
         self.service_workspace_tabs.setDocumentMode(True)
         self.service_workspace_tabs.tabBar().setDrawBase(False)
 
-        check_page = QWidget()
+        check_page = _ActiveTabPage()
         check = QVBoxLayout(check_page)
         check.setContentsMargins(0, 12, 0, 0)
         check.setSpacing(10)
@@ -2307,7 +2300,7 @@ class DashboardShell(QWidget):
         check.addStretch(1)
         self.service_workspace_tabs.addTab(check_page, "Діагностика")
 
-        cal_page = QWidget()
+        cal_page = _ActiveTabPage()
         cal = QVBoxLayout(cal_page)
         cal.setContentsMargins(0, 12, 0, 0)
         cal.setSpacing(12)
@@ -2326,7 +2319,7 @@ class DashboardShell(QWidget):
         cal.addStretch(1)
         self.service_workspace_tabs.addTab(cal_page, "Калібрування")
 
-        profiles_page = QWidget()
+        profiles_page = _ActiveTabPage()
         profiles = QVBoxLayout(profiles_page)
         profiles.setContentsMargins(0, 12, 0, 0)
         profiles.setSpacing(12)
@@ -2336,7 +2329,7 @@ class DashboardShell(QWidget):
         profiles.addStretch(1)
         self.service_workspace_tabs.addTab(profiles_page, "Профілі")
 
-        update_page = QWidget()
+        update_page = _ActiveTabPage()
         update = QVBoxLayout(update_page)
         update.setContentsMargins(0, 12, 0, 0)
         self.maintenance_panel = MaintenancePanel(self.controller)
@@ -2344,7 +2337,7 @@ class DashboardShell(QWidget):
         update.addStretch(1)
         self.service_workspace_tabs.addTab(update_page, "Прошивка / копії")
 
-        desktop_page = QWidget()
+        desktop_page = _ActiveTabPage()
         desktop = QVBoxLayout(desktop_page)
         desktop.setContentsMargins(0, 12, 0, 0)
         self.settings_panel = DesktopSettingsPanel(self.controller)
@@ -2352,7 +2345,16 @@ class DashboardShell(QWidget):
         desktop.addStretch(1)
         self.service_workspace_tabs.addTab(desktop_page, "Windows")
 
-        layout.addWidget(self.service_workspace_tabs, 1)
+        self.service_workspace_tabs.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
+
+        def fit_service_tab(index: int) -> None:
+            for i in range(self.service_workspace_tabs.count()):
+                self.service_workspace_tabs.widget(i).set_active_for_layout(i == index)
+            self.service_workspace_tabs.updateGeometry()
+
+        self.service_workspace_tabs.currentChanged.connect(fit_service_tab)
+        fit_service_tab(self.service_workspace_tabs.currentIndex())
+        layout.addWidget(self.service_workspace_tabs)
         layout.addStretch(1)
         self._add_page("service", page)
 
@@ -2563,35 +2565,7 @@ class DashboardShell(QWidget):
         return isinstance(channel, int) and 1 <= channel <= 8 and bool(self.available_channel_mask & (1 << (channel - 1)))
 
     def open_installed_channels(self) -> None:
-        dialog = QDialog(self)
-        dialog.setWindowTitle("Встановлені вентилятори")
-        dialog.setMinimumWidth(410)
-        layout = QVBoxLayout(dialog)
-        layout.addWidget(_label("ПОЗНАЧ ПІДКЛЮЧЕНІ КАНАЛИ", "sectionLabel"))
-        layout.addWidget(_label("Невстановлені FAN/ARGB буде приховано з робочих сторінок і макета. Це локальна ознака, а не команда OFF. Калібрування, налаштування ESP32 та аварійні захисти не змінюються.", "minor", True))
-        grid = QGridLayout()
-        checks = []
-        for ch in range(1, 9):
-            box = QCheckBox(self.channel_names.title("FAN", ch))
-            box.setChecked(self.is_channel_installed(ch))
-            box.setToolTip(f"Фіксований канал FAN {ch:02d} / ARGB {ch:02d}")
-            grid.addWidget(box, (ch-1)//2, (ch-1)%2)
-            checks.append(box)
-        layout.addLayout(grid)
-        row = QHBoxLayout()
-        for caption, value in (("Усі", True), ("Жодного", False)):
-            button = QPushButton(caption)
-            button.clicked.connect(lambda _=False, v=value: [box.setChecked(v) for box in checks])
-            row.addWidget(button)
-        row.addStretch(1)
-        layout.addLayout(row)
-        footer = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
-        footer.accepted.connect(dialog.accept)
-        footer.rejected.connect(dialog.reject)
-        layout.addWidget(footer)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            self.set_installed_mask(sum(1 << i for i, box in enumerate(checks) if box.isChecked()))
-        dialog.deleteLater()
+        self._open_device_tab("channels")
 
     def set_installed_mask(self, mask: int) -> None:
         mask = validate_installed_mask(mask)
@@ -2613,6 +2587,7 @@ class DashboardShell(QWidget):
 
     def _apply_channel_masks(self) -> None:
         self.available_channel_mask = self.hardware_channel_mask & self.installed_channel_mask
+        self.device_settings.sync_installed_channels(self.installed_channel_mask, self.hardware_channel_mask, self.channel_names)
         active = self.available_channel_mask.bit_count()
         self.sidebar_channel_hint.setText(f"{self.installed_channel_mask.bit_count()} FAN / {self.installed_channel_mask.bit_count()} ARGB")
         self.channel_availability.setText(f"Доступно {active}/8 каналів" if self.installed_channel_mask == 255 else f"Встановлено {self.installed_channel_mask.bit_count()}/8")

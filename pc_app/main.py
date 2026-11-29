@@ -45,7 +45,8 @@ from lan_control_ui import LanDialog
 from serial_tx import SerialTransmitter
 from rgb_stream import AdaptiveRgbStream
 from openrgb_native import OpenRGBNativeServer
-from port_recovery import PortRecovery, SerialHeartbeat
+from port_recovery import (PortRecovery, SerialHeartbeat, LAST_CONNECTION_KEY,
+                           encode_last_connection, decode_last_connection)
 from profiles import PRESETS
 from config_presets import (RGB_SCENES, FAN_CURVES, commands as preset_commands,
                             create_configuration, from_json as parse_configuration,
@@ -92,6 +93,7 @@ class FanArgbWindow(QMainWindow):
         self.heartbeat = SerialHeartbeat(timeout_seconds=18.0)
         self._reconnect_armed = False
         self._lan_target = None
+        self._connection_unconfirmed = False
         self._lan_dialog = None
         self.game_sync = None
         self.read_buffer = ""
@@ -676,6 +678,8 @@ class FanArgbWindow(QMainWindow):
             return True
         try:
             self._lan_target = None
+            if not quiet:
+                self.recovery.identity = None
             try:
                 self.port = SerialProxyClient(port_name)
                 using_agent = True
@@ -704,7 +708,11 @@ class FanArgbWindow(QMainWindow):
         self.app_policy.reset()
         self.heartbeat.reset()
         self.read_buffer = ""
+        index = self.port_box.findData("LAN" if lan else port_name)
+        if index >= 0:
+            self.port_box.setCurrentIndex(index)
         if not lan:self.settings.setValue("port", port_name)
+        self._connection_unconfirmed = True
         self.connect_button.setText("Від'єднати")
         self.dashboard.set_connected(True, port_name)
         self.statusBar().showMessage(f"{port_name} відкрито; очікуємо відповідь ESP32")
@@ -737,6 +745,41 @@ class FanArgbWindow(QMainWindow):
         if self._lan_dialog is None:self._lan_dialog=LanDialog(self,self,settings_mode=True)
         self._lan_dialog.open()
         if self.port:self.send("LAN?")
+
+    def restore_last_connection(self) -> None:
+        if self.port or self._reconnect_armed:
+            return
+        saved = decode_last_connection(str(self.settings.value(LAST_CONNECTION_KEY, "")))
+        if saved is None:
+            return
+        kind, target = saved
+        if kind == "lan":
+            self._lan_target = (target,)
+            index = self.port_box.findData("LAN")
+        else:
+            self.recovery.identity = target
+            self._lan_target = None
+            index = self.port_box.findData(target.device)
+        if index >= 0:
+            self.port_box.setCurrentIndex(index)
+        self._reconnect_armed = True
+        self._try_reconnect()
+
+    def _remember_confirmed_connection(self) -> None:
+        if not self.port or not self._connection_unconfirmed:
+            return
+        self._connection_unconfirmed = False
+        try:
+            if self._lan_target:
+                value = encode_last_connection(ip=self._lan_target[0])
+            else:
+                value = encode_last_connection(identity=self.recovery.identity)
+        except ValueError:
+            # An unknown USB device is never guessed on the next launch.
+            self.settings.remove(LAST_CONNECTION_KEY)
+        else:
+            self.settings.setValue(LAST_CONNECTION_KEY, value)
+        self.settings.sync()
 
     def _try_reconnect(self) -> None:
         if self.port or not self._reconnect_armed:
@@ -817,6 +860,7 @@ class FanArgbWindow(QMainWindow):
     def disconnect(self, manual: bool = False) -> None:
         self.audio_capture.stop()
         self.audio_supported = False
+        self._connection_unconfirmed = False
         if manual:
             self._reconnect_armed = False
             self._lan_target = None
@@ -1031,6 +1075,8 @@ class FanArgbWindow(QMainWindow):
             fields = dict(x.split("=", 1) for x in line.split() if "=" in x)
             try:
                 version = int(fields["VERSION"])
+                if version > 0:
+                    self._remember_confirmed_connection()
                 dc_ready = {"0": False, "1": True}.get(fields.get("DC_READY", ""))
                 self.dashboard.note_esp_response(dc_ready)
                 maintenance = self.dashboard.maintenance_panel
@@ -2528,6 +2574,7 @@ def main() -> None:
     app.setOrganizationName("FanARGB")
     window = FanArgbWindow()
     window.show()
+    QTimer.singleShot(250, window.restore_last_connection)
     sys.exit(app.exec())
 
 

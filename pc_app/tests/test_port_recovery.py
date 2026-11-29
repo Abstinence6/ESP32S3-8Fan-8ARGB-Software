@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 import unittest
-from pc_app.port_recovery import PortRecovery, SerialHeartbeat
+from pc_app.port_recovery import (PortRecovery, SerialHeartbeat, PortIdentity,
+                                  encode_last_connection, decode_last_connection)
 
 
 def port(name, serial=None, vid=0x303A, pid=0x1001):
@@ -8,6 +9,22 @@ def port(name, serial=None, vid=0x303A, pid=0x1001):
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_persistent_connection_is_validated_and_preserves_usb_identity(self):
+        self.assertEqual(decode_last_connection(encode_last_connection(ip="192.168.1.23")),
+                         ("lan", "192.168.1.23"))
+        identity = PortIdentity("COM3", 0x303a, 0x1001, "ESP-S3-007")
+        kind, saved = decode_last_connection(encode_last_connection(identity=identity))
+        self.assertEqual((kind, saved), ("usb", identity))
+        recovery = PortRecovery()
+        recovery.identity = saved
+        self.assertEqual(recovery.find([port("COM9", "ESP-S3-007")]), "COM9")
+        self.assertIsNone(recovery.find([port("COM3", "different")]))
+        for raw in ("", "null", "[]", '{"kind":"lan","ip":"bad"}',
+                    '{"kind":"usb","identity":{"device":"COM1"}}'):
+            self.assertIsNone(decode_last_connection(raw))
+        with self.assertRaises(ValueError):
+            encode_last_connection(identity=PortIdentity("COM1"))
+
     def test_heartbeat_detects_silent_port_without_infinite_retry_extension(self):
         h = SerialHeartbeat(timeout_seconds=18)
         self.assertFalse(h.expired(100))

@@ -5,7 +5,46 @@ number, only the *same port path* and same VID/PID may reconnect; no
 guessing among multiple serial devices or bootloader/unknown ports.
 """
 from __future__ import annotations
-from dataclasses import dataclass
+from dataclasses import dataclass, asdict
+import json
+from ipaddress import IPv4Address
+
+LAST_CONNECTION_KEY = "lastConnectionV1"
+
+
+def encode_last_connection(*, ip=None, identity=None) -> str:
+    if ip is not None and identity is None:
+        host = IPv4Address(ip)
+        if host.is_unspecified or host.is_multicast or host.is_loopback or int(host) == 0xffffffff:
+            raise ValueError("Invalid controller address")
+        return json.dumps({"kind": "lan", "ip": str(host)})
+    if ip is None and isinstance(identity, PortIdentity):
+        if (not isinstance(identity.device, str) or not identity.device or len(identity.device) > 128
+                or any(type(n) is not int or not 0 <= n <= 65535 for n in (identity.vid, identity.pid))
+                or (identity.serial_number is not None and
+                    (not isinstance(identity.serial_number, str) or len(identity.serial_number) > 256))):
+            raise ValueError("USB identity unavailable")
+        return json.dumps({"kind": "usb", "identity": asdict(identity)})
+    raise ValueError("Invalid connection")
+
+
+def decode_last_connection(raw: str):
+    if not raw or len(raw) > 2048:
+        return None
+    try:
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            return None
+        if data.get("kind") == "lan" and set(data) == {"kind", "ip"}:
+            return ("lan", json.loads(encode_last_connection(ip=data["ip"]))["ip"])
+        if data.get("kind") == "usb" and set(data) == {"kind", "identity"}:
+            identity = PortIdentity(**data["identity"])
+            encode_last_connection(identity=identity)
+            return ("usb", identity)
+    except (ValueError, TypeError, KeyError):
+        pass
+    return None
+
 
 
 @dataclass(frozen=True)

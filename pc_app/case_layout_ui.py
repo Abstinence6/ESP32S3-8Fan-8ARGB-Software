@@ -259,10 +259,6 @@ class CaseLayoutPanel(QWidget):
         bar.addWidget(self.group)
         self.group_summary=_label("0 каналів · локальна чернетка")
         bar.addWidget(self.group_summary,1)
-        self.manage_channels=QPushButton("Канали…")
-        self.manage_channels.setToolTip("Позначити встановлені вентилятори та повернути приховані")
-        self.manage_channels.clicked.connect(self._manage_channels)
-        bar.addWidget(self.manage_channels)
         game=QPushButton("Ігри…");game.clicked.connect(lambda:self.controller.open_game_sync())
         bar.addWidget(game)
         bar_box.addLayout(bar)
@@ -335,8 +331,6 @@ class CaseLayoutPanel(QWidget):
         fan_box.addLayout(row)
         self.reverse=QCheckBox("Реверс LED");self.reverse.toggled.connect(self._reverse);fan_box.addWidget(self.reverse)
         self.membership=QPushButton("Додати до групи");self.membership.clicked.connect(self._toggle_member);fan_box.addWidget(self.membership)
-        self.hide_fan=QPushButton("Приховати FAN");self.hide_fan.setToolTip("Локально позначити як невстановлений; не змінює PWM або прошивку.")
-        self.hide_fan.clicked.connect(self._hide_selected);fan_box.addWidget(self.hide_fan)
         side.addWidget(fan_card)
 
         effects_card,effect_box=_card()
@@ -498,36 +492,24 @@ class CaseLayoutPanel(QWidget):
             button.setText(f"{i+1} · {color.name().upper()}")
             button.setStyleSheet(f"QPushButton {{background:{color.name()};color:{fg};font-weight:600;}}")
 
-    def _manage_channels(self):
-        shell=getattr(self.controller,"dashboard",None)
-        if shell:shell.open_installed_channels()
-
-    def _hide_selected(self):
-        shell=getattr(self.controller,"dashboard",None)
-        if shell and self.installed_mask&(1<<(self.selected-1)):
-            ch=self.selected
-            shell.set_installed_mask(self.installed_mask&~(1<<(ch-1)))
-            self.status.setText(f"FAN {ch:02d} приховано · поверни через «Канали…»")
-
     def _reset_positions(self):
         for ch,(x,y,_) in enumerate(DEFAULT_POSITIONS,1):
             self.fans[ch].setPos(x,y)
         self.save_local()
 
     def _update_inspector(self):
-        if self.loading or not hasattr(self,"hide_fan"):return
+        if self.loading or not hasattr(self,"membership"):return
         present=bool(self.installed_mask&(1<<(self.selected-1)))
         member=self.selected in self._visible_channels()
         available=present and bool(self.mask&(1<<(self.selected-1)))
-        for w in (self.angle,*self.rotate_buttons,self.hide_fan):w.setEnabled(present)
+        for w in (self.angle,*self.rotate_buttons):w.setEnabled(present)
         self.membership.setEnabled(available or member)
         self.reverse.setEnabled(member)
         self.membership.setText("Вилучити з групи" if member else "Додати до групи")
-        self.hide_fan.setText(f"Приховати FAN {self.selected:02d}" if present else "Немає FAN")
         if present:
             p=self.fans[self.selected].pos()
             self.fan_summary.setText(f"X {round(p.x())} · Y {round(p.y())} · "+("у цій групі" if member else "поза групою"))
-        else:self.fan_summary.setText("Усі вентилятори приховано. Відкрий «Канали…».")
+        else:self.fan_summary.setText("Усі вентилятори приховано. Налаштування ESP32 → Канали.")
         self.selection.setEnabled(bool(self.installed_mask))
         self.group_summary.setText(f"{len(self._visible_channels())} у групі · {self.installed_mask.bit_count()} встановлено")
         self._buttons()

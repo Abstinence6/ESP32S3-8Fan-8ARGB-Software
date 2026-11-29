@@ -139,7 +139,7 @@ class DashboardSmokeTests(unittest.TestCase):
         shell = self.window.dashboard
         panel = shell.device_settings
         self.assertEqual([panel.tabs.tabText(i) for i in range(panel.tabs.count())],
-                         ["Wi-Fi", "MQTT / HA", "GPIO", "CPU/GPU Power"])
+                         ["Wi-Fi", "MQTT / HA", "GPIO", "CPU/GPU Power", "Канали"])
         self.assertTrue(shell.fan_control_panel.isAncestorOf(panel.fan_ppr))
         self.assertTrue(shell.stack.widget(shell.page_index["argb"])
                         .isAncestorOf(panel.rgb_count))
@@ -1696,6 +1696,40 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertFalse(panel.ota_download.isEnabled())
         self.assertFalse(shell.maintenance_panel.firmware_path)
 
+    def test_channel_selection_lives_only_in_settings(self):
+        from unittest.mock import patch
+        shell = self.window.dashboard
+        panel = shell.device_settings
+        self.assertTrue(panel.select_tab("channels"))
+        shell.show_page("esp32")
+        self.assertIs(panel.tabs.currentWidget(), panel.channel_page)
+        with patch.object(self.window, "send", return_value=True) as send:
+            panel.channel_checks[5].setChecked(False)
+            self.assertFalse(shell.is_channel_installed(5))
+            self.assertTrue(shell._fan_frames[5].isHidden())
+            panel.channel_checks[5].setChecked(True)
+            self.assertTrue(shell.is_channel_installed(5))
+            send.assert_not_called()
+        self.assertFalse(hasattr(shell, "installed_channels_button"))
+        self.assertFalse(hasattr(shell.case_layout, "manage_channels"))
+        self.assertFalse(hasattr(shell.case_layout, "hide_fan"))
+
+    def test_last_connection_restored_and_manual_disconnect_disarms_retry(self):
+        from unittest.mock import patch
+        from port_recovery import LAST_CONNECTION_KEY, encode_last_connection
+        window = self.window
+        window.settings.setValue(LAST_CONNECTION_KEY, encode_last_connection(ip="192.168.1.23"))
+        with patch.object(window, "connect_to_lan", return_value=False) as connect:
+            window.restore_last_connection()
+            connect.assert_called_once_with("192.168.1.23", quiet=True)
+            self.assertTrue(window._reconnect_armed)
+            self.assertEqual(window.port_box.currentData(), "LAN")
+            window.disconnect(manual=True)
+            self.assertFalse(window._reconnect_armed)
+            window._try_reconnect()
+            connect.assert_called_once()
+        self.assertTrue(window.settings.value(LAST_CONNECTION_KEY))
+
     def test_installed_channels_hide_and_restore_without_mutating_hardware(self):
         from unittest.mock import patch
         from pc_app.case_layout import INSTALLED_KEY
@@ -2142,7 +2176,7 @@ class DashboardSmokeTests(unittest.TestCase):
         panel = shell.device_settings
         self.window.show()
         shell.show_page("esp32")
-        self.assertEqual(panel.tabs.count(), 4)
+        self.assertEqual(panel.tabs.count(), 5)
         for key, editor in (("gpio", panel.gpio_dialog), ("assist", panel.assist_dialog)):
             self.assertTrue(panel.select_tab(key))
             self.app.processEvents()
@@ -2245,7 +2279,7 @@ class DashboardSmokeTests(unittest.TestCase):
 
     def test_esp32_tabs_preserve_safe_readback_and_password_masking(self):
         panel = self.window.dashboard.device_settings
-        self.assertEqual(panel.tabs.count(), 4)
+        self.assertEqual(panel.tabs.count(), 5)
         self.assertFalse(panel.tabs.tabBar().drawBase())
         self.assertTrue(panel.select_tab("mqtt"))
         self.assertFalse(panel.select_tab("unsupported"))
@@ -2355,7 +2389,7 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertTrue(shell.fan_control_tabs.widget(1).isAncestorOf(panel.fan_ppr))
         self.assertTrue(shell.fan_control_tabs.widget(1).isAncestorOf(self.window.type_box))
         self.assertIn("усі вентилятори", panel.fan_pwm_box.title().lower())
-        self.assertEqual(panel.tabs.count(), 4)
+        self.assertEqual(panel.tabs.count(), 5)
         sent = []
         self.window.send = lambda command: sent.append(command) or True
         shell.set_connected(True, "COM7")

@@ -17,7 +17,7 @@ except ImportError:
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
-    QLineEdit, QMessageBox, QPushButton, QSpinBox, QVBoxLayout, QWidget, QTabWidget, QSizePolicy, QFrame, QStackedWidget,
+    QLineEdit, QMessageBox, QPushButton, QSpinBox, QVBoxLayout, QWidget, QTabWidget, QSizePolicy, QFrame, QStackedWidget, QGridLayout,
 )
 
 try:
@@ -88,7 +88,7 @@ class DeviceSettingsPanel(QWidget):
         root.addLayout(refresh_row)
 
         # One settings category at a time, without the long dense scrolling form.
-        self._tab_keys = ("wifi", "mqtt", "gpio", "assist")
+        self._tab_keys = ("wifi", "mqtt", "gpio", "assist", "channels")
         self.tabs = QTabWidget(self)
         self.tabs.setObjectName("esp32ConfigTabs")
         self.tabs.setDocumentMode(True)
@@ -373,6 +373,31 @@ class DeviceSettingsPanel(QWidget):
         self.assist_dialog.setWindowFlags(Qt.WindowType.Widget)
         self.tabs.addTab(self.gpio_dialog, "GPIO")
         self.tabs.addTab(self.assist_dialog, "CPU/GPU Power")
+        self.channel_page = QWidget()
+        channel_layout = QVBoxLayout(self.channel_page)
+        channel_layout.setContentsMargins(12, 12, 12, 12)
+        note = QLabel("Вибери встановлені FAN / ARGB. Зміни зберігаються відразу в програмі; фізичні виходи ESP32 та захисти не змінюються.")
+        note.setWordWrap(True)
+        channel_layout.addWidget(note)
+        self.channel_checks = {}
+        grid = QGridLayout()
+        for ch in range(1, 9):
+            check = QCheckBox(f"FAN {ch:02d} / ARGB {ch:02d}")
+            check.setChecked(True)
+            check.toggled.connect(self._save_channels)
+            self.channel_checks[ch] = check
+            grid.addWidget(check, (ch-1)//2, (ch-1)%2)
+        channel_layout.addLayout(grid)
+        controls = QHBoxLayout()
+        for caption, mask in (("Усі", 255), ("Жодного", 0)):
+            button = QPushButton(caption)
+            button.clicked.connect(lambda _=False, m=mask: self.controller.dashboard.set_installed_mask(m))
+            controls.addWidget(button)
+        controls.addStretch(1)
+        channel_layout.addLayout(controls)
+        channel_layout.addStretch(1)
+        self.tabs.addTab(self.channel_page, "Канали")
+        self._tab_policies = [self.tabs.widget(i).sizePolicy() for i in range(self.tabs.count())]
         limitations = QLabel(
             "GPIO 8 PWM / 8 TACH / 8 ARGB налаштовуються у вкладці GPIO. "
             "Нова розкладка зберігається в ESP32 NVS і працює після перезапуску. "
@@ -408,6 +433,7 @@ class DeviceSettingsPanel(QWidget):
         # Put the important action immediately below the active form.
         # Related navigation and hardware disclaimer remain secondary.
         root.addWidget(self.action_footer)
+        self.limitations = limitations
         root.addWidget(limitations)
         root.addStretch(1)
         self._action_buttons = (
@@ -437,7 +463,26 @@ class DeviceSettingsPanel(QWidget):
         self._fit_active_tab()
         self.set_connected(False)
 
+    def _save_channels(self, *_args) -> None:
+        shell = getattr(self.controller, "dashboard", None)
+        if shell is not None:
+            shell.set_installed_mask(sum(1 << (ch-1) for ch, box in self.channel_checks.items() if box.isChecked()))
+
+    def sync_installed_channels(self, mask: int, hardware: int, names=None) -> None:
+        for ch, box in self.channel_checks.items():
+            blocked = box.blockSignals(True)
+            box.setChecked(bool(mask & (1 << (ch-1))))
+            if names is not None:
+                box.setText(f"{names.title('FAN', ch)} / {names.title('ARGB', ch)}")
+            box.setToolTip("Доступний фізичний канал" if hardware & (1 << (ch-1)) else "Фізичний канал недоступний у цій прошивці")
+            box.blockSignals(blocked)
+
     def _show_tab_actions(self, index: int) -> None:
+        channels = 0 <= index < len(self._tab_keys) and self._tab_keys[index] == "channels"
+        self.header.setVisible(not channels)
+        self.refresh_button.setVisible(not channels)
+        self.result.setVisible(not channels)
+        self.limitations.setVisible(not channels)
         # GPIO and CPU/GPU Power have their own verified read/save actions.
         self.action_footer.setVisible(0 <= index < self.action_stack.count())
         if 0 <= index < self.action_stack.count():
@@ -454,12 +499,19 @@ class DeviceSettingsPanel(QWidget):
         page = self.tabs.currentWidget()
         if page is None:
             return
-        # QTabWidget otherwise keeps the height of the longest hidden form,
-        # leaving a large blank panel beneath short tabs such as Wi-Fi.
-        self.tabs.setMaximumHeight(max(
-            290, page.sizeHint().height() + self.tabs.tabBar().sizeHint().height() + 28
-        ))
+        # Only the visible form contributes its vertical size. A hidden,
+        # longer editor must not reserve empty rows under a short tab.
+        for i, original in enumerate(self._tab_policies):
+            widget = self.tabs.widget(i)
+            policy = QSizePolicy(original)
+            if widget is not page:
+                policy.setVerticalPolicy(QSizePolicy.Policy.Ignored)
+            widget.setSizePolicy(policy)
+            widget.updateGeometry()
+        self.tabs.setMaximumHeight(max(page.sizeHint().height(), page.minimumSizeHint().height())
+                                   + self.tabs.tabBar().sizeHint().height() + 28)
         self.tabs.updateGeometry()
+        self.updateGeometry()
 
     def _refresh_dirty_tabs(self) -> None:
         self.tabs.setTabText(0, "Wi-Fi •" if self._wifi_dirty else "Wi-Fi")
