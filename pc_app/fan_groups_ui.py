@@ -12,6 +12,10 @@ except ImportError:
     from profiles import PRESETS
 import time
 import pyqtgraph as pg
+try:
+    from .curve_readout import CurveDragTarget, CurveReadout
+except ImportError:
+    from curve_readout import CurveDragTarget, CurveReadout
 from PySide6.QtCore import Qt, QTimer, Signal
 try:
     from .monitor import MAX_ALL, MAX_CPU_GPU, GROUP_AVG, GROUP_MAX, GROUP_WEIGHTED
@@ -419,8 +423,8 @@ class FanGroupBoard(QWidget):
         title.setProperty("role","labelTitle")
         cl.addWidget(title)
         self.plot = pg.PlotWidget()
-        self.plot.setMinimumHeight(250)
-        self.plot.setMaximumHeight(340)
+        self.plot.setMinimumHeight(275)
+        self.plot.setMaximumHeight(390)
         self.plot.setLabel("left","PWM", units="%")
         self.plot.setLabel("bottom","Температура", units="°C")
         self.plot.setXRange(0,125,padding=0)
@@ -428,6 +432,9 @@ class FanGroupBoard(QWidget):
         self.plot.showGrid(x=True,y=True,alpha=.18)
         self.plot.setMouseEnabled(x=False,y=False)
         self.line = self.plot.plot(pen=pg.mkPen("#64b8fc",width=2))
+        self.line.setFillLevel(0)
+        self.line.setBrush(100,150,220,32)
+        self.curve_readout = CurveReadout(self.plot)
         self.points = []
         cl.addWidget(self.plot)
         self.feedback = QLabel("Локальна чернетка")
@@ -671,10 +678,11 @@ class FanGroupBoard(QWidget):
         draft=self.draft()
         if draft is None:return
         self._dragging=True
+        self.curve_readout.hide()
         for item in self.points:self.plot.removeItem(item)
         self.points=[]
         for i,(temp,pwm) in enumerate(draft["points"]):
-            item=pg.TargetItem(pos=(temp,pwm),size=14,movable=True,
+            item=CurveDragTarget(self.curve_readout,pos=(temp,pwm),size=14,movable=True,
                               pen=pg.mkPen("#eaf4ff",width=2),brush=pg.mkBrush("#64b8fc"))
             self.plot.addItem(item)
             item.sigPositionChanged.connect(lambda _item,j=i:self.move_point(j))

@@ -56,6 +56,7 @@ class CaseBackdrop(QGraphicsItem):
     def __init__(self):
         super().__init__()
         self.appearance=0
+        self.dark=True
         self.grid=True
         self.setZValue(-10)
         self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
@@ -66,14 +67,17 @@ class CaseBackdrop(QGraphicsItem):
 
     def paint(self,p,option,widget=None):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.fillRect(self.boundingRect(),_gradient(0,0,CASE_W,CASE_H,"#1e2631","#101318"))
+        bg,panel,control,border,muted = (
+            ("#101318","#181e26","#1e2631","#303b49","#9baabc") if self.dark else
+            ("#eef2f7","#ffffff","#f4f7fa","#d6dee8","#586b80")
+        )
+        p.fillRect(self.boundingRect(),_gradient(0,0,CASE_W,CASE_H,control,bg))
         if self.grid:
-            p.setPen(_pen("#303b49",.35))
+            p.setPen(_pen(border,.65))
             for x in range(0,CASE_W,GRID):p.drawLine(QPointF(x,0),QPointF(x,CASE_H))
             for y in range(0,CASE_H,GRID):p.drawLine(QPointF(0,y),QPointF(CASE_W,y))
         simple=self.appearance==2
         frame=self.appearance==1
-        bg,panel,control,border,muted="#101318","#181e26","#1e2631","#303b49","#9baabc"
         # Coordinates match v28 source: translate(485,70) scale(-1,1).
         def R(x,y,w,h):return QRectF(485-x-w,70+y,w,h)
         def point(x,y):return QPointF(485-x,70+y)
@@ -95,14 +99,14 @@ class CaseBackdrop(QGraphicsItem):
         def mesh(x,y,w,h):
             rect(x,y,w,h,1,control)
             if simple:return
-            p.setPen(Qt.PenStyle.NoPen);p.setBrush(QColor("#3c4856"))
+            p.setPen(Qt.PenStyle.NoPen);p.setBrush(QColor("#3c4856" if self.dark else "#b4c0cf"))
             for i in range(round(x)+2,round(x+w)-1,4):
                 for j in range(round(y)+2,round(y+h)-1,4):
                     p.drawEllipse(point(i,j),.65,.65)
         def fins(x,y,w,h):
             rect(x,y,w,h,1,control)
             if not simple:
-                for i in range(round(x)+2,round(x+w)-1,3):line(i,y+1,i,y+h-1,"#394654",.5)
+                for i in range(round(x)+2,round(x+w)-1,3):line(i,y+1,i,y+h-1,"#394654" if self.dark else "#b4c0cf",.5)
         def slots(x,y,n,step,w,h):
             for i in range(n):rect(x,y+i*step,w,h,.6,bg)
         rect(12,12,391,325,3,control,"#677584",1.5)
@@ -213,7 +217,7 @@ class FanItem(QGraphicsObject):
         p.setPen(Qt.PenStyle.NoPen);p.setBrush(QColor(0,0,0,85))
         p.drawRoundedRect(QRectF(-43,-41,86,86),10,10)
         p.setPen(_pen(ACCENT if selected else self.group_color or "#506276",1.7 if selected else 1))
-        p.setBrush(QColor("#181e26"));p.drawRoundedRect(QRectF(-43,-43,86,86),9,9)
+        p.setBrush(QColor("#181e26" if self.owner.backdrop.dark else "#ffffff"));p.drawRoundedRect(QRectF(-43,-43,86,86),9,9)
         if selected:
             p.setPen(_pen(ACCENT,1.4));p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRoundedRect(QRectF(-46,-46,92,92),11,11)
@@ -228,21 +232,25 @@ class FanItem(QGraphicsObject):
             p.setPen(_pen("#485668",.65));p.setBrush(QColor("#354353"))
             p.drawPath(blade);p.rotate(360/7)
         p.restore()
-        for i in range(24):
-            rgb=self.preview[i*len(self.preview)//24] if self.preview else (47,59,73)
-            angle=math.radians(i*15-90)
-            center=QPointF(math.cos(angle)*31,math.sin(angle)*31)
-            color=QColor(*rgb)
-            p.setPen(_pen("#4d5c70",.55));p.setBrush(color)
-            p.drawEllipse(center,3.35,3.35)
+        if self.owner.installed_mask & (1 << (self.channel-1)):
+            for i in range(24):
+                rgb=self.preview[i*len(self.preview)//24] if self.preview else (47,59,73)
+                angle=math.radians(i*15-90)
+                center=QPointF(math.cos(angle)*31,math.sin(angle)*31)
+                color=QColor(*rgb)
+                p.setPen(_pen("#4d5c70",.55));p.setBrush(color)
+                p.drawEllipse(center,3.35,3.35)
         p.setPen(_pen("#546477",.65));p.setBrush(QColor("#273340"))
         p.drawEllipse(QRectF(-7,-7,14,14))
         # A real RPM / PWM status marker, never generated demo telemetry.
         shell=getattr(self.owner.controller,"dashboard",None)
         status=shell._fan_statuses.get(self.channel) if shell else None
-        fresh=bool(shell and shell.is_connected and status and not shell._fan_telemetry_stale(self.channel))
+        fresh=bool(shell and shell.is_connected and not shell._demo and status
+                   and shell.is_channel_available(self.channel)
+                   and not shell._fan_telemetry_stale(self.channel))
         state="#ff8189" if fresh and status.fault else "#72d6ad" if fresh and status.pwm else "#9baabc"
-        p.setPen(Qt.PenStyle.NoPen);p.setBrush(QColor(state));p.drawEllipse(QPointF(-34,-34),3.1,3.1)
+        if self.owner.fan_installed_mask & (1 << (self.channel-1)):
+            p.setPen(Qt.PenStyle.NoPen);p.setBrush(QColor(state));p.drawEllipse(QPointF(-34,-34),3.1,3.1)
         p.setPen(_pen("#303b49",.6));p.setBrush(QColor("#1e2631"))
         p.drawRoundedRect(QRectF(-12,35,24,16),3,3)
         p.setPen(QColor("#edf2f7"));p.setFont(QFont("Segoe UI",8,QFont.Weight.Bold))
@@ -337,6 +345,7 @@ class CaseLayoutPanel(QWidget):
         self.route=QCheckBox("Порядок LED");self.route.setChecked(True);toolbar.addWidget(self.route)
         toolbar.addStretch(1)
         canvas_box.addLayout(toolbar)
+        canvas_box.addWidget(_label("391 × 325 × 205 мм · умовні іконки каналів"))
         self.scene=QGraphicsScene(0,0,CASE_W,CASE_H,self)
         self.backdrop=CaseBackdrop();self.backdrop.grid=self.snap_enabled;self.scene.addItem(self.backdrop)
         self.appearance.currentIndexChanged.connect(self._appearance_changed)
@@ -354,7 +363,7 @@ class CaseLayoutPanel(QWidget):
             item.angle=pos[2];item.setPos(pos[0],pos[1])
         self.scene.selectionChanged.connect(self._selected_item)
         legend=QHBoxLayout()
-        legend.addWidget(_label("● FAN працює   ·   ● немає даних   ·   порядок LED"),1)
+        legend.addWidget(_label("● FAN працює   ·   ● зупинено / немає даних   ·   порядок LED"),1)
         self.identify_button=QPushButton("Блимнути ARGB")
         self.identify_button.setToolTip("Три спалахи; ефект і NVS не змінюються.")
         self.identify_button.clicked.connect(self._identify)
@@ -383,6 +392,7 @@ class CaseLayoutPanel(QWidget):
         add_row.addWidget(self.add_channel,1)
         add=QPushButton("+ Додати");add.clicked.connect(self._add_order);add_row.addWidget(add)
         order_box.addLayout(add_row)
+        order_box.addWidget(_label("Перетягни рядок або скористайся ↑ ↓. Схема оновлюється одразу."))
         left_layout.addWidget(order_card);left_layout.addStretch(1)
         self.workspace.addWidget(left,7)
 
@@ -436,6 +446,12 @@ class CaseLayoutPanel(QWidget):
             b=QPushButton(f"Колір {i+1}…");b.clicked.connect(lambda _=False,j=i:self._pick(j))
             self.swatches.append(b);color_row.addWidget(b)
         effect_box.addLayout(form);effect_box.addLayout(color_row)
+        self.preview_draft = QCheckBox("Попередній перегляд чернетки")
+        self.preview_draft.setToolTip("Локальна імітація ефекту; не підтверджує стан LED або ESP32.")
+        self.preview_draft.toggled.connect(lambda _: self._preview())
+        effect_box.addWidget(self.preview_draft)
+        self.preview_note = _label("Кольори останніх відомих команд / кадрів · не вимір LED")
+        effect_box.addWidget(self.preview_note)
         side.addWidget(effects_card)
         self.workspace.addWidget(inspector,4)
         outer.addLayout(self.workspace,1)
@@ -461,9 +477,15 @@ class CaseLayoutPanel(QWidget):
         self.timer=QTimer(self);self.timer.setInterval(120);self.timer.timeout.connect(self._preview);self.timer.start()
         self.deadline=QTimer(self);self.deadline.setSingleShot(True);self.deadline.timeout.connect(self._timeout)
 
+    def set_theme(self, dark):
+        self.backdrop.dark = bool(dark)
+        self.view.setBackgroundBrush(QBrush(QColor("#101318" if dark else "#eef2f7")))
+        self.backdrop.update()
+        for fan in self.fans.values():fan.update()
+
     def _current(self): return self.data["groups"][self.slot-1]
     def _visible_channels(self):
-        return [ch for ch in self._channels() if self.installed_mask & (1 << (ch-1))]
+        return [ch for ch in self._channels() if (self.installed_mask & self.mask) & (1 << (ch-1))]
 
     def _effective_group(self):
         # Hidden channels are omitted only from the requested scene; the local
@@ -492,7 +514,7 @@ class CaseLayoutPanel(QWidget):
         for index,c in enumerate(channels,1):
             title=self.channel_names.title("ARGB",c) if self.channel_names else f"ARGB {c:02d}"
             item=QListWidgetItem(title);item.setData(Qt.ItemDataRole.UserRole,c);self.order.addItem(item)
-            item.setHidden(not bool(self.installed_mask&(1<<(c-1))))
+            item.setHidden(not bool((self.installed_mask & self.mask)&(1<<(c-1))))
 
     def _switch(self):
         if self.loading or not hasattr(self,"order"):return
@@ -528,6 +550,8 @@ class CaseLayoutPanel(QWidget):
         self.selection.setCurrentIndex(ch-1)
         for c,item in self.fans.items(): item.setSelected(c==ch)
         self.angle.setValue(self.fans[ch].angle)
+        channels = self._channels()
+        self.order.setCurrentRow(channels.index(ch) if ch in self._visible_channels() else -1)
         self.reverse.setChecked(bool(self._current()["reverse"]&(1<<(ch-1))))
         self.loading=False
         self._update_inspector()
@@ -631,7 +655,7 @@ class CaseLayoutPanel(QWidget):
 
     def _add_order(self):
         ch=self.add_channel.currentData()
-        if ch and ch not in self._channels() and self.mask&(1<<(ch-1)):
+        if ch and ch not in self._channels() and (self.mask & self.installed_mask)&(1<<(ch-1)):
             self._order(self._channels()+[ch]);self._changed();self.select_fan(ch)
 
     def _pick(self,i):
@@ -677,15 +701,24 @@ class CaseLayoutPanel(QWidget):
         self.membership.setText("Вилучити з групи" if member else "Додати до групи")
         if present:
             p=self.fans[self.selected].pos()
-            name = self.channel_names.title("FAN",self.selected) if self.channel_names else f"FAN {self.selected:02d}"
+            kind = "FAN" if self.fan_installed_mask & (1 << (self.selected-1)) else "ARGB"
+            name = self.channel_names.title(kind,self.selected) if self.channel_names else f"{kind} {self.selected:02d}"
             self.fan_summary.setTextFormat(Qt.TextFormat.PlainText)
             shell=getattr(self.controller,"dashboard",None)
             status=shell._fan_statuses.get(self.selected) if shell else None
-            fresh=bool(shell and shell.is_connected and status and not shell._fan_telemetry_stale(self.selected))
+            fresh=bool(shell and shell.is_connected and not shell._demo and status
+                       and shell.is_channel_available(self.selected)
+                       and not shell._fan_telemetry_stale(self.selected))
             rpm=f"{status.rpm} RPM" if fresh and status.rpm_feedback else "— RPM"
             pwm=f"{status.pwm}% PWM" if fresh else "— PWM"
-            self.fan_summary.setText(name+"\n"+rpm+" · "+pwm+"\n"+("у цій групі" if member else "поза групою"))
-        else:self.fan_summary.setText("Усі вентилятори приховано. Налаштування ESP32 → Канали.")
+            fan_info = rpm+" · "+pwm if kind == "FAN" else "FAN недоступний"
+            counts = self.controller.led_counts
+            rgb_count = f"{counts[self.selected-1]} LED" if counts and len(counts)==8 else "— LED"
+            readback = shell._argb_readback.get(self.selected) if shell else None
+            mode = readback[0] if available and shell.is_connected and not shell._demo and readback and time.monotonic()-readback[1]<=15 else "режим невідомий"
+            rgb_info = f"ARGB · {rgb_count} · {mode}" if available else "ARGB недоступний"
+            self.fan_summary.setText(name+"\n"+fan_info+"\n"+rgb_info+"\n"+("у цій групі" if member else "поза групою"))
+        else:self.fan_summary.setText("Усі канали приховано. Охолодження → Канали FAN / Підсвітка → Канали ARGB.")
         self.selection.setEnabled(bool(self.installed_mask|self.fan_installed_mask))
         counts=self.controller.led_counts
         members=self._visible_channels()
@@ -707,7 +740,8 @@ class CaseLayoutPanel(QWidget):
             fan.update()
         # Route uses arrowheads outside the fan frames. A short or overlapping
         # segment is omitted instead of drawing a backwards arrow.
-        route=(list(reversed(ch)) if self.direction.isChecked() else ch) if self.show_route else []
+        # Physical chain order does not change when the animation direction is reversed.
+        route=ch if self.show_route else []
         for a,b in zip(route,route[1:]):
             p,q=self.fans[a].pos(),self.fans[b].pos()
             dx,dy=q.x()-p.x(),q.y()-p.y()
@@ -731,13 +765,19 @@ class CaseLayoutPanel(QWidget):
     def _preview(self):
         if not self.isVisible():return
         counts=self.controller.led_counts or [24]*8
-        try:frames=preview_group(self._effective_group(),self.data["positions"],counts,time.monotonic())
-        except (ValueError,IndexError):frames={}
+        frames = {}
+        if self.preview_draft.isChecked():
+            try:frames=preview_group(self._effective_group(),self.data["positions"],counts,time.monotonic())
+            except (ValueError,IndexError):frames={}
+        self.preview_note.setText("Чернетка ефекту · не стан ESP32" if self.preview_draft.isChecked()
+                                  else "Кольори останніх відомих команд / кадрів · не вимір LED")
+        shell=getattr(self.controller,"dashboard",None)
         for ch,fan in self.fans.items():
             if fan.isVisible():
-                shell=getattr(self.controller,"dashboard",None)
-                colors=shell._argb_colors.get(ch,()) if shell else ()
-                brightness=shell._argb_brightness.get(ch,255) if shell else 255
+                known_available = bool(shell and shell.is_connected and not shell._demo
+                                       and (self.mask & self.installed_mask) & (1 << (ch-1)))
+                colors=shell._argb_colors.get(ch,()) if known_available else ()
+                brightness=shell._argb_brightness.get(ch,255) if known_available else 255
                 known=[tuple(round(v*brightness/255) for v in rgb) for rgb in colors]
                 fan.preview=frames.get(ch,known)
                 fan.update()
@@ -760,7 +800,7 @@ class CaseLayoutPanel(QWidget):
             if item:item.setEnabled(present)
         for i in range(self.order.count()):
             item=self.order.item(i)
-            item.setHidden(not bool(argb_mask&(1<<(item.data(Qt.ItemDataRole.UserRole)-1))))
+            item.setHidden(not bool((argb_mask & self.mask)&(1<<(item.data(Qt.ItemDataRole.UserRole)-1))))
         self.loading=False
         if mask:
             ch=self.selected if mask&(1<<(self.selected-1)) else next(c for c in range(1,9) if mask&(1<<(c-1)))
@@ -773,6 +813,10 @@ class CaseLayoutPanel(QWidget):
     def set_mask(self,mask):
         self.mask=mask
         for ch,fan in self.fans.items():fan.setOpacity(1.0 if (mask|self.fan_installed_mask)&(1<<(ch-1)) else .35)
+        for i in range(self.order.count()):
+            item = self.order.item(i)
+            item.setHidden(not bool((mask & self.installed_mask) & (1 << (item.data(Qt.ItemDataRole.UserRole)-1))))
+        self._draw_links()
         self._update_inspector()
 
     def set_supported(self,value):

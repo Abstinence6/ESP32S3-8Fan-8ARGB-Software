@@ -2116,6 +2116,54 @@ class DashboardSmokeTests(unittest.TestCase):
             panel._identify()
             send.assert_called_once_with("IDENTIFY 4")
 
+    def test_v28_workspace_health_and_local_curve_readout(self):
+        from unittest.mock import patch
+        shell = self.window.dashboard
+        shell.show_page("fans")
+        self.assertFalse(shell.workspace_health.isHidden())
+        self.assertIn("не підключено", shell.workspace_health_title.text())
+        shell.show_page("overview")
+        self.assertTrue(shell.workspace_health.isHidden())
+        shell.show_page("argb")
+        self.assertFalse(shell.workspace_health.isHidden())
+        with patch.object(self.window, "send") as send:
+            readout = self.window.curve_readout
+            readout.show_at(55, 65)
+            self.assertEqual(readout.toPlainText(), "55°C · 65% PWM")
+            self.assertTrue(readout.isVisible())
+            readout.hide()
+            self.assertFalse(readout.isVisible())
+            send.assert_not_called()
+
+    def test_v28_case_order_excludes_unavailable_channels_without_losing_draft(self):
+        from unittest.mock import patch
+        shell = self.window.dashboard
+        case = shell.case_layout
+        with patch.object(self.window, "send") as send:
+            for ch in (3, 1, 2):
+                case.select_fan(ch)
+                case._toggle_member()
+            self.assertEqual(case._visible_channels(), [3, 1, 2])
+            case.select_fan(1)
+            self.assertEqual(case.order.currentRow(), 1)
+            case._move_order(-1)
+            self.assertEqual(case._channels(), [1, 3, 2])
+            case.set_mask(251)
+            self.assertEqual(case._channels(), [1, 3, 2])
+            self.assertEqual(case._visible_channels(), [1, 2])
+            self.assertEqual(case._effective_group()["channels"], [1, 2])
+            self.assertTrue(case.order.item(1).isHidden())
+            case.set_mask(255)
+            self.assertEqual(case._visible_channels(), [1, 3, 2])
+            self.assertFalse(case.order.item(1).isHidden())
+            case.direction.setChecked(True)
+            self.assertEqual(case._display_order, [1, 3, 2])
+            shell.apply_dashboard_theme("light", persist=False)
+            self.assertFalse(case.backdrop.dark)
+            shell.apply_dashboard_theme("dark", persist=False)
+            self.assertTrue(case.backdrop.dark)
+            send.assert_not_called()
+
     def test_case_layout_drag_rotation_and_group_draft_do_not_write(self):
         from unittest.mock import patch
         shell=self.window.dashboard

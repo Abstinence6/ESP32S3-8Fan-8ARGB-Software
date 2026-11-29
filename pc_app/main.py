@@ -50,6 +50,7 @@ from port_recovery import (PortRecovery, SerialHeartbeat, LAST_CONNECTION_KEY,
                            AUTO_CONNECT_KEY, auto_connect_enabled,
                            encode_last_connection, decode_last_connection)
 from profiles import PRESETS
+from curve_readout import CurveDragTarget, CurveReadout
 from config_presets import (RGB_SCENES, FAN_CURVES, commands as preset_commands,
                             create_configuration, from_json as parse_configuration,
                             to_json as serialize_configuration, openrgb_e131_manifest)
@@ -437,6 +438,7 @@ class FanArgbWindow(QMainWindow):
         self.curve_plot.setMenuEnabled(False)
         self.curve_plot.hideButtons()
         self.curve_line = self.curve_plot.plot([], [], pen=pg.mkPen("#4ed2e4", width=3))
+        self.curve_readout = CurveReadout(self.curve_plot)
         self.curve_live_point = self.curve_plot.plot(
             [], [], pen=None, symbol="d", symbolSize=15,
             symbolPen=chart_foreground, symbolBrush="#f2bb60",
@@ -1961,11 +1963,12 @@ class FanArgbWindow(QMainWindow):
 
     def _update_targets(self) -> None:
         self.updating_targets = True
+        self.curve_readout.hide()
         for target in self.target_items:
             self.curve_plot.removeItem(target)
         self.target_items = []
         for index, (temp, pwm) in enumerate(self._active_curve()):
-            target = pg.TargetItem(pos=(temp, pwm), size=16, symbol="o", movable=True,
+            target = CurveDragTarget(self.curve_readout, pos=(temp, pwm), size=16, symbol="o", movable=True,
                                    pen=pg.mkPen("#f2f6fa", width=2), brush=pg.mkBrush("#3abac8"))
             self.curve_plot.addItem(target)
             target.sigPositionChanged.connect(lambda *args, i=index: self.target_moved(i))

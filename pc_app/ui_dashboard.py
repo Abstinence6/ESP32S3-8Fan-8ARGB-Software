@@ -263,8 +263,21 @@ class _RingPreview(_PixelStrip):
     def mousePressEvent(self,event):
         tile=self.parentWidget()
         button=tile.findChild(QPushButton) if tile is not None else None
-        if button is not None and button.isEnabled():
+        if event.button() == Qt.MouseButton.LeftButton and button is not None and button.isEnabled():
             button.click()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+
+class _ArgbZoneTile(QFrame):
+    """The whole v28 ring tile selects its existing channel, without a write."""
+    def mousePressEvent(self, event):
+        button = self.findChild(QPushButton)
+        if event.button() == Qt.MouseButton.LeftButton and button is not None and button.isEnabled():
+            button.click()
+            event.accept()
+            return
         super().mousePressEvent(event)
 
 
@@ -429,11 +442,36 @@ class DashboardShell(QWidget):
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
-        root.addWidget(self._sidebar(refresh_ports))
+        self.sidebar_scroll = _wrap_scroll(self._sidebar(refresh_ports))
+        self.sidebar_scroll.setFixedWidth(238)
+        root.addWidget(self.sidebar_scroll)
         workspace = QWidget()
         right = QVBoxLayout(workspace)
         right.setContentsMargins(0, 0, 0, 0)
         right.setSpacing(0)
+        # v28: one contextual banner above the visible workspace, not a second toolbar.
+        self.workspace_health = QFrame()
+        self.workspace_health.setObjectName("systemBanner")
+        self.workspace_health.setProperty("state", "warning")
+        health = QHBoxLayout(self.workspace_health)
+        health.setContentsMargins(12, 7, 12, 7)
+        health.setSpacing(10)
+        health_text = QVBoxLayout()
+        health_text.setSpacing(2)
+        self.workspace_health_title = _label("Контролер не підключено", "labelTitle", True)
+        self.workspace_health_detail = _label("", "minor", True)
+        health_text.addWidget(self.workspace_health_title)
+        health_text.addWidget(self.workspace_health_detail)
+        health.addLayout(health_text, 1)
+        self.workspace_health_action = QPushButton("Перевірити")
+        self.workspace_health_action.clicked.connect(self._open_health_diagnostics)
+        health.addWidget(self.workspace_health_action)
+        health_slot = QVBoxLayout()
+        health_slot.setContentsMargins(15, 12, 15, 0)
+        health_slot.addWidget(self.workspace_health)
+        right.addLayout(health_slot)
+        self._health_state = "idle"
+        self._active_page = "fans"
         self.stack = QStackedWidget()
         right.addWidget(self.stack, 1)
         root.addWidget(workspace, 1)
@@ -579,10 +617,10 @@ class DashboardShell(QWidget):
     def _sidebar(self, refresh_ports: QPushButton) -> QWidget:
         panel = QFrame()
         panel.setObjectName("sidebar")
-        panel.setFixedWidth(238)
+        panel.setMinimumWidth(0)
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(16, 18, 16, 15)
-        layout.setSpacing(7)
+        layout.setContentsMargins(12, 16, 12, 12)
+        layout.setSpacing(6)
         brand = QHBoxLayout()
         mark = QFrame()
         mark.setObjectName("brandMark")
@@ -620,7 +658,7 @@ class DashboardShell(QWidget):
             button.setIconSize(QSize(18, 18))
             button.setIcon(_nav_icon(key, "#9baabc"))
             button.setCheckable(True)
-            button.setMinimumHeight(40)
+            button.setMinimumHeight(36)
             button.setAccessibleName(title)
             button.setToolTip(f"{title} · Ctrl+{index}")
             button.clicked.connect(lambda checked=False, selected=key: self.show_page(selected))
@@ -700,6 +738,13 @@ class DashboardShell(QWidget):
         self.controller.setStyleSheet(STYLE)
         self._refresh_navigation_icons()
         self.theme_button.setText("☾" if dark else "☀")
+        self.case_layout.set_theme(dark)
+        for chart in (self.controller.curve_plot, self.fan_group_board.plot):
+            chart.setBackground(panel)
+            for axis_name in ("left", "bottom"):
+                axis = chart.getAxis(axis_name)
+                axis.setPen(pg.mkPen(muted))
+                axis.setTextPen(pg.mkPen(muted))
         if persist:
             self.controller.settings.setValue("dashboardThemeA8", self.dashboard_theme)
 
@@ -1242,6 +1287,7 @@ class DashboardShell(QWidget):
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._reflow_fan_cards()
+        self._reflow_cooling_tiles()
         self._arrange_argb_workspace()
 
     def _update_cooling_health(self) -> None:
@@ -1308,11 +1354,57 @@ class DashboardShell(QWidget):
         self.health_title.setToolTip(detail)
         # The overview is not in navigation. Preserve critical evidence in the visible shell.
         self.connection_text.setToolTip(detail)
+        self._health_state = state
+        self.workspace_health_title.setText(title)
+        self.workspace_health_detail.setText(detail)
+        banner_state = "critical" if not self.is_connected else state if state != "idle" else "warning"
+        if self.workspace_health.property("state") != banner_state:
+            self.workspace_health.setProperty("state", banner_state)
+            self.workspace_health.style().unpolish(self.workspace_health)
+            self.workspace_health.style().polish(self.workspace_health)
+        self._refresh_workspace_health()
         self.controller.statusBar().showMessage(title + " · " + detail)
         if self.system_banner.property("state") != state:
             self.system_banner.setProperty("state", state)
             self.system_banner.style().unpolish(self.system_banner)
             self.system_banner.style().polish(self.system_banner)
+
+    def _refresh_workspace_health(self):
+        # Healthy operation does not occupy space. Always retain safety
+        # evidence for missing temperature/telemetry, overheat and disconnect.
+        normal = self._health_state == "normal" and self._dc_ready is not False and not self._demo
+        self.workspace_health.setVisible(self._active_page != "overview" and not normal)
+        self.workspace_health_action.setVisible(self.is_connected and not self._demo
+                                                and (self._health_state in ("warning", "critical")
+                                                     or self._dc_ready is False))
+
+    def _open_health_diagnostics(self):
+        self.show_page("service")
+        self.service_workspace_tabs.setCurrentIndex(0)
+        self.diagnostics_toggle.setChecked(True)
+
+    def _reflow_cooling_tiles(self):
+        if not hasattr(self, "_fan_tile_layout") or not hasattr(self, "fan_channel_buttons"):
+            return
+        visible = tuple(ch for ch in self.fan_channel_buttons if self.is_channel_installed(ch))
+        width = max(0, min(1650, self.width() - 238) - 42)
+        columns = 8 if width >= 1420 else 4 if width >= 620 else 2
+        # Keep the telemetry text readable even for long custom names.
+        if columns == 8 and any(self.fan_channel_buttons[ch].sizeHint().width() > (width - 35) / 8
+                                for ch in visible):
+            columns = 4
+        state = (visible, columns)
+        if state == getattr(self, "_cooling_tile_state", None):
+            return
+        self._cooling_tile_state = state
+        grid = self._fan_tile_layout
+        for ch, button in self.fan_channel_buttons.items():
+            grid.removeWidget(button)
+            button.setVisible(ch in visible)
+        for index, ch in enumerate(visible):
+            grid.addWidget(self.fan_channel_buttons[ch], index // columns, index % columns)
+        for col in range(8):
+            grid.setColumnStretch(col, 1 if col < columns else 0)
 
     def _create_fans(self, all_fans, selected_controls, cooling_tools, choose_row, curve_box, history_box) -> None:
         page, layout = self._content(
@@ -1389,7 +1481,7 @@ class DashboardShell(QWidget):
         if curve_actions is None or regulation_actions is None:
             raise RuntimeError("Fan editor controls were not found")
         curve_box.setTitle("Температурна крива")
-        self.controller.curve_plot.setMinimumHeight(230)
+        self.controller.curve_plot.setMinimumHeight(275)
         curve_box.setMaximumHeight(390)
         self.fan_chart_box=curve_box
         self.controller.curve_line.setPen("#83b6ff",width=2)
@@ -1869,13 +1961,13 @@ class DashboardShell(QWidget):
         self.argb_channel_group = QButtonGroup(self)
         self.argb_channel_group.setExclusive(True)
         for ch in range(1, 9):
-            tile = QFrame()
+            tile = _ArgbZoneTile()
             tile.setObjectName("zoneTile")
             tile.setProperty("selected", False)
             cell = QVBoxLayout(tile)
             cell.setContentsMargins(4, 4, 4, 4)
             cell.setSpacing(5)
-            pick = QPushButton(f"{ch:02d}")
+            pick = QPushButton(f"ARGB {ch:02d}")
             pick.setProperty("role", "channelSelect")
             pick.setCheckable(True)
             pick.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
@@ -1897,9 +1989,9 @@ class DashboardShell(QWidget):
             state.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
             count=_label("— LED","minor")
             count.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            cell.addWidget(name)
-            cell.addWidget(count)
-            cell.addWidget(state)
+            for label in (name, count, state):
+                label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+                cell.addWidget(label)
             self.argb_tile_names[ch]=name
             self.argb_tile_states[ch]=state
             self.argb_zone_counts[ch]=count
@@ -2116,7 +2208,9 @@ class DashboardShell(QWidget):
             self._argb_workspace.setColumnStretch(0,1)
             self._argb_workspace.setColumnStretch(1,0)
         self.argb_preview_card.hide()
-        columns=8 if self.width()>=1280 else 4 if self.width()>=900 else 2
+        # Breakpoints are based on available desktop workspace (sidebar excluded).
+        width = max(0, min(1650, self.width() - 238) - 42)
+        columns=8 if width>=990 else 4 if width>=620 else 2
         if columns!=self._argb_columns:
             self._argb_columns=columns
             self._reflow_overview_zones()
@@ -2685,7 +2779,7 @@ class DashboardShell(QWidget):
         self.diagnostics = DiagnosticPanel(self.controller)
         self.diagnostics.health_observed.connect(self.observe_cooling_source)
         dl.addWidget(self.diagnostics)
-        self._expandable_panel(console_layout, "Діагностика", diagnostics)
+        self.diagnostics_toggle = self._expandable_panel(console_layout, "Діагностика", diagnostics)
         console_layout.addStretch(1)
         self.service_workspace_tabs.addTab(console, "Консоль")
 
@@ -2741,6 +2835,9 @@ class DashboardShell(QWidget):
         if key in ADVANCED_PAGES and not self.advanced_toggle.isChecked():
             self.advanced_toggle.setChecked(True)
         self.stack.setCurrentIndex(self.page_index[key])
+        self._active_page = key
+        self._refresh_workspace_health()
+        if key=="fans":self._reflow_cooling_tiles()
         if key=="argb":self._arrange_argb_workspace()
         self.setAccessibleDescription(f"Активний розділ: {key}")
         self.stack.widget(self.page_index[key]).verticalScrollBar().setValue(0)
@@ -3088,6 +3185,7 @@ class DashboardShell(QWidget):
             tile.style().unpolish(tile)
             tile.style().polish(tile)
         self._reflow_overview_zones()
+        self._reflow_cooling_tiles()
         self._refresh_zone_previews()
         self.case_layout.set_channel_names(self.channel_names)
         self.case_layout.set_installed_masks(self.installed_channel_mask,self.argb_installed_mask)
