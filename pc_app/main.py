@@ -2266,7 +2266,7 @@ class FanArgbWindow(QMainWindow):
         if self.game_sync is not None:GameSyncDialog(self.game_sync,self).exec()
 
     def open_application_profiles(self) -> None:
-        ApplicationProfilesDialog(self.settings, self._application_rules_changed, self).exec()
+        self.dashboard._open_device_tab("apps")
 
     def _application_rules_changed(self) -> None:
         if self.app_active and self.port:
@@ -2295,14 +2295,18 @@ class FanArgbWindow(QMainWindow):
     def open_fan_groups(self) -> None:
         self.dashboard._open_device_tab("groups")
 
-    def apply_profile(self, *, channels=None) -> None:
-        name = self.profile_box.currentText()
+    def apply_profile(self, *, channels=None, curves_override=None, profile_name=None) -> bool:
+        name = profile_name or self.profile_box.currentText()
         selected=tuple(range(1,9)) if channels is None else tuple(channels)
         if not selected or len(set(selected))!=len(selected) or any(type(ch) is not int or not 1<=ch<=8 for ch in selected):
             return
         if channels is not None and (not self.dashboard._channel_mask_known or not all(self.dashboard.is_channel_available(ch) for ch in selected)):
             return
-        if name == "Custom":
+        if curves_override is not None:
+            if len(curves_override) != 8 or not all(validate_curve(c) for c in curves_override):
+                return False
+            curves = [[tuple(p) for p in curve] for curve in curves_override]
+        elif name == "Custom":
             try:
                 stored = json.loads(str(self.settings.value("customCurves", "[]")))
                 curves = [[tuple(p) for p in fan] for fan in stored]
@@ -2328,6 +2332,7 @@ class FanArgbWindow(QMainWindow):
             self.curves[ch] = points
         self._update_targets()
         self.log(f"Профіль {name}: відправлено {len(selected)} кривих на збереження в ESP")
+        return True
 
     def apply_configuration(self, loaded: dict | None = None) -> None:
         if not self.port:
@@ -2453,7 +2458,7 @@ class FanArgbWindow(QMainWindow):
         if accepted:
             self.send(f"FAN {self.current_fan} {value}")
 
-    def apply_argb_scene(self, scene_name: str, all_zones: bool = False) -> None:
+    def apply_argb_scene(self, scene_name: str, all_zones: bool = False) -> bool:
         """Apply a lighting-only scene without modifying cooling NVS or fan duty."""
         if not self.port:
             QMessageBox.warning(self, "ARGB", "Спочатку підключи ESP32-S3")
@@ -2484,7 +2489,7 @@ class FanArgbWindow(QMainWindow):
                 return
             self.log("OpenRGB: міст E1.31 увімкнено; очікування кадрів із OpenRGB")
             self.dashboard.show_page("argb")
-            return
+            return True
         # Live E1.31 packets would immediately overwrite a selected static scene.
         if self.bridge_checkbox.isChecked():
             self.bridge_checkbox.setChecked(False)
@@ -2498,6 +2503,7 @@ class FanArgbWindow(QMainWindow):
         self.log(
             f"ARGB: {scene_name} → " + ", ".join(f"{ch:02d}" for ch in channels)
         )
+        return True
 
     def _send_argb_quick(self, mode: str) -> None:
         targets = self.dashboard.argb_targets(False)

@@ -21,6 +21,9 @@ from case_layout_ui import CaseLayoutPanel
 from case_layout import INSTALLED_KEY, load_installed_mask, validate_installed_mask
 from argb_effects import render_effect
 from config_presets import RGB_SCENES
+from profiles import PRESETS
+from application_profiles_ui import ApplicationProfilesDialog
+from profile_bank_ui import GlobalProfileSelector
 from native_effects_ui import NativeEffectsPanel
 from reactive_argb_ui import ReactiveArgbPanel
 from audio_reactive_ui import AudioReactivePanel
@@ -47,18 +50,21 @@ ARGB_EVIDENCE_TTL = 15.0  # A one-shot ESP32 readback is not a live feed.
 ARGB_FRAME_TTL = 3.0  # Firmware releases its USB stream mode after 3 s.
 ARGB_RAINBOW = ((255, 0, 0), (255, 170, 0), (0, 255, 80), (0, 120, 255), (190, 0, 255))
 
+# Public navigation follows the approved v28 order. Legacy overview/logs
+# remain internal entry points for compatibility with controller callbacks.
 PAGES = (
-    ("overview", "Головна", "Головна", "Стан контролера та швидкі дії"),
-    ("fans", "Охолодження", "Охолодження", "Швидкість, криві та режими"),
-    ("sensors", "Температури", "Температури", "Джерела й датчики"),
-    ("argb", "Підсвітка", "Підсвітка", "Кольори, ефекти й синхронізація"),
-    ("pc", "Живлення ПК", "Живлення ПК", "Керування кнопкою живлення"),
-    ("esp32", "Налаштування ESP32", "Налаштування ESP32", "Wi-Fi, MQTT та периферія"),
-    ("service", "Інструменти", "Інструменти", "Діагностика, оновлення та профілі"),
-    ("logs", "Консоль", "Консоль", "Журнал подій і команди"),
-    ("case", "Макет ПК", "Макет ПК · ARGB", "Розташування, поворот та групові ефекти"),
+    ("fans", "Охолодження", "Охолодження", ""),
+    ("argb", "Підсвітка", "Підсвітка", ""),
+    ("sensors", "Датчики", "Датчики", ""),
+    ("case", "Макет ПК", "Макет ПК", ""),
+    ("esp32", "Контролер", "Контролер", ""),
+    ("service", "Інструменти", "Інструменти", ""),
+    ("pc", "Живлення ПК", "Живлення ПК", ""),
+    ("overview", "Головна", "Головна", ""),
+    ("logs", "Консоль", "Консоль", ""),
 )
-ADVANCED_PAGES = frozenset(("pc", "esp32", "service", "logs"))
+VISIBLE_PAGES = frozenset(key for key, *_ in PAGES[:7])
+ADVANCED_PAGES = frozenset(("pc", "esp32", "service"))
 
 # Modern Dashboard A8: a coherent palette with native Qt input behavior.
 # Theme changes are presentation-only and never write to the controller.
@@ -90,7 +96,7 @@ QFrame#systemBanner[state="normal"] { border-left: 3px solid #55b890; }
 QFrame#zonePixels { background-color: palette(midlight); border: none; border-radius: 3px; }
 QFrame#zonePixels[selected="true"] { background-color: palette(highlight); }
 QFrame#settingsActionFooter { background-color: palette(base); border: 1px solid palette(mid); }
-QLabel[role="brand"] { font-size: 17pt; font-weight: 700; }
+QLabel[role="brand"] { font-size: 13pt; font-weight: 700; }
 QLabel[role="pageTitle"] { font-size: 20pt; font-weight: 650; }
 QLabel[role="bannerTitle"] { font-size: 15pt; font-weight: 650; }
 QLabel[role="bigNumber"] { font-size: 19pt; font-weight: 650; }
@@ -103,7 +109,7 @@ QLabel[role="caution"] { color: #bb863f; font-weight: 600; }
 QLabel[role="negative"] { color: #cd6571; font-weight: 600; }
 QPushButton[role="nav"] { background: transparent; text-align: left; border: 1px solid transparent; padding: 8px 10px; color: palette(placeholder-text); }
 QPushButton[role="nav"]:hover { background-color: palette(midlight); }
-QPushButton[role="nav"]:checked { border: 1px solid palette(mid); border-radius: 7px; background-color: palette(midlight); color: palette(highlight); font-weight: 600; }
+QPushButton[role="nav"]:checked { border: 1px solid palette(highlight); border-left: 3px solid palette(highlight); border-radius: 7px; background-color: palette(midlight); color: palette(text); font-weight: 600; }
 QPushButton[role="ghost"] { color: palette(highlight); background: transparent; border: none; text-align: left; padding: 3px 1px; }
 QPushButton[role="ghost"]:hover { text-decoration: underline; }
 QPushButton[role="filter"]:checked { border: 1px solid palette(highlight); }
@@ -153,9 +159,9 @@ QGroupBox {
     background: palette(base); margin-top: 12px; padding: 12px 8px 8px;
 }
 QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 5px; }
-QTabWidget::pane { border: 1px solid palette(mid); border-radius: 8px; background: palette(base); }
-QTabBar::tab { background: palette(button); border: 1px solid palette(mid); padding: 8px 12px; margin-right: 3px; border-radius: 6px; }
-QTabBar::tab:selected { color: palette(highlight); border-color: palette(highlight); background: palette(midlight); font-weight: 600; }
+QTabWidget::pane { border: 0; border-top: 1px solid palette(mid); background: palette(window); }
+QTabBar::tab { background: transparent; border: 0; padding: 9px 12px; margin-right: 3px; color: palette(placeholder-text); }
+QTabBar::tab:selected { color: palette(highlight); border-bottom: 2px solid palette(highlight); font-weight: 600; }
 QHeaderView::section { background: palette(button); border: 0; border-bottom: 1px solid palette(mid); padding: 7px; font-weight: 600; }
 QScrollArea { border: 0; }
 QLabel[role="minor"], QLabel[role="sectionLabel"] { color: palette(placeholder-text); }
@@ -276,7 +282,8 @@ def _page_header(title: str, subtitle: str) -> QWidget:
     layout.setContentsMargins(0, 0, 0, 13)
     layout.setSpacing(4)
     layout.addWidget(_label(title, "pageTitle"))
-    layout.addWidget(_label(subtitle, "minor", True))
+    if subtitle:
+        frame.setToolTip(subtitle)
     return frame
 
 
@@ -375,12 +382,11 @@ class DashboardShell(QWidget):
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
-        root.addWidget(self._sidebar())
+        root.addWidget(self._sidebar(refresh_ports))
         workspace = QWidget()
         right = QVBoxLayout(workspace)
         right.setContentsMargins(0, 0, 0, 0)
         right.setSpacing(0)
-        right.addWidget(self._topbar(refresh_ports))
         self.stack = QStackedWidget()
         right.addWidget(self.stack, 1)
         root.addWidget(workspace, 1)
@@ -390,7 +396,7 @@ class DashboardShell(QWidget):
         self._create_fans(all_fans, selected_controls, cooling_tools, choose_row, curve_box, history_box)
         self._create_sensors(sensors_box)
         self._create_argb(rgb_box, scenes)
-        case_page, case_box = self._content("Макет ПК · ARGB", "Розстав вентилятори, обертай кільця і об’єднуй їх у групи.")
+        case_page, case_box = self._content("Макет ПК", "")
         self.case_layout = CaseLayoutPanel(self.controller)
         case_box.setContentsMargins(7, 10, 7, 12)
         case_box.setSpacing(8)
@@ -404,31 +410,24 @@ class DashboardShell(QWidget):
         self._create_device_settings()
         self._create_service(
             calibration_box, hardware_rgb, config_files,
-            preset_row, diagnostic_row,
+            preset_row, diagnostic_row, log_box,
         )
-        self._create_logs(log_box)
         self._rotor_last = time.monotonic()
         self._rotor_timer = QTimer(self)
         self._rotor_timer.setInterval(50)
         self._rotor_timer.timeout.connect(self._advance_fan_rotors)
-        self.show_page("overview")
+        self.show_page("fans")
         self.set_connected(False)
         self.apply_dashboard_theme(
             str(self.controller.settings.value("dashboardThemeA8", "dark")), persist=False
         )
         self._shortcuts: list[QShortcut] = []
         for index, (key, _caption, _title, _hint) in enumerate(PAGES, 1):
-            if key == "pc" and not features.PC_POWER:
+            if key not in VISIBLE_PAGES or (key == "pc" and not features.PC_POWER):
                 continue
             shortcut = QShortcut(QKeySequence(f"Ctrl+{index}"), self)
             shortcut.activated.connect(lambda selected=key: self.show_page(selected))
             self._shortcuts.append(shortcut)
-        overview_shortcut = QShortcut(QKeySequence("Alt+Home"), self)
-        overview_shortcut.activated.connect(lambda: self.show_page("overview"))
-        self._shortcuts.append(overview_shortcut)
-        palette_shortcut = QShortcut(QKeySequence("Ctrl+K"), self)
-        palette_shortcut.activated.connect(self.open_command_palette)
-        self._shortcuts.append(palette_shortcut)
         self._telemetry_timer = QTimer(self)
         self._telemetry_timer.timeout.connect(self.refresh_telemetry_freshness)
         self._telemetry_timer.start(1000)
@@ -513,94 +512,114 @@ class DashboardShell(QWidget):
         palette.exec()
 
     def _open_device_tab(self, key: str) -> None:
-        if key in ("argb", "fan"):
-            self.show_page("argb" if key == "argb" else "fans")
-            if key == "argb":
-                self.argb_hardware_toggle.setChecked(True)
-            else:
-                self.fan_control_tabs.setCurrentIndex(1)
+        if key in ("fan", "channels", "groups", "assist", "apps"):
+            self.show_page("fans")
+            self.fan_control_tabs.setCurrentIndex({"groups": 0, "fan": 1, "channels": 1, "assist": 2, "apps": 3}[key])
+            if key == "groups":
+                self._fan_groups_toggle.setChecked(True)
+            elif key == "fan":
                 self.fan_hardware_toggle.setChecked(True)
+            return
+        if key == "argb":
+            self.show_page("argb")
+            self.argb_workspace_tabs.setCurrentIndex(2)
+            self.argb_hardware_toggle.setChecked(True)
             return
         self.show_page("esp32")
         self.device_settings.select_tab(key)
 
-    def _sidebar(self) -> QWidget:
+    def _sidebar(self, refresh_ports: QPushButton) -> QWidget:
         panel = QFrame()
         panel.setObjectName("sidebar")
-        panel.setFixedWidth(216)
+        panel.setFixedWidth(238)
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(14, 20, 14, 16)
-        layout.setSpacing(5)
+        layout.setContentsMargins(16, 18, 16, 15)
+        layout.setSpacing(7)
         brand = QHBoxLayout()
         mark = QFrame()
         mark.setObjectName("brandMark")
-        mark.setFixedSize(40,40)
-        mark_layout = QVBoxLayout(mark)
-        mark_layout.setContentsMargins(0,0,0,0)
+        mark.setFixedSize(36, 36)
+        ml = QVBoxLayout(mark)
+        ml.setContentsMargins(0, 0, 0, 0)
         rotor = FanRotor()
-        rotor.setFixedSize(36,36)
-        mark_layout.addWidget(rotor, alignment=Qt.AlignmentFlag.AlignCenter)
+        rotor.setFixedSize(28, 28)
+        ml.addWidget(rotor, alignment=Qt.AlignmentFlag.AlignCenter)
         brand.addWidget(mark)
         names = QVBoxLayout()
         names.setSpacing(0)
-        names.addWidget(_label("FanARGB.", "brand"))
-        names.addWidget(_label("ESP32-S3 / CONTROL", "eyebrow"))
-        brand.addLayout(names,1)
+        names.addWidget(_label("FanARGB", "brand"))
+        names.addWidget(_label("ESP32-S3 · 8 + 8", "minor"))
+        brand.addLayout(names, 1)
+        self.theme_button = QPushButton("☾")
+        self.theme_button.setFixedSize(32, 32)
+        self.theme_button.setAccessibleName("Змінити тему")
+        self.theme_button.setToolTip("Світла / темна тема")
+        self.theme_button.clicked.connect(self._toggle_dashboard_theme)
+        brand.addWidget(self.theme_button)
         layout.addLayout(brand)
-        layout.addSpacing(18)
-        layout.addWidget(_label("КЕРУВАННЯ", "sectionLabel"))
-
+        layout.addSpacing(12)
+        layout.addWidget(_label("ЩОДЕННЕ КЕРУВАННЯ", "eyebrow"))
         self.advanced_container = QWidget()
         advanced = QVBoxLayout(self.advanced_container)
         advanced.setContentsMargins(0, 0, 0, 0)
-        advanced.setSpacing(5)
+        advanced.setSpacing(4)
         for index, (key, caption, title, _hint) in enumerate(PAGES, 1):
-            if key == "pc" and not features.PC_POWER:
+            if key not in VISIBLE_PAGES or (key == "pc" and not features.PC_POWER):
                 continue
             button = QPushButton(caption)
             button.setProperty("role", "nav")
             button.setFlat(True)
-            button.setIconSize(QSize(18,18))
-            button.setIcon(_nav_icon(key,"#8e9db0"))
+            button.setIconSize(QSize(18, 18))
+            button.setIcon(_nav_icon(key, "#9baabc"))
             button.setCheckable(True)
             button.setMinimumHeight(40)
             button.setAccessibleName(title)
             button.setToolTip(f"{title} · Ctrl+{index}")
-            button.clicked.connect(
-                lambda checked=False, selected=key: self.show_page(selected)
-            )
+            button.clicked.connect(lambda checked=False, selected=key: self.show_page(selected))
             (advanced if key in ADVANCED_PAGES else layout).addWidget(button)
             self.nav[key] = button
-
-        layout.addSpacing(16)
-        self.advanced_toggle = QToolButton()
-        self.advanced_toggle.setCheckable(True)
-        self.advanced_toggle.setText("Система")
-        self.advanced_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.advanced_toggle.setIcon(
-            self.style().standardIcon(QStyle.StandardPixmap.SP_DirIcon)
-        )
-        self.advanced_toggle.toggled.connect(self._toggle_advanced)
-        layout.addWidget(self.advanced_toggle)
+        layout.addWidget(_label("СИСТЕМА", "eyebrow"))
         layout.addWidget(self.advanced_container)
-        self.advanced_toggle.setChecked(
-            str(self.controller.settings.value("showAdvancedNavigation", "true")).lower()
-            in ("true", "1")
-        )
-        self._toggle_advanced(self.advanced_toggle.isChecked())
+        # Retained only as an internal compatibility property for show_page().
+        self.advanced_toggle = QToolButton(panel)
+        self.advanced_toggle.setCheckable(True)
+        self.advanced_toggle.setChecked(True)
+        self.advanced_toggle.hide()
+
+        separator = QFrame()
+        separator.setFrameShape(QFrame.Shape.HLine)
+        layout.addWidget(separator)
+        layout.addWidget(_label("ПРОФІЛІ", "eyebrow"))
+        self.global_fan_profiles = GlobalProfileSelector(self, "fan")
+        self.global_rgb_profiles = GlobalProfileSelector(self, "rgb")
+        layout.addWidget(self.global_fan_profiles)
+        layout.addWidget(self.global_rgb_profiles)
         layout.addStretch(1)
-        layout.addWidget(_label("Ctrl+K — швидкий пошук", "minor", True))
-        device=QFrame()
-        device.setObjectName("quietCard")
-        info=QVBoxLayout(device)
-        info.setContentsMargins(10,9,10,9)
-        info.addWidget(_label("ESP32-S3","labelTitle"))
-        info.addWidget(_label("N16R8 · USB / LAN","minor"))
-        self.sidebar_connection_hint=_label("ESP32 не підключено","minor",True)
-        info.addWidget(self.sidebar_connection_hint)
-        self.sidebar_channel_hint=_label("8 FAN / 8 ARGB","minor")
-        info.addWidget(self.sidebar_channel_hint)
-        layout.addWidget(device)
+        line = QFrame()
+        line.setFrameShape(QFrame.Shape.HLine)
+        layout.addWidget(line)
+        row = QHBoxLayout()
+        self.connection_text = _label("ESP32 · не підключено", "caution", True)
+        self.sidebar_connection_hint = self.connection_text
+        row.addWidget(self.connection_text, 1)
+        refresh_ports.setText("↻")
+        refresh_ports.setFixedWidth(32)
+        refresh_ports.setToolTip("Оновити список USB / COM портів")
+        row.addWidget(refresh_ports)
+        layout.addLayout(row)
+        self.sidebar_channel_hint = _label("8 FAN / 8 ARGB", "minor")
+        self.sidebar_channel_hint.setParent(panel)
+        self.sidebar_channel_hint.hide()
+        self.controller.port_box.setMinimumWidth(0)
+        self.controller.port_box.setMaximumWidth(16777215)
+        self.controller.port_box.setToolTip("Оберіть USB / COM або LAN / Wi-Fi")
+        layout.addWidget(self.controller.port_box)
+        self.controller.connect_button.setProperty("role", "primary")
+        layout.addWidget(self.controller.connect_button)
+        self.auto_connect = QCheckBox("Автопідключення")
+        self.auto_connect.setChecked(self.controller._auto_connect_enabled)
+        self.auto_connect.toggled.connect(self.controller.set_auto_connect)
+        layout.addWidget(self.auto_connect)
         return panel
 
     def apply_dashboard_theme(self, theme: str, *, persist: bool = True) -> None:
@@ -608,9 +627,9 @@ class DashboardShell(QWidget):
         dark = theme != "light"
         self.dashboard_theme = "dark" if dark else "light"
         colors = (
-            ("#0e1118", "#171c26", "#1d2430", "#2a3342", "#edf2f9", "#8e9db0", "#7ab8ff", "#223044", "#0e1118")
+            ("#101318", "#181e26", "#1e2631", "#303b49", "#edf2f7", "#9baabc", "#82b6ff", "#253041", "#101318")
             if dark else
-            ("#eef2f7", "#ffffff", "#f2f5fa", "#cbd6e4", "#19273b", "#66778d", "#286abf", "#e2ecfa", "#ffffff")
+            ("#eef2f7", "#ffffff", "#f4f7fa", "#d6dee8", "#172536", "#586b80", "#235ec2", "#e2ecfa", "#ffffff")
         )
         bg, panel, control, line, fg, muted, accent, selected, on_accent = colors
         palette = QPalette()
@@ -632,7 +651,7 @@ class DashboardShell(QWidget):
         self.controller.setPalette(palette)
         self.controller.setStyleSheet(STYLE)
         self._refresh_navigation_icons()
-        self.theme_button.setText("Світла тема" if dark else "Темна тема")
+        self.theme_button.setText("☾" if dark else "☀")
         if persist:
             self.controller.settings.setValue("dashboardThemeA8", self.dashboard_theme)
 
@@ -649,40 +668,6 @@ class DashboardShell(QWidget):
         self.advanced_container.setVisible(visible)
         self.controller.settings.setValue("showAdvancedNavigation", visible)
 
-    def _topbar(self, refresh_ports: QPushButton) -> QWidget:
-        panel = QFrame()
-        panel.setObjectName("topbar")
-        layout = QHBoxLayout(panel)
-        layout.setContentsMargins(22, 10, 22, 10)
-        layout.setSpacing(8)
-        self.connection_text = _label("ESP32 · не підключено", "caution")
-        self.connection_text.setToolTip("ESP32-S3 через USB. При втраті температур діє fail-safe.")
-        layout.addWidget(self.connection_text)
-        layout.addStretch(1)
-        search = QPushButton("Знайти…")
-        search.setToolTip("Знайти розділ, вентилятор або сторінку налаштувань")
-        search.clicked.connect(self.open_command_palette)
-        layout.addWidget(search)
-        self.controller.port_box.setMinimumWidth(117)
-        self.controller.port_box.setMaximumWidth(185)
-        self.controller.port_box.setToolTip("Оберіть USB / COM або LAN / Wi-Fi")
-        layout.addWidget(self.controller.port_box)
-        refresh_ports.setText("Оновити")
-        refresh_ports.setToolTip("Оновити список доступних USB/COM-портів")
-        layout.addWidget(refresh_ports)
-        self.controller.connect_button.setProperty("role", "primary")
-        layout.addWidget(self.controller.connect_button)
-        self.auto_connect = QCheckBox("Авто")
-        self.auto_connect.setAccessibleName("Автопідключення USB / COM або LAN")
-        self.auto_connect.setChecked(self.controller._auto_connect_enabled)
-        self.auto_connect.toggled.connect(self.controller.set_auto_connect)
-        layout.addWidget(self.auto_connect)
-        self.theme_button = QPushButton("Тема")
-        self.theme_button.setToolTip("Перемкнути світлу / темну тему")
-        self.theme_button.clicked.connect(self._toggle_dashboard_theme)
-        layout.addWidget(self.theme_button)
-        return panel
-
     def _add_page(self, key: str, widget: QWidget) -> None:
         self.page_index[key] = self.stack.addWidget(_wrap_scroll(widget))
 
@@ -698,10 +683,10 @@ class DashboardShell(QWidget):
         body = QWidget(page)
         body.setObjectName("pageCanvas")
         body.setMinimumWidth(0)
-        body.setMaximumWidth(1280)
+        body.setMaximumWidth(1650)
         body.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         layout = QVBoxLayout(body)
-        layout.setContentsMargins(7, 21, 7, 26)
+        layout.setContentsMargins(10, 24, 10, 30)
         layout.setSpacing(14)
         layout.addWidget(_page_header(title, subtitle))
         center = QHBoxLayout()
@@ -1264,6 +1249,9 @@ class DashboardShell(QWidget):
         self.health_description.setText(detail)
         self.system_banner.setToolTip(detail)
         self.health_title.setToolTip(detail)
+        # The overview is not in navigation. Preserve critical evidence in the visible shell.
+        self.connection_text.setToolTip(detail)
+        self.controller.statusBar().showMessage(title + " · " + detail)
         if self.system_banner.property("state") != state:
             self.system_banner.setProperty("state", state)
             self.system_banner.style().unpolish(self.system_banner)
@@ -1274,8 +1262,16 @@ class DashboardShell(QWidget):
             "Охолодження",
             "Обери FAN і налаштуй швидкість залежно від температури.",
         )
-        layout.setContentsMargins(7, 8, 7, 8)
-        layout.setSpacing(6)
+        page_layout = layout
+        self.fan_control_tabs = QTabWidget()
+        self.fan_control_tabs.setObjectName("fanWorkspaceTabs")
+        self.fan_control_tabs.setDocumentMode(True)
+        control_page = _ActiveTabPage()
+        layout = QVBoxLayout(control_page)
+        layout.setContentsMargins(0, 10, 0, 0)
+        layout.setSpacing(10)
+        self.fan_control_tabs.addTab(control_page, "Керування")
+        page_layout.addWidget(self.fan_control_tabs)
         toolbar = QFrame()
         toolbar.setObjectName("quietCard")
         bar = QHBoxLayout(toolbar)
@@ -1310,9 +1306,8 @@ class DashboardShell(QWidget):
         self._refresh_fan_channel_buttons()
         self.controller.type_box.setMaximumWidth(220)
         layout.addWidget(toolbar)
-        group_shortcut = QPushButton("Групи вентиляторів…")
-        group_shortcut.clicked.connect(self.controller.open_fan_groups)
-        layout.addWidget(group_shortcut, alignment=Qt.AlignmentFlag.AlignLeft)
+        self._fan_groups_slot = QVBoxLayout()
+        layout.addLayout(self._fan_groups_slot)
         self.fan_curve_editor = QWidget()
         curve_layout = QVBoxLayout(self.fan_curve_editor)
         curve_layout.setContentsMargins(0, 0, 0, 0)
@@ -1327,7 +1322,7 @@ class DashboardShell(QWidget):
             raise RuntimeError("Fan editor controls were not found")
         curve_box.setTitle("Температура → швидкість вентилятора (PWM)")
         self.controller.curve_plot.setMinimumHeight(250)
-        curve_box.setMaximumHeight(360)
+        curve_box.setMaximumHeight(480)
         curve_box.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
         )
@@ -1372,10 +1367,10 @@ class DashboardShell(QWidget):
         self.temperature_source_button.setVisible(features.LOCAL_ESP_SENSORS)
         editor_layout.addWidget(self.fan_curve_status)
         _move_controls(curve_actions, editor_layout)
-        editor_layout.addWidget(_label("ПРЕСЕТИ · ВИБРАНИЙ FAN", "sectionLabel"))
+        editor_layout.addWidget(_label("Профіль вибраного FAN", "sectionLabel"))
 
         preset_row = QGridLayout()
-        for index, name in enumerate(("Silent", "Default", "Maximum", "Custom")):
+        for index, name in enumerate((*PRESETS, "Default", "Custom")):
             button = QPushButton(name)
             button.setToolTip("Застосувати до вибраного FAN. Потрібне підтвердження запису в NVS.")
             button.clicked.connect(
@@ -1432,36 +1427,15 @@ class DashboardShell(QWidget):
         self._fan_hardware_slot = QVBoxLayout()
         self._fan_hardware_slot.setContentsMargins(0, 0, 0, 0)
         self._fan_hardware_slot.setSpacing(0)
-        # A8: distinct control and hardware tabs, with the curve always visible.
-        self.fan_control_tabs = QTabWidget()
-        controls_page = _ActiveTabPage()
-        controls_layout = QVBoxLayout(controls_page)
-        controls_layout.setContentsMargins(4, 5, 4, 5)
-        controls_layout.setSpacing(6)
-        for widget in (editor, self.advanced_fan_toggle, tuning):
-            side.removeWidget(widget)
-            controls_layout.addWidget(widget)
-        controls_layout.addStretch(1)
         hardware_page = _ActiveTabPage()
         hardware_page.setLayout(self._fan_hardware_slot)
-        self._fan_hardware_slot.setContentsMargins(5, 6, 5, 6)
-        self._fan_hardware_slot.setSpacing(8)
+        self._fan_hardware_slot.setContentsMargins(0, 10, 0, 0)
+        self._fan_hardware_slot.setSpacing(10)
         self._fan_hardware_slot.addWidget(_label("Тип підключення вибраного FAN", "labelTitle", True))
         self._fan_hardware_slot.addWidget(self.controller.type_box)
         if type_apply is not None:
             self._fan_hardware_slot.addWidget(type_apply)
-        self.fan_control_tabs.addTab(controls_page, "Керування")
-        self.fan_control_tabs.addTab(hardware_page, "FAN / TACH")
-
-        def fit_active_fan_tab(index: int) -> None:
-            for i in range(self.fan_control_tabs.count()):
-                self.fan_control_tabs.widget(i).set_active_for_layout(i == index)
-            self.fan_control_tabs.updateGeometry()
-            self.fan_control_panel.updateGeometry()
-
-        self.fan_control_tabs.currentChanged.connect(fit_active_fan_tab)
-        fit_active_fan_tab(self.fan_control_tabs.currentIndex())
-        side.addWidget(self.fan_control_tabs)
+        self.fan_control_tabs.addTab(hardware_page, "Канали FAN")
         tuning.setVisible(False)
         self.advanced_fan_toggle.toggled.connect(tuning.setVisible)
         self.advanced_fan_toggle.toggled.connect(
@@ -1501,21 +1475,60 @@ class DashboardShell(QWidget):
         curve_layout.addLayout(split)
         layout.addWidget(self.fan_curve_editor)
 
-        history_box.setMinimumHeight(390)
-        history_box.setMaximumHeight(440)
-        self.fan_history_panel = history_box
-        layout.addWidget(history_box)
-
-        self.fan_global_panel = all_fans
-        self.fan_global_toggle = self._expandable_panel(layout, "Усі вентилятори", all_fans)
-        self.cooling_tools_panel = cooling_tools
-        layout.addWidget(cooling_tools)
+        self._calibration_slot = QVBoxLayout()
+        layout.addLayout(self._calibration_slot)
         layout.addStretch(1)
+        self._assist_page = _ActiveTabPage()
+        self._assist_slot = QVBoxLayout(self._assist_page)
+        self._assist_slot.setContentsMargins(0, 10, 0, 0)
+        self.fan_control_tabs.addTab(self._assist_page, "CPU / GPU Power")
+        apps_page = _ActiveTabPage()
+        apps_layout = QVBoxLayout(apps_page)
+        apps_layout.setContentsMargins(0, 10, 0, 0)
+        self.application_profiles_panel = ApplicationProfilesDialog(
+            self.controller.settings, self.controller._application_rules_changed, embedded=True
+        )
+        apps_layout.addWidget(self.application_profiles_panel)
+        apps_layout.addStretch(1)
+        self.fan_control_tabs.addTab(apps_page, "За програмами")
+        history_page = _ActiveTabPage()
+        history_layout = QVBoxLayout(history_page)
+        history_layout.setContentsMargins(0, 10, 0, 0)
+        history_box.setMinimumHeight(390)
+        history_box.setMaximumHeight(520)
+        self.fan_history_panel = history_box
+        history_layout.addWidget(history_box)
+        history_layout.addStretch(1)
+        self.fan_control_tabs.addTab(history_page, "Історія")
+        self._fit_workspace(self.fan_control_tabs)
+        self.fan_global_panel = all_fans
+        all_fans.setParent(self)
+        all_fans.hide()
+        self.fan_global_toggle = QToolButton(all_fans)
+        self.fan_global_toggle.hide()
+        self.cooling_tools_panel = cooling_tools
+        cooling_tools.setParent(self)
+        cooling_tools.hide()
+        all_auto = QPushButton("Усі → Авто")
+        all_auto.clicked.connect(lambda: self.controller.send("ALLAUTO"))
+        bar.addWidget(all_auto)
+        page_layout.addStretch(1)
         self.controller.fan_box.currentIndexChanged.connect(
             lambda _index: self._refresh_fan_detail()
         )
         self._refresh_fan_detail()
         self._add_page("fans", page)
+
+    @staticmethod
+    def _fit_workspace(tabs):
+        def fit(index):
+            for i in range(tabs.count()):
+                page = tabs.widget(i)
+                if isinstance(page, _ActiveTabPage):
+                    page.set_active_for_layout(i == index)
+            tabs.updateGeometry()
+        tabs.currentChanged.connect(fit)
+        fit(tabs.currentIndex())
 
     def _refresh_fan_channel_buttons(self) -> None:
         selected = self.controller.fan_box.currentData()
@@ -1706,8 +1719,16 @@ class DashboardShell(QWidget):
             "Підсвітка ARGB",
             "Кольори, автоматичні ефекти та синхронізація з OpenRGB.",
         )
-        layout.setContentsMargins(7, 10, 7, 12)
+        page_layout = layout
+        self.argb_workspace_tabs = QTabWidget()
+        self.argb_workspace_tabs.setObjectName("argbWorkspaceTabs")
+        self.argb_workspace_tabs.setDocumentMode(True)
+        effects_page = _ActiveTabPage()
+        layout = QVBoxLayout(effects_page)
+        layout.setContentsMargins(0, 10, 0, 0)
         layout.setSpacing(8)
+        self.argb_workspace_tabs.addTab(effects_page, "Ефекти")
+        page_layout.addWidget(self.argb_workspace_tabs)
         self._argb_workspace=QGridLayout()
         self._argb_workspace.setContentsMargins(0,0,0,0)
         self._argb_workspace.setSpacing(12)
@@ -1767,11 +1788,6 @@ class DashboardShell(QWidget):
         left.addWidget(zone_map)
         self.argb_owner = _label("", "minor", True)
         left.addWidget(self.argb_owner)
-        case_button = QPushButton("Макет ПК · групи та порядок LED…")
-        case_button.clicked.connect(lambda: self.show_page("case"))
-        case_actions = QHBoxLayout()
-        case_actions.addWidget(case_button, 1)
-        left.addLayout(case_actions)
         self.argb_preview_card=QFrame()
         self.argb_preview_card.setObjectName("quietCard")
         preview=QVBoxLayout(self.argb_preview_card)
@@ -1780,7 +1796,8 @@ class DashboardShell(QWidget):
         self.argb_draft_strip=_PixelStrip(height=24,pixels=30)
         preview.addWidget(self.argb_draft_strip)
         preview.addWidget(_label("Локальна чернетка · не стан фізичних LED","minor",True))
-        left.addWidget(self.argb_preview_card)
+        self.argb_preview_card.setParent(self)
+        self.argb_preview_card.hide()
         left.addStretch(1)
 
         select = QFrame()
@@ -1871,8 +1888,7 @@ class DashboardShell(QWidget):
 
         # Put the active effect immediately under its selector. Hardware
         # setup and quick commands remain available further down the page.
-        layout.addWidget(quick)
-        layout.addLayout(self._argb_hardware_slot)
+        right.insertWidget(1, quick)
 
         # Preview provenance stays in tooltips instead of occupying a full row.
         self.studio = ArgbStudioPanel(self.controller)
@@ -1880,7 +1896,6 @@ class DashboardShell(QWidget):
             layout, "Створити власний ефект", self.studio
         )
 
-        layout.addWidget(_label("СИНХРОНІЗАЦІЯ", "sectionLabel"))
         openrgb = QWidget()
         openrgb_layout = QVBoxLayout(openrgb)
         openrgb_layout.setContentsMargins(0, 0, 0, 0)
@@ -1914,8 +1929,19 @@ class DashboardShell(QWidget):
             "minor", True,
         ))
         openrgb_layout.addWidget(note)
-        self._expandable_panel(layout, "OpenRGB", openrgb)
+        sync_page = _ActiveTabPage()
+        sync_layout = QVBoxLayout(sync_page)
+        sync_layout.setContentsMargins(0, 10, 0, 0)
+        sync_layout.addWidget(openrgb)
+        sync_layout.addStretch(1)
+        self.argb_workspace_tabs.addTab(sync_page, "OpenRGB / мережа")
+        channels_page = _ActiveTabPage()
+        channels_page.setLayout(self._argb_hardware_slot)
+        self._argb_hardware_slot.setContentsMargins(0, 10, 0, 0)
+        self.argb_workspace_tabs.addTab(channels_page, "Канали ARGB")
         layout.addStretch(1)
+        page_layout.addStretch(1)
+        self._fit_workspace(self.argb_workspace_tabs)
         self.scope_all.toggled.connect(self._refresh_argb_targets)
         self._refresh_argb_names()
         self._refresh_argb_zone_tiles()
@@ -2227,7 +2253,7 @@ class DashboardShell(QWidget):
 
     def _create_sensors(self, sensors_box: QGroupBox) -> None:
         page, layout = self._content(
-            "Температури",
+            "Датчики",
             "Температури NWinfo та джерела для кривих вентиляторів." if not features.LOCAL_ESP_SENSORS
             else "Температури NWinfo, фізичні DS18B20 / NTC та джерела для кривих вентиляторів.",
         )
@@ -2240,21 +2266,61 @@ class DashboardShell(QWidget):
         tools.addWidget(scan)
         tools.addWidget(self.controller.sensor_status)
         sensors_box.layout().insertLayout(0, tools)
-        layout.addWidget(sensors_box)
-
+        self.sensor_workspace_tabs = QTabWidget()
+        self.sensor_workspace_tabs.setDocumentMode(True)
+        self.sensor_workspace_tabs.setObjectName("sensorWorkspaceTabs")
+        readings = _ActiveTabPage()
+        rl = QVBoxLayout(readings)
+        rl.setContentsMargins(0, 10, 0, 0)
+        rl.addWidget(sensors_box)
+        rl.addStretch(1)
+        chart = self.controller.sensor_charts
+        self.controller.sensor_tabs.removeTab(self.controller.sensor_tabs.indexOf(chart))
+        self.controller.sensor_tabs.setCurrentIndex(0)
+        self.sensor_workspace_tabs.addTab(readings, "Показники ПК")
+        mapping = _ActiveTabPage()
+        ml = QVBoxLayout(mapping)
+        self._sensor_mapping_buttons = []
+        for ch, source in enumerate(self.controller.source_boxes, 1):
+            row = QHBoxLayout()
+            row.addWidget(_label(f"FAN {ch:02d}", "labelTitle"))
+            label = _label(source.currentText(), "minor", True)
+            source.currentTextChanged.connect(label.setText)
+            row.addWidget(label, 1)
+            button = QPushButton("Джерело / крива")
+            button.clicked.connect(lambda _=False, c=ch: self.open_fan(c))
+            self._sensor_mapping_buttons.append((ch, button))
+            row.addWidget(button)
+            ml.addLayout(row)
+        ml.addStretch(1)
+        self.sensor_workspace_tabs.addTab(mapping, "Прив’язка до FAN")
+        self.sensor_manager = SensorManagerPanel(self.controller)
+        providers = _ActiveTabPage()
+        pl = QVBoxLayout(providers)
+        pl.addWidget(self.sensor_manager)
+        pl.addStretch(1)
+        self.sensor_workspace_tabs.addTab(providers, "Джерела даних")
+        graphs = _ActiveTabPage()
+        gl = QVBoxLayout(graphs)
+        gl.addWidget(chart)
+        self.sensor_workspace_tabs.addTab(graphs, "Графіки")
         if features.LOCAL_ESP_SENSORS:
-            layout.addWidget(self.hardware_sensor)
+            local = _ActiveTabPage()
+            ll = QVBoxLayout(local)
+            ll.addWidget(self.hardware_sensor)
+            ll.addStretch(1)
+            self.sensor_workspace_tabs.addTab(local, "DS18B20 / NTC")
         else:
             self.hardware_sensor.setParent(self)
             self.hardware_sensor.hide()
-
-        self.sensor_manager = SensorManagerPanel(self.controller)
-        layout.addWidget(self.sensor_manager)
+        layout.addWidget(self.sensor_workspace_tabs)
+        layout.addStretch(1)
+        self._fit_workspace(self.sensor_workspace_tabs)
         self._add_page("sensors", page)
 
     def _create_device_settings(self) -> None:
         page, layout = self._content(
-            "Налаштування ESP32-S3",
+            "Контролер",
             "Конфігурація контролера через USB · збереження лише після підтвердження.",
         )
         self.device_settings = DeviceSettingsPanel(self.controller)
@@ -2264,6 +2330,13 @@ class DashboardShell(QWidget):
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum
         )
         layout.addWidget(self.device_settings)
+        self.device_settings.detach_operational_tabs()
+        self._fan_groups_toggle = self._expandable_panel(
+            self._fan_groups_slot, "Групи вентиляторів", self.device_settings.fan_groups
+        )
+        self._assist_slot.addWidget(self.device_settings.assist_dialog)
+        self._assist_slot.addStretch(1)
+        self._fan_hardware_slot.insertWidget(0, self.device_settings.channel_page)
         # Shared hardware frequency belongs in FAN / TACH, not the curve tab.
         # It remains a controller-wide setting, independent of FAN selection.
         self._fan_hardware_slot.addWidget(self.device_settings.fan_pwm_box)
@@ -2275,7 +2348,7 @@ class DashboardShell(QWidget):
         )
         self.argb_hardware_toggle = self._expandable_panel(
             self._argb_hardware_slot, "Параметри стрічки · вибрана ARGB-зона",
-            self.device_settings.rgb_box
+            self.device_settings.rgb_box, expanded=True
         )
         self.controller.fan_box.currentIndexChanged.connect(
             self.device_settings.fan_zone.setCurrentIndex
@@ -2292,90 +2365,60 @@ class DashboardShell(QWidget):
         layout.addStretch(1)
         self._add_page("esp32", page)
 
-    def _create_service(
-        self, calibration_box, hardware_rgb, config_files,
-        preset_row, diagnostic_row,
-    ) -> None:
-        page, layout = self._content(
-            "Сервіс",
-            "Калібрування, перевірка, профілі й оновлення — кожен сценарій окремо.",
-        )
+    def _create_service(self, calibration_box, hardware_rgb, config_files,
+                        preset_row, diagnostic_row, log_box) -> None:
+        page, layout = self._content("Інструменти", "")
+        self._expandable_panel(self._calibration_slot, "Калібрування", calibration_box)
         self.service_workspace_tabs = QTabWidget()
         self.service_workspace_tabs.setObjectName("serviceWorkspaceTabs")
         self.service_workspace_tabs.setDocumentMode(True)
         self.service_workspace_tabs.tabBar().setDrawBase(False)
 
-        check_page = _ActiveTabPage()
-        check = QVBoxLayout(check_page)
-        check.setContentsMargins(0, 12, 0, 0)
-        check.setSpacing(10)
-        self.firmware_status = _label("Прошивка: версію ще не прочитано", "minor", True)
-        check.addWidget(self.firmware_status)
-        actions = self._service_group("Команди діагностики", diagnostic_row)
-        check.addWidget(actions)
+        console = _ActiveTabPage()
+        console_layout = QVBoxLayout(console)
+        console_layout.setContentsMargins(0, 12, 0, 0)
+        log_box.setTitle("Консоль · Serial / LAN")
+        self.controller.log_text.setMaximumHeight(16777215)
+        self.controller.log_text.setMinimumHeight(340)
+        console_layout.addWidget(log_box)
+        clear = QPushButton("Очистити журнал")
+        clear.clicked.connect(self.controller.log_text.clear)
+        console_layout.addWidget(clear, alignment=Qt.AlignmentFlag.AlignLeft)
+        diagnostics = QWidget()
+        dl = QVBoxLayout(diagnostics)
+        dl.addWidget(self._service_group("Команди діагностики", diagnostic_row))
         self.diagnostics = DiagnosticPanel(self.controller)
         self.diagnostics.health_observed.connect(self.observe_cooling_source)
-        check.addWidget(self.diagnostics)
-        check.addStretch(1)
-        self.service_workspace_tabs.addTab(check_page, "Діагностика")
+        dl.addWidget(self.diagnostics)
+        self._expandable_panel(console_layout, "Діагностика", diagnostics)
+        console_layout.addStretch(1)
+        self.service_workspace_tabs.addTab(console, "Консоль")
 
-        cal_page = _ActiveTabPage()
-        cal = QVBoxLayout(cal_page)
-        cal.setContentsMargins(0, 12, 0, 0)
-        cal.setSpacing(12)
-        warning = QFrame()
-        warning.setObjectName("quietCard")
-        wl = QVBoxLayout(warning)
-        wl.setContentsMargins(16, 12, 16, 12)
-        wl.addWidget(_label(
-            "Калібрування змінює швидкість вентилятора. Проводь його лише "
-            "за перевіреного силового керування та без ризику перегріву.",
-            "minor", True,
-        ))
-        cal.addWidget(warning)
-        cal.addWidget(calibration_box)
-        cal.addWidget(self._service_group("Налаштування ARGB на ESP32", hardware_rgb))
-        cal.addStretch(1)
-        self.service_workspace_tabs.addTab(cal_page, "Калібрування")
-
-        profiles_page = _ActiveTabPage()
-        profiles = QVBoxLayout(profiles_page)
-        profiles.setContentsMargins(0, 12, 0, 0)
-        profiles.setSpacing(12)
-        profiles.addWidget(self._service_group(
-            "Профіль системи · вентилятори та підсвітка", preset_row, config_files
-        ))
-        profiles.addStretch(1)
-        self.service_workspace_tabs.addTab(profiles_page, "Профілі")
-
-        update_page = _ActiveTabPage()
-        update = QVBoxLayout(update_page)
-        update.setContentsMargins(0, 12, 0, 0)
+        firmware = _ActiveTabPage()
+        fl = QVBoxLayout(firmware)
+        fl.setContentsMargins(0, 12, 0, 0)
+        self.firmware_status = _label("Прошивка: версію ще не прочитано", "minor", True)
+        fl.addWidget(self.firmware_status)
         self.maintenance_panel = MaintenancePanel(self.controller)
-        update.addWidget(self.maintenance_panel)
-        update.addStretch(1)
-        self.service_workspace_tabs.addTab(update_page, "Прошивка / копії")
+        fl.addWidget(self.maintenance_panel)
+        fl.addStretch(1)
+        self.service_workspace_tabs.addTab(firmware, "Прошивка")
 
-        desktop_page = _ActiveTabPage()
-        desktop = QVBoxLayout(desktop_page)
-        desktop.setContentsMargins(0, 12, 0, 0)
+        desktop = _ActiveTabPage()
+        wl = QVBoxLayout(desktop)
+        wl.setContentsMargins(0, 12, 0, 0)
         self.settings_panel = DesktopSettingsPanel(self.controller)
-        desktop.addWidget(self.settings_panel)
-        desktop.addStretch(1)
-        self.service_workspace_tabs.addTab(desktop_page, "Windows")
-
-        self.service_workspace_tabs.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
-
-        def fit_service_tab(index: int) -> None:
-            for i in range(self.service_workspace_tabs.count()):
-                self.service_workspace_tabs.widget(i).set_active_for_layout(i == index)
-            self.service_workspace_tabs.updateGeometry()
-
-        self.service_workspace_tabs.currentChanged.connect(fit_service_tab)
-        fit_service_tab(self.service_workspace_tabs.currentIndex())
+        wl.addWidget(self.settings_panel)
+        backup = self._service_group("Імпорт / експорт конфігурації", preset_row, config_files)
+        self._expandable_panel(wl, "Резервні копії", backup)
+        wl.addStretch(1)
+        self.service_workspace_tabs.addTab(desktop, "Windows")
+        self._argb_hardware_slot.addWidget(self._service_group("Параметри ARGB", hardware_rgb))
         layout.addWidget(self.service_workspace_tabs)
         layout.addStretch(1)
+        self._fit_workspace(self.service_workspace_tabs)
         self._add_page("service", page)
+        self.page_index["logs"] = self.page_index["service"]
 
     def _create_logs(self, log_box: QGroupBox) -> None:
         page, layout = self._content(
@@ -2395,6 +2438,9 @@ class DashboardShell(QWidget):
         self._add_page("logs", page)
 
     def show_page(self, key: str) -> None:
+        if key == "logs":
+            key = "service"
+            self.service_workspace_tabs.setCurrentIndex(0)
         if key not in self.page_index:
             raise KeyError(f"Unknown page: {key}")
         if key in ADVANCED_PAGES and not self.advanced_toggle.isChecked():
@@ -2411,6 +2457,7 @@ class DashboardShell(QWidget):
         if not self.is_channel_available(channel):
             return
         self.controller.fan_box.setCurrentIndex(channel - 1)
+        self.fan_control_tabs.setCurrentIndex(0)
         self.show_page("fans")
 
     def sync_zone(self, index: int) -> None:
@@ -2545,6 +2592,8 @@ class DashboardShell(QWidget):
                 labels["state"].style().polish(labels["state"])
         self._refresh_connection_text()
         self._update_preset_availability()
+        self.global_fan_profiles.refresh()
+        self.global_rgb_profiles.refresh()
         self._refresh_argb_targets()
         self._refresh_argb_owner()
         self._refresh_argb_draft(time.monotonic())
@@ -2690,8 +2739,8 @@ class DashboardShell(QWidget):
             if getattr(self.controller, "dashboard", None) is self:
                 self.controller.fan_box.setCurrentIndex(index)
         present = bool(self.installed_channel_mask)
-        for widget in (self.fan_curve_editor, self.fan_history_panel, self.cooling_tools_panel,
-                       self.fan_global_toggle.parentWidget(), self.argb_zone_map,
+        for widget in (self.fan_curve_editor, self.fan_history_panel,
+                       self.argb_zone_map,
                        self.argb_owner, self.argb_scene_editor, self.argb_quick_card,
                        self.argb_hardware_toggle.parentWidget(), self.argb_studio_toggle.parentWidget()):
             widget.setVisible(present)

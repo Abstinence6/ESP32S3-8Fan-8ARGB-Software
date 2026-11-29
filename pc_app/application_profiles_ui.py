@@ -12,8 +12,12 @@ except ImportError:
     from profiles import PRESETS
 
 class ApplicationProfilesDialog(QDialog):
-    def __init__(self, settings, changed, parent=None):
+    def __init__(self, settings, changed, parent=None, *, embedded=False):
         super().__init__(parent)
+        self.embedded = embedded
+        if embedded:
+            from PySide6.QtCore import Qt
+            self.setWindowFlags(Qt.WindowType.Widget)
         self.setWindowTitle("Профілі за застосунками")
         self.setMinimumWidth(510)
         self.settings = settings
@@ -112,4 +116,7 @@ class ApplicationProfilesDialog(QDialog):
         self.settings.setValue("appProfileRulesV1",payload)
         self.settings.setValue("appProfilesEnabled",self.enabled.isChecked())
         self.changed()
-        self.accept()
+        if self.embedded:
+            QMessageBox.information(self, "Профілі", "Налаштування збережено.")
+        else:
+            self.accept()

@@ -15,6 +15,7 @@ RGB_SCENES = {
     "Static warm": {"mode": "solid", "rgb": [255, 110, 30], "brightness": 64},
     "Static cool": {"mode": "solid", "rgb": [60, 130, 255], "brightness": 64},
     "Rainbow": {"mode": "rainbow", "brightness": 64},
+    "Static white": {"mode": "solid", "rgb": [255, 255, 255], "brightness": 153},
     "OpenRGB": {"mode": "external"},
 }
 

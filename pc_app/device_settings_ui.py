@@ -606,6 +606,20 @@ class DeviceSettingsPanel(QWidget):
         if names is not None:
             self.fan_groups.sync_channels(mask, hardware, names)
 
+    def detach_operational_tabs(self) -> None:
+        """Move the actual editors to the v28 operational workspaces."""
+        self.tabs.blockSignals(True)
+        self.tabs.setCurrentIndex(0)
+        for widget in (self.fan_groups, self.channel_page, self.assist_dialog):
+            index = self.tabs.indexOf(widget)
+            if index >= 0:
+                self.tabs.removeTab(index)
+        self._tab_keys = ("wifi", "mqtt", "gpio")
+        self._tab_policies = [self.tabs.widget(i).sizePolicy() for i in range(self.tabs.count())]
+        self.tabs.blockSignals(False)
+        self._fit_active_tab()
+        self._show_tab_actions(0)
+
     def _show_tab_actions(self, index: int) -> None:
         channels = 0 <= index < len(self._tab_keys) and self._tab_keys[index] in ("channels", "groups")
         self.header.setVisible(not channels)
