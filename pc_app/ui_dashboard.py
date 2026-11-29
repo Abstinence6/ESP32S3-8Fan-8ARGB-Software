@@ -26,6 +26,7 @@ from profiles import PRESETS
 from application_profiles_ui import ApplicationProfilesDialog
 from profile_bank_ui import GlobalProfileSelector
 from native_effects_ui import NativeEffectsPanel
+from native_effects_protocol import MODES as NATIVE_ARGB_MODES
 from reactive_argb_ui import ReactiveArgbPanel
 from audio_reactive_ui import AudioReactivePanel
 from temperature_argb_ui import TemperatureArgbPanel
@@ -1910,13 +1911,19 @@ class DashboardShell(QWidget):
         self.temperature_argb = TemperatureArgbPanel(self.controller)
         self.reactive_argb = ReactiveArgbPanel(self.controller)
         self.audio_reactive = AudioReactivePanel(self.controller)
+        self._switching_argb_zone = False
         self.argb_effect_panels: dict[str, QWidget] = {}
         self.argb_effect_target_hint = _label("", "minor", True)
         self.argb_effect_target_hint.setTextFormat(Qt.TextFormat.PlainText)
         right.addWidget(self.argb_effect_target_hint)
         self.scene_box.insertSeparator(self.scene_box.count())
+        # All native patterns are choices in the same effect selector.
+        for mode, title in enumerate(NATIVE_ARGB_MODES):
+            self.scene_box.addItem(title, f"native:{mode}")
+        self.argb_effect_panels["native"] = self.native_effects
+        self.native_effects.mode.hide()
+        right.addWidget(self.native_effects)
         for key, title, panel in (
-            ("native", "Автономні ефекти ESP32", self.native_effects),
             ("temperature", "За температурою", self.temperature_argb),
             ("sensors", "За показниками датчиків", self.reactive_argb),
             ("audio", "За звуком", self.audio_reactive),
@@ -1924,19 +1931,18 @@ class DashboardShell(QWidget):
             self.scene_box.addItem(title, key)
             self.argb_effect_panels[key] = panel
             right.addWidget(panel)
+        self.studio = ArgbStudioPanel(self.controller)
+        self.scene_box.addItem("Власний ефект (Studio)", "studio")
+        self.argb_effect_panels["studio"] = self.studio
+        right.addWidget(self.studio)
         self.scene_box.currentIndexChanged.connect(self._argb_effect_changed)
+        self.native_effects.mode.currentIndexChanged.connect(self._native_effect_changed)
         right.addStretch(1)
         self._arrange_argb_workspace()
 
         # Put the active effect immediately under its selector. Hardware
         # setup and quick commands remain available further down the page.
         right.insertWidget(1, quick)
-
-        # Preview provenance stays in tooltips instead of occupying a full row.
-        self.studio = ArgbStudioPanel(self.controller)
-        self.argb_studio_toggle = self._expandable_panel(
-            layout, "Створити власний ефект", self.studio
-        )
 
         openrgb = QWidget()
         openrgb_layout = QVBoxLayout(openrgb)
@@ -2016,14 +2022,21 @@ class DashboardShell(QWidget):
                     widget.style().polish(widget)
 
         available = self.is_argb_available(selected)
-        for panel in (self.native_effects, self.reactive_argb, self.audio_reactive):
-            panel.set_channel(selected, available)
-        self.temperature_argb.set_channel(selected, self.available_argb_mask)
-        key = self.controller.settings.value(f"argb/editor/{selected}", "")
-        index = self.scene_box.findData(key)
-        blocked = self.scene_box.blockSignals(True)
-        self.scene_box.setCurrentIndex(max(0, index))
-        self.scene_box.blockSignals(blocked)
+        self._switching_argb_zone = True
+        try:
+            for panel in (self.native_effects, self.reactive_argb, self.audio_reactive):
+                panel.set_channel(selected, available)
+            self.temperature_argb.set_channel(selected, self.available_argb_mask)
+            key = self.controller.settings.value(f"argb/editor/{selected}", "")
+            if key == "native":  # Migrate the earlier family selector without a write.
+                key = f"native:{self.native_effects.mode.currentIndex()}"
+            index = self.scene_box.findData(key)
+            blocked = self.scene_box.blockSignals(True)
+            self.scene_box.setCurrentIndex(max(0, index))
+            self.scene_box.blockSignals(blocked)
+            self._select_native_mode()
+        finally:
+            self._switching_argb_zone = False
         self._show_argb_effect_panel()
         self._refresh_argb_targets()
         self._refresh_argb_owner()
@@ -2125,7 +2138,7 @@ class DashboardShell(QWidget):
                 colors, animated = ARGB_RAINBOW, True
             elif preset.get("mode") == "off":
                 colors = ((0, 0, 0),)
-        elif key == "native":
+        elif key.startswith("native:"):
             panel = self.native_effects
             # Five visual blade samples, not LED count or ESP32 pixel output.
             primary, secondary = panel.colors
@@ -2518,7 +2531,31 @@ class DashboardShell(QWidget):
         if 0 <= index < 8:
             self._refresh_argb_zone_tiles()
 
+    def _select_native_mode(self) -> None:
+        key = self.scene_box.currentData() or ""
+        if key.startswith("native:"):
+            index = int(key.split(":", 1)[1])
+            previous = self.native_effects.mode.blockSignals(True)
+            self.native_effects.mode.setCurrentIndex(index)
+            self.native_effects.mode.blockSignals(previous)
+
+    def _native_effect_changed(self, index: int) -> None:
+        if self._switching_argb_zone or index < 0:
+            return
+        if not (self.scene_box.currentData() or "").startswith("native:"):
+            return
+        # Native readback may replace the mode; keep the one visible picker in sync.
+        key = f"native:{index}"
+        target = self.scene_box.findData(key)
+        if target >= 0 and target != self.scene_box.currentIndex():
+            blocked = self.scene_box.blockSignals(True)
+            self.scene_box.setCurrentIndex(target)
+            self.scene_box.blockSignals(blocked)
+            self.controller.settings.setValue(f"argb/editor/{self.zone_box.currentData()}", key)
+            self._refresh_argb_draft(time.monotonic())
+
     def _argb_effect_changed(self) -> None:
+        self._select_native_mode()
         key = self.scene_box.currentData()
         if key is not None:
             self.controller.settings.setValue(f"argb/editor/{self.zone_box.currentData()}", key)
@@ -2529,7 +2566,9 @@ class DashboardShell(QWidget):
             self.stack.currentWidget().verticalScrollBar().setValue(0)
 
     def _show_argb_effect_panel(self) -> None:
-        family = self.scene_box.currentData()
+        family = self.scene_box.currentData() or ""
+        if family.startswith("native:"):
+            family = "native"
         self.argb_effect_target_hint.setVisible(bool(self.argb_installed_mask) and family in self.argb_effect_panels)
         for key, panel in self.argb_effect_panels.items():
             panel.setVisible(bool(self.argb_installed_mask) and family == key)
@@ -2817,7 +2856,7 @@ class DashboardShell(QWidget):
             widget.setVisible(present)
         rgb_present=bool(self.argb_installed_mask)
         for widget in (self.argb_zone_map,self.argb_owner,self.argb_scene_editor,
-                       self.argb_quick_card,self.argb_studio_toggle.parentWidget()):
+                       self.argb_quick_card):
             widget.setVisible(rgb_present)
         self._refresh_argb_zone_tiles()
         self._update_cooling_health()

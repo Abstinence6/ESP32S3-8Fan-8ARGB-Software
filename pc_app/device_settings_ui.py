@@ -620,15 +620,17 @@ class DeviceSettingsPanel(QWidget):
 
     def _update_output_buttons(self, *_args) -> None:
         ch = self.output_channel.currentData()
-        ready = self.connected and ch is not None and bool(self._output_hardware & (1 << (ch-1)))
+        idle = self._active is None and self._verify is None and self._row_batch_kind is None
+        ready = idle and self.connected and ch is not None and bool(self._output_hardware & (1 << (ch-1)))
         for button in self.output_buttons:
             button.setEnabled(ready)
         for channel,button in self.channel_row_buttons:
-            button.setEnabled(self.connected and bool(self._output_hardware & (1 << (channel-1))))
+            button.setEnabled(idle and self.connected and bool(self._output_hardware & (1 << (channel-1))))
 
     def _control_output(self, action: str, *, channel=None) -> None:
         ch=self.output_channel.currentData() if channel is None else channel
-        if not self.connected or not self._output_hardware & (1 << (ch-1)):
+        if (not self.connected or ch is None or not self._output_hardware & (1 << (ch-1))
+                or self._active is not None or self._verify is not None or self._row_batch_kind is not None):
             return
         if action == "stop":
             if QMessageBox.warning(self, "Фізичний FAN",
@@ -758,6 +760,11 @@ class DeviceSettingsPanel(QWidget):
             self._update_buttons()
             return
         ch,values=self._row_batch.popleft()
+        if (not self.connected or self.version < 8 or
+                not self._output_hardware & (1 << (ch-1)) or
+                self._active is not None or self._verify is not None):
+            self._finish_channel_rows(False)
+            return
         self.channel_batch_status[kind].setText(f"Запис {kind} {ch:02d}…")
         if kind=="FAN":
             old=self._fan_snapshot[ch]
@@ -771,6 +778,9 @@ class DeviceSettingsPanel(QWidget):
             else:
                 for key,command in (("ppr","PPR"),("crit","CRIT"),("stall","STALL")):
                     if values[key]!=old[key]:ops.append((f"{command} {ch} {values[key]}","OK CONFIG"))
+            if not ops:
+                self._finish_channel_rows(True)
+                return
             self._start(ops,"fan",dict(channel=ch,**values))
         else:
             budget=self._budget_current
@@ -783,6 +793,9 @@ class DeviceSettingsPanel(QWidget):
                 if count!=old["leds"]:ops.append((f"STRIP {ch} {count}","OK STRIP_SAVED"))
                 if reverse!=old["reverse"]:ops.append((f"REVERSE {ch} {int(reverse)}","OK STRIP_SAVED"))
                 if bright!=old["brightness"]:ops.append((f"BRIGHT {ch} {bright}","OK"))
+            if not ops:
+                self._finish_channel_rows(True)
+                return
             self._start(ops,"argb",dict(channel=ch,budget=budget,**values))
 
     def _finish_channel_rows(self,success):
@@ -990,7 +1003,7 @@ class DeviceSettingsPanel(QWidget):
     def _update_buttons(self) -> None:
         ready = self.connected and self.version >= 8
         working = (self._active is not None or bool(self._operations) or
-                   self._verify is not None)
+                   self._verify is not None or self._row_batch_kind is not None)
         self.tabs.setEnabled(not working)
         known = {"wifi": self._wifi_known, "mqtt": self._mqtt_known,
                  "argb": self._rgb_known, "fan": self._fan_known,
@@ -1019,6 +1032,7 @@ class DeviceSettingsPanel(QWidget):
             and self._fan_pwm_dirty and not working
         )
         self._update_channel_row_buttons()
+        self._update_output_buttons()
 
     def refresh_all(self) -> None:
         if (not self.connected or self.version < 8 or

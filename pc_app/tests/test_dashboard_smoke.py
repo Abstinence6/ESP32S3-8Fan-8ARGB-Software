@@ -493,7 +493,7 @@ class DashboardSmokeTests(unittest.TestCase):
 
         shell = self.window.dashboard
         panels = (
-            ("Автономні ефекти ESP32", shell.native_effects),
+            ("Gradient", shell.native_effects),
             ("За температурою", shell.temperature_argb),
             ("За показниками датчиків", shell.reactive_argb),
             ("За звуком", shell.audio_reactive),
@@ -529,8 +529,16 @@ class DashboardSmokeTests(unittest.TestCase):
                                         shell.argb_scene_target, shell.argb_apply_button):
                             self.assertFalse(control.isVisible())
                     shell._apply_scene()  # The manual handler must also reject family entries.
+            shell.scene_box.setCurrentText("Wave")
+            self.assertEqual(shell.native_effects.mode.currentText(), "Wave")
+            self.assertTrue(shell.native_effects.isVisible())
+            self.assertTrue(shell.native_effects.mode.isHidden())
+            shell.scene_box.setCurrentText("Власний ефект (Studio)")
+            self.assertTrue(shell.studio.isVisible())
+            self.assertFalse(any(panel.isVisible() for _, panel in panels))
             shell.scene_box.setCurrentText("Static warm")
             self.app.processEvents()
+            self.assertFalse(shell.studio.isVisible())
             self.assertFalse(any(panel.isVisible() for _, panel in panels))
             self.assertTrue(shell.argb_apply_button.isVisible())
             self.assertTrue(shell.scope_all.isVisible())
@@ -606,7 +614,7 @@ class DashboardSmokeTests(unittest.TestCase):
         ):
             shell.scene_box.setCurrentText("Static warm")
             self.assertEqual(shell.argb_draft_rotor._strip_colors, (QColor(64, 28, 8),))
-            shell.scene_box.setCurrentText("Автономні ефекти ESP32")
+            shell.scene_box.setCurrentText("Gradient")
             panel = shell.native_effects
             panel.colors = ((0, 150, 0), (0, 0, 200))
             panel.brightness.setValue(255)
@@ -961,13 +969,13 @@ class DashboardSmokeTests(unittest.TestCase):
         shell.show_page("argb")
         self.app.processEvents()
         scroll = shell.stack.currentWidget()
-        shell.argb_studio_toggle.setChecked(True)
+        shell.scene_box.setCurrentText("Власний ефект (Studio)")
         self.app.processEvents()
         self.assertTrue(shell.studio.isVisible())
         self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
-        shell.argb_studio_toggle.setChecked(False)
+        shell.scene_box.setCurrentText("Off")
         effects = (
-            ("Автономні ефекти ESP32", shell.native_effects),
+            ("Gradient", shell.native_effects),
             ("За температурою", shell.temperature_argb),
             ("За показниками датчиків", shell.reactive_argb),
             ("За звуком", shell.audio_reactive),
