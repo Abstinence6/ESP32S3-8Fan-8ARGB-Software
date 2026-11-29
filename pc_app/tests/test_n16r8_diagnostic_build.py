@@ -57,7 +57,8 @@ class N16R8ValidatedDcBuildTests(unittest.TestCase):
             "-D FAN_SUPPLY_PWM_HZ=1000",
         ])
         dc_opt_in_environments = {
-            name, "env:esp32s3_n16r8_native_usb_fan2_rerouted_dc_validated"
+            name, "env:esp32s3_n16r8_native_usb_fan2_rerouted_dc_validated",
+            "env:esp32s3_n16r8_native_usb_prototype_dc_validated"
         }
         for section in pio.sections():
             if section not in dc_opt_in_environments:
@@ -82,6 +83,10 @@ class N16R8ValidatedDcBuildTests(unittest.TestCase):
                       pio["env:esp32s3_n16r8_native_usb"]["build_flags"])
         self.assertNotIn("FAN_DC_PWM_VALIDATED",
                          pio["env:esp32s3_n16r8_native_usb"]["build_flags"])
+        prototype = pio["env:esp32s3_n16r8_native_usb_prototype"]
+        self.assertEqual(prototype["extends"], "env:esp32s3_n16r8_native_usb")
+        self.assertIn("FANARGB_N16R8_PROTOTYPE=1", prototype["build_flags"])
+        self.assertNotIn("FANARGB_N16R8_PROTOTYPE", pio["env:esp32s3_n16r8_native_usb"]["build_flags"])
 
 
 if __name__ == "__main__":

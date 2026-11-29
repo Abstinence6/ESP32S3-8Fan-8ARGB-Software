@@ -20,6 +20,20 @@ class LanOtaTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             key_bytes("0"*64)
 
+    def test_prototype_ota_marker_is_not_pcb_marker(self):
+        from pc_app.lan_ota import inspect_ota
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp) / "firmware.bin"
+            for target in TARGETS:
+                with self.subTest(target=target):
+                    image.write_bytes(b"test" + target.encode("ascii") + b"\0")
+                    with patch("pc_app.lan_ota._inspect_application_bytes", return_value=("a"*64, image.stat().st_size)):
+                        self.assertEqual(inspect_ota(str(image), target)[0], image.read_bytes())
+                        for other in TARGETS:
+                            if other != target:
+                                with self.assertRaises(ValueError):
+                                    inspect_ota(str(image), other)
+
     def test_reject_public_and_loopback_addresses(self):
         for ip in ("8.8.8.8", "127.0.0.1", "0.0.0.0", "169.254.1.1", "http://192.168.1.4"):
             with self.assertRaises(ValueError):

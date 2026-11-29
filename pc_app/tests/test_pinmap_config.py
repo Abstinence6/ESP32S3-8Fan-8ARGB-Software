@@ -24,6 +24,22 @@ class GpioMappingTests(unittest.TestCase):
             self.assertEqual(values[0], rerouted[kind][0])
             self.assertEqual(values[2:], rerouted[kind][2:])
 
+    def test_prototype_factory_map_is_distinct_and_valid(self):
+        expected = {
+            "PWM": [21, 18, 39, 42, 6, 16, 10, 14],
+            "TACH": [47, 11, 40, 2, 5, 15, 9, 13],
+            "ARGB": [48, 17, 41, 1, 4, 7, 8, 12],
+        }
+        self.assertEqual(default_map(prototype=True), expected)
+        validate_map(expected, prototype=True)
+        self.assertEqual(len({pin for pins in expected.values() for pin in pins}), 24)
+        with self.assertRaises(ValueError):
+            validate_map(default_map(n16r8=True), prototype=True)
+        with self.assertRaises(ValueError):
+            validate_map(default_map(), prototype=True)
+        self.assertEqual(default_map(n16r8=True)["PWM"][1], 11)
+        self.assertEqual(default_map(n16r8=True)["ARGB"][6], 46)
+
     def test_unavailable_or_reserved_pins_rejected(self):
         for pin in (0, 3, 19, 20, 22, 25, 27, 31, 35, 43, 44, 45, 46, 49):
             self.assertFalse(allowed_for_slot(pin, "PWM", 1))

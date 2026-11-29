@@ -18,18 +18,26 @@ N16R8_DEFAULTS = {
 }
 
 
-def allowed_for_slot(pin: int, kind: str, channel: int) -> bool:
+# Separate physical prototype; the existing PCB maps are unchanged.
+PROTOTYPE_DEFAULTS = {
+    "PWM": (21, 18, 39, 42, 6, 16, 10, 14),
+    "TACH": (47, 11, 40, 2, 5, 15, 9, 13),
+    "ARGB": (48, 17, 41, 1, 4, 7, 8, 12),
+}
+
+
+def allowed_for_slot(pin: int, kind: str, channel: int, *, prototype: bool = False) -> bool:
     if kind not in TYPES or not 1 <= channel <= 8 or type(pin) is not int:
         return False
     if (not 0 <= pin <= 48 or pin in (0, 3, 19, 20, 43, 44, 45) or
             22 <= pin <= 32):
         return False
     if 33 <= pin <= 37 or pin == 46:
-        return pin == DEFAULTS[kind][channel - 1]
+        return not prototype and pin == DEFAULTS[kind][channel - 1]
     return True
 
 
-def validate_map(pins: dict[str, tuple[int, ...] | list[int]]) -> None:
+def validate_map(pins: dict[str, tuple[int, ...] | list[int]], *, prototype: bool = False) -> None:
     if set(pins) != set(TYPES):
         raise ValueError("Потрібна карта PWM, TACH, ARGB")
     used: set[int] = set()
@@ -38,13 +46,13 @@ def validate_map(pins: dict[str, tuple[int, ...] | list[int]]) -> None:
         if len(values) != 8:
             raise ValueError(f"{kind}: потрібно 8 GPIO")
         for channel, pin in enumerate(values, 1):
-            if not allowed_for_slot(pin, kind, channel):
+            if not allowed_for_slot(pin, kind, channel, prototype=prototype):
                 raise ValueError(f"{kind} {channel}: GPIO{pin} недоступний або зарезервований")
             if pin in used:
                 raise ValueError(f"GPIO{pin} призначений кільком виходам")
             used.add(pin)
 
 
-def default_map(*, n16r8: bool = False) -> dict[str, list[int]]:
-    defaults = N16R8_DEFAULTS if n16r8 else DEFAULTS
+def default_map(*, n16r8: bool = False, prototype: bool = False) -> dict[str, list[int]]:
+    defaults = PROTOTYPE_DEFAULTS if prototype else N16R8_DEFAULTS if n16r8 else DEFAULTS
     return {key: list(values) for key, values in defaults.items()}

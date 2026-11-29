@@ -385,3 +385,11 @@ for supported targets, manual rollback and hardware safety limits.
 The PC map supports eight draggable fan icons, 0–359° ring orientation, ordered
 virtual LED groups and autonomous effects. See [case layout and games](docs/ARGB_GROUPS.md)
 and [authenticated LAN console](docs/LAN_CONTROL.md).
+
+### Separate N16R8 prototype wiring
+
+For the user-confirmed perfboard prototype (PWM2 GPIO18, TACH2 GPIO11,
+ARGB2 GPIO17, ARGB7 GPIO8), select `esp32s3_n16r8_native_usb_prototype`.
+The existing PCB and standard N16R8 environments are unchanged. A separately
+named DC-validated build is available only for qualified power hardware.
+See [prototype pin map and flashing](docs/N16R8_PROTOTYPE.md).
