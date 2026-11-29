@@ -3,6 +3,11 @@ from __future__ import annotations
 import json
 import time
 
+try:
+    from .brightness_widgets import BrightnessSlider
+except ImportError:
+    from brightness_widgets import BrightnessSlider
+
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox, QColorDialog, QComboBox, QGroupBox, QHBoxLayout, QLabel,
@@ -42,8 +47,7 @@ class ArgbStudioPanel(QGroupBox):
         layout.addLayout(row)
         row2 = QHBoxLayout()
         row2.addWidget(QLabel("Яскравість"))
-        self.brightness = QSlider(Qt.Orientation.Horizontal)
-        self.brightness.setRange(0, 128)  # conservative default limit; HW enforces current
+        self.brightness = BrightnessSlider(maximum=128)  # retain the existing mode limit
         self.brightness.setValue(64)
         row2.addWidget(self.brightness)
         row2.addWidget(QLabel("Швидкість"))

@@ -10,6 +10,11 @@ try:
     from . import feature_flags as features
 except ImportError:
     import feature_flags as features
+try:
+    from .brightness_widgets import BrightnessSlider
+except ImportError:
+    from brightness_widgets import BrightnessSlider
+
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
@@ -143,8 +148,7 @@ class ReactiveArgbPanel(QGroupBox):
         self.speed.setValue(3)
         row.addWidget(self.speed)
         row.addWidget(QLabel("Яскравість"))
-        self.brightness=QSlider(Qt.Orientation.Horizontal)
-        self.brightness.setRange(0,255)
+        self.brightness=BrightnessSlider()
         self.brightness.setValue(64)
         row.addWidget(self.brightness)
         root.addLayout(row)

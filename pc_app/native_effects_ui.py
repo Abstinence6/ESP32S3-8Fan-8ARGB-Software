@@ -1,5 +1,10 @@
 """Native ESP32 scene editor; hardware limits and warnings remain in firmware."""
 from __future__ import annotations
+try:
+    from .brightness_widgets import BrightnessSlider
+except ImportError:
+    from brightness_widgets import BrightnessSlider
+
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
@@ -46,8 +51,7 @@ class NativeEffectsPanel(QGroupBox):
         self.speed.setValue(3)
         row.addWidget(self.speed)
         row.addWidget(QLabel("Яскравість"))
-        self.brightness = QSlider(Qt.Orientation.Horizontal)
-        self.brightness.setRange(0,255)
+        self.brightness = BrightnessSlider()
         self.brightness.setValue(64)
         row.addWidget(self.brightness)
         layout.addLayout(row)

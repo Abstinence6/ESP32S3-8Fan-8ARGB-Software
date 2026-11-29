@@ -1743,6 +1743,28 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertFalse(shell.diagnostics.table.isRowHidden(1))
             send.assert_not_called()
 
+    def test_brightness_widgets_show_percent_and_preserve_wire_value(self):
+        from brightness_widgets import BrightnessSlider
+        shell = self.window.dashboard
+        full_scale = (shell.device_settings.rgb_brightness, shell.native_effects.brightness,
+                      shell.audio_reactive.brightness, shell.reactive_argb.brightness,
+                      shell.case_layout.bright)
+        capped = (shell.studio.brightness, shell.temperature_argb.brightness[1])
+        for widget in (*full_scale, *capped):
+            self.assertIsInstance(widget, BrightnessSlider)
+            self.assertEqual(widget.slider.minimum(), 0)
+            self.assertEqual(widget.slider.maximum(), 100)
+            widget.setValue(83)
+            self.assertEqual(widget.value(), 83)
+            self.assertTrue(widget.readout.text().endswith("%"))
+            widget.slider.setValue(0)
+            self.assertEqual(widget.value(), 0)
+        for widgets, maximum in ((full_scale, 255), (capped, 128)):
+            for widget in widgets:
+                widget.slider.setValue(100)
+                self.assertEqual(widget.value(), maximum)
+                self.assertEqual(widget.readout.text(), "100%")
+
     def test_optional_peripherals_disabled_in_production(self):
         from unittest.mock import patch
         shell = self.window.dashboard

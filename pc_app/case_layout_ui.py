@@ -2,6 +2,11 @@
 from __future__ import annotations
 import math
 import time
+try:
+    from .brightness_widgets import BrightnessSlider
+except ImportError:
+    from brightness_widgets import BrightnessSlider
+
 from PySide6.QtCore import QPointF,QRectF,Qt,QTimer
 from PySide6.QtGui import (QColor,QBrush,QPen,QPainter,QFont,QPolygonF,
     QPainterPath,QLinearGradient,QRadialGradient)
@@ -342,7 +347,7 @@ class CaseLayoutPanel(QWidget):
         self.effect=QComboBox();self.effect.addItems(MODES);form.addRow("Ефект",self.effect)
         self.gap=QSpinBox();self.gap.setRange(0,64);form.addRow("Проміжок",self.gap)
         self.speed=QSpinBox();self.speed.setRange(1,10);form.addRow("Швидкість",self.speed)
-        self.bright=QSpinBox();self.bright.setRange(0,255);form.addRow("Яскравість",self.bright)
+        self.bright=BrightnessSlider();form.addRow("Яскравість",self.bright)
         self.fade=QSpinBox();self.fade.setRange(0,10000);self.fade.setSuffix(" мс");form.addRow("Перехід",self.fade)
         self.direction=QCheckBox("Зворотний напрям групи");form.addRow(self.direction)
         self.boot=QCheckBox("Автозапуск з NVS");form.addRow(self.boot)

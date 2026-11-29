@@ -9,6 +9,11 @@ from __future__ import annotations
 
 from collections import deque
 
+try:
+    from .brightness_widgets import BrightnessSlider
+except ImportError:
+    from brightness_widgets import BrightnessSlider
+
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
@@ -242,8 +247,7 @@ class DeviceSettingsPanel(QWidget):
         rgb_form.addRow("LED:", self.rgb_count)
         self.rgb_reverse = QCheckBox("Зворотний напрямок стрічки")
         rgb_form.addRow("", self.rgb_reverse)
-        self.rgb_brightness = QSpinBox()
-        self.rgb_brightness.setRange(0, 255)
+        self.rgb_brightness = BrightnessSlider()
         self.rgb_brightness.setValue(255)
         rgb_form.addRow("Яскравість:", self.rgb_brightness)
         self.rgb_budget = QSpinBox()
@@ -264,7 +268,7 @@ class DeviceSettingsPanel(QWidget):
         rgb_form.addRow(self.rgb_action_status)
         # The save button follows its per-channel form in the ARGB page.
         rgb_note = QLabel("Кількість LED, напрямок і бюджет зберігаються в NVS. "
-                          "Яскравість активна до перезапуску ESP32. "
+                          "Яскравість зберігається в ESP32. "
                           "Бюджет струму — програмна оцінка, не заміна запобіжника.")
         rgb_note.setWordWrap(True)
         rgb_note.setMinimumWidth(0)

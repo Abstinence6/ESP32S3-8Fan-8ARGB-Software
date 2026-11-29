@@ -9,6 +9,11 @@ from collections import deque
 import math
 import time
 
+try:
+    from .brightness_widgets import BrightnessSlider
+except ImportError:
+    from brightness_widgets import BrightnessSlider
+
 from PySide6.QtCore import Qt, QTimer, QRectF
 from PySide6.QtGui import QColor, QLinearGradient, QPainter
 from PySide6.QtWidgets import (
@@ -93,7 +98,7 @@ class TemperatureArgbPanel(QGroupBox):
         self.sources: dict[int, QComboBox] = {}
         self.lows: dict[int, QSpinBox] = {}
         self.highs: dict[int, QSpinBox] = {}
-        self.brightness: dict[int, QSpinBox] = {}
+        self.brightness: dict[int, BrightnessSlider] = {}
         self.groups: dict[int, tuple[str, ...]] = {ch: () for ch in range(1, 9)}
         self.labels: dict[int, QLabel] = {}
         self.save_buttons: dict[int, QPushButton] = {}
@@ -162,8 +167,7 @@ class TemperatureArgbPanel(QGroupBox):
             high.setValue(85)
             self.highs[ch] = high
             grid.addWidget(high, ch, 4)
-            bright = QSpinBox()
-            bright.setRange(0, 128)
+            bright = BrightnessSlider(maximum=128)
             bright.setValue(64)
             self.brightness[ch] = bright
             grid.addWidget(bright, ch, 5)

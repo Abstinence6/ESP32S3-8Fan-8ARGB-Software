@@ -1,5 +1,10 @@
 """Per-zone ESP32 audio-reactive editor and explicit Windows loopback opt-in."""
 from __future__ import annotations
+try:
+    from .brightness_widgets import BrightnessSlider
+except ImportError:
+    from brightness_widgets import BrightnessSlider
+
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
@@ -42,8 +47,7 @@ class AudioReactivePanel(QGroupBox):
         self.gain.setValue(100)
         row.addWidget(self.gain)
         row.addWidget(QLabel("Яскравість"))
-        self.brightness=QSlider(Qt.Orientation.Horizontal)
-        self.brightness.setRange(0,255)
+        self.brightness=BrightnessSlider()
         self.brightness.setValue(64)
         row.addWidget(self.brightness)
         root.addLayout(row)

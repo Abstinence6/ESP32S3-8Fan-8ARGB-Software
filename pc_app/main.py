@@ -36,6 +36,7 @@ from monitor import (
 from nwinfo_sensors import NwinfoSensorSampler
 from sensor_charts import SensorCharts
 import feature_flags as features
+from brightness_widgets import BrightnessSlider
 from sacn_bridge import E131Listener, SACN_PORT, SERIAL_BAUD, encode_rgb_frame
 from protocol import validate_curve, DEFAULT_CURVE, make_curve_command, parse_curve, parse_status
 from serial_owner import SerialProxyClient
@@ -2296,10 +2297,22 @@ class FanArgbWindow(QMainWindow):
         if not targets:
             return
         channel = targets[0]
-        value, accepted = QInputDialog.getInt(self, f"Яскравість ARGB {channel:02d}", "0..255:",
-                                               64, 0, 255, 1)
-        if accepted and self.dashboard.is_channel_available(channel):
-            self.send(f"BRIGHT {channel} {value}")
+        dialog = QDialog(self)
+        dialog.setWindowTitle(f"Яскравість ARGB {channel:02d}")
+        dialog.setMinimumWidth(340)
+        layout = QVBoxLayout(dialog)
+        brightness = BrightnessSlider()
+        saved = self.dashboard.device_settings._strip_snapshot.get(channel, {})
+        brightness.setValue(self.dashboard._argb_brightness.get(channel, saved.get("brightness", 64)))
+        layout.addWidget(brightness)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Застосувати")
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("Скасувати")
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if dialog.exec() == QDialog.DialogCode.Accepted and self.dashboard.is_channel_available(channel):
+            self.send(f"BRIGHT {channel} {brightness.value()}")
 
     def start_calibration(self) -> None:
         answer = QMessageBox.question(
