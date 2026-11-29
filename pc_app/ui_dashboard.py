@@ -1220,6 +1220,7 @@ class DashboardShell(QWidget):
                 if self.is_channel_available(ch)
             }
             faults = sum(bool(s.fault) for s in active.values())
+            hot = sum(s.failsafe == "overheat" for s in active.values())
             stale = sum(not bool(s.fresh) for s in active.values())
             expired = sum(self._fan_telemetry_stale(ch) for ch in active)
             count = len(active)
@@ -1228,13 +1229,17 @@ class DashboardShell(QWidget):
                 title = f"Потрібна увага · {faults} каналів"
                 detail = "Виявлено аварійні стани. Відкрий Інструменти → Діагностика для перевірки."
                 state = "critical"
+            elif hot:
+                title = f"Перегрів · {hot} каналів"
+                detail = "ESP32 примусово застосовує 100% PWM через критичну температуру."
+                state = "critical"
             elif expired:
                 title = f"Телеметрія застаріла · {expired} каналів"
                 detail = "ESP32 підключена, але немає свіжих статусів вентиляторів. Значення RPM/PWM приховано."
                 state = "warning"
             elif stale:
                 title = f"Захисне охолодження · {stale} каналів"
-                detail = "Немає свіжої температури на частині каналів — застосовується fail-safe."
+                detail = "Немає свіжої температури. ESP32 застосовує резервне або аварійне охолодження; фактичний PWM показано на картках."
                 state = "warning"
             elif count < expected:
                 title = f"Перевіряємо канали · {count}/{expected}"

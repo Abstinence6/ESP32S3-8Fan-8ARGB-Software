@@ -378,13 +378,17 @@ class DeviceSettingsPanel(QWidget):
         self.channel_page = QWidget()
         channel_layout = QVBoxLayout(self.channel_page)
         channel_layout.setContentsMargins(12, 12, 12, 12)
-        note = QLabel("Вибери встановлені FAN / ARGB. Зміни зберігаються відразу в програмі; фізичні виходи ESP32 та захисти не змінюються.")
+        note = QLabel("Позначення каналу визначає його видимість. Фізичне керування FAN / ARGB — окремо нижче.")
         note.setWordWrap(True)
         channel_layout.addWidget(note)
         self.channel_checks = {}
         self.channel_name_fields = {}
+        self.output_status = {}
+        self._output_hardware = 0
+        self.fallback_supported = False
+        self._fallback_confirmed = False
         grid = QGridLayout()
-        for col, title in enumerate(("Канал", "Назва вентилятора", "Назва ARGB")):
+        for col, title in enumerate(("Показувати", "Назва вентилятора", "Назва ARGB", "Фізичний стан")):
             grid.addWidget(QLabel(title), 0, col)
         for ch in range(1, 9):
             check = QCheckBox(f"{ch:02d}")
@@ -401,6 +405,10 @@ class DeviceSettingsPanel(QWidget):
                 field.editingFinished.connect(lambda k=kind, c=ch: self._save_channel_name(k, c))
                 self.channel_name_fields[kind, ch] = field
                 grid.addWidget(field, ch, col)
+            label = QLabel("—")
+            label.setMinimumWidth(0)
+            self.output_status[ch] = label
+            grid.addWidget(label, ch, 3)
         grid.setColumnStretch(1, 1)
         grid.setColumnStretch(2, 1)
         channel_layout.addLayout(grid)
@@ -411,6 +419,37 @@ class DeviceSettingsPanel(QWidget):
             controls.addWidget(button)
         controls.addStretch(1)
         channel_layout.addLayout(controls)
+        output_row = QHBoxLayout()
+        self.output_channel = QComboBox()
+        for ch in range(1, 9):
+            self.output_channel.addItem(f"FAN / ARGB {ch:02d}", ch)
+        output_row.addWidget(self.output_channel, 1)
+        self.output_buttons = []
+        for caption, action in (("FAN 0%", "stop"), ("FAN авто", "auto"), ("ARGB вимкнути", "off")):
+            button = QPushButton(caption)
+            button.clicked.connect(lambda _=False, a=action: self._control_output(a))
+            button.setEnabled(False)
+            self.output_buttons.append(button)
+            output_row.addWidget(button)
+        channel_layout.addLayout(output_row)
+        self.output_channel.currentIndexChanged.connect(self._update_output_buttons)
+        fallback_row = QHBoxLayout()
+        fallback_row.addWidget(QLabel("Резервний PWM"))
+        self.fallback_spin = QSpinBox()
+        self.fallback_spin.setRange(70, 100)
+        self.fallback_spin.setSuffix("%")
+        self.fallback_spin.setValue(100)
+        self.fallback_spin.setEnabled(False)
+        self.fallback_save = QPushButton("Зберегти")
+        self.fallback_save.setEnabled(False)
+        self.fallback_save.clicked.connect(self._save_fallback)
+        fallback_row.addWidget(self.fallback_spin)
+        fallback_row.addWidget(self.fallback_save)
+        fallback_row.addStretch(1)
+        channel_layout.addLayout(fallback_row)
+        self.fallback_status = QLabel("100% при втраті температури. Резерв 70–99% дозволено лише короткочасно після свіжих безпечних показань.")
+        self.fallback_status.setWordWrap(True)
+        channel_layout.addWidget(self.fallback_status)
         channel_layout.addStretch(1)
         self.tabs.addTab(self.channel_page, "Канали")
         self.fan_groups = FanGroupsDialog(
@@ -483,6 +522,61 @@ class DeviceSettingsPanel(QWidget):
         self._fit_active_tab()
         self.set_connected(False)
 
+    def set_fallback_supported(self, enabled: bool) -> None:
+        self.fallback_supported = bool(enabled)
+        self._fallback_confirmed = False
+        self.fallback_spin.setEnabled(False)
+        self.fallback_save.setEnabled(False)
+        if enabled and self.connected:
+            self.controller.send("FALLBACK?")
+
+    def _save_fallback(self) -> None:
+        if not self.connected or not self.fallback_supported or not self._fallback_confirmed:
+            return
+        value = self.fallback_spin.value()
+        if value < 100 and QMessageBox.warning(
+                self, "Резервне охолодження",
+                "Підтвердь, що цей PWM перевірено під навантаженням. Резерв діє лише до 30 с від останніх безпечних показань; далі 100%.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        self._fallback_confirmed = False
+        self.fallback_save.setEnabled(False)
+        self.fallback_status.setText("Очікуємо відповідь ESP32…")
+        if not self.controller.send(f"FALLBACK {value}"):
+            self.fallback_status.setText("Немає зв’язку з ESP32")
+        def retry_read():
+            if self.connected and self.fallback_supported and not self._fallback_confirmed:
+                self.controller.send("FALLBACK?")
+        QTimer.singleShot(3000, self, retry_read)
+
+    def _update_output_buttons(self, *_args) -> None:
+        ch = self.output_channel.currentData()
+        ready = self.connected and ch is not None and bool(self._output_hardware & (1 << (ch-1)))
+        for button in self.output_buttons:
+            button.setEnabled(ready)
+
+    def _control_output(self, action: str) -> None:
+        ch = self.output_channel.currentData()
+        if not self.connected or not self._output_hardware & (1 << (ch-1)):
+            return
+        if action == "stop":
+            if QMessageBox.warning(self, "Фізичний FAN",
+                    f"Запросити PWM 0% для FAN {ch:02d}? Перевір достатнє охолодження. Захист ESP32 може відхилити зупинку.",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                return
+            self.controller._disable_auto_for_manual_change()
+        command = {"stop": f"FAN {ch} 0", "auto": f"AUTO {ch}", "off": f"OFF {ch}"}[action]
+        if self.controller.send(command):
+            self.controller.send("STATUS")
+
+    def update_output_status(self, status) -> None:
+        if not self.connected:
+            return
+        text = f"{status.pwm}% · {status.rpm} RPM" if status.rpm_feedback else f"{status.pwm}%"
+        if status.failsafe not in ("none", "unknown"):
+            text += " · захист"
+        self.output_status[status.channel].setText(text)
+
     def _save_channels(self, *_args) -> None:
         shell = getattr(self.controller, "dashboard", None)
         if shell is not None:
@@ -497,6 +591,8 @@ class DeviceSettingsPanel(QWidget):
             field.setText(shell.channel_names.names[kind, channel])
 
     def sync_installed_channels(self, mask: int, hardware: int, names=None) -> None:
+        self._output_hardware = hardware if self.connected else 0
+        self._update_output_buttons()
         for ch, box in self.channel_checks.items():
             blocked = box.blockSignals(True)
             box.setChecked(bool(mask & (1 << (ch-1))))
@@ -591,6 +687,11 @@ class DeviceSettingsPanel(QWidget):
 
     def set_connected(self, connected: bool) -> None:
         self.connected = bool(connected)
+        self._update_output_buttons()
+        if not connected:
+            self.set_fallback_supported(False)
+            for label in self.output_status.values():
+                label.setText("—")
         self.gpio_dialog.set_connected(connected)
         self.assist_dialog.set_connected(connected)
         if connected:
@@ -1050,6 +1151,23 @@ class DeviceSettingsPanel(QWidget):
                     {"channel": ch, "ppr": ppr, "crit": critical, "stall": stall})
 
     def handle_line(self, line: str) -> bool:
+        if line.startswith("FALLBACK PWM="):
+            try:
+                value = int(line.split("=", 1)[1])
+                if not 70 <= value <= 100:
+                    raise ValueError("fallback")
+            except ValueError:
+                return True
+            self.fallback_spin.setValue(value)
+            self._fallback_confirmed = True
+            self.fallback_spin.setEnabled(self.connected and self.fallback_supported)
+            self.fallback_save.setEnabled(self.connected and self.fallback_supported)
+            self.fallback_status.setText(f"ESP32: {value}% · після 30 с без температури 100%")
+            return True
+        if line.startswith("ERR FALLBACK"):
+            self.fallback_status.setText(line)
+            self.controller.send("FALLBACK?")
+            return True
         if line == "ERR calibration missing":
             # CAL GET can still be returning the expected empty calibration
             # after a frequency change. It belongs to the calibration view,

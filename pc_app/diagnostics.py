@@ -27,10 +27,10 @@ class FanHealth:
     def assessment(self) -> str:
         if self.fault:
             return "Аварія"
-        if not self.fresh:
-            return "Немає температури · безпечні 100%"
         if self.failsafe == "overheat":
             return "Перегрів · аварійні 100%"
+        if not self.fresh:
+            return f"Немає температури · захист {self.pwm}%"
         if self.tach == "unseen" and self.pwm > 25:
             return "TACH не спостерігається"
         if not self.dc_ready:

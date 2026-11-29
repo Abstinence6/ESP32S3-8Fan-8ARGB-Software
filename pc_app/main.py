@@ -133,6 +133,9 @@ class FanArgbWindow(QMainWindow):
             except (ValueError, TypeError):
                 self.sensor_groups[ch] = []
         self.led_counts: list[int] | None = None  # do not stream until ESP confirms sizes
+        self._argb_poll_counts = {}
+        self.argb_state_supported = False
+        self.targb_full_supported = False
         self.sensor_sampler = NwinfoSensorSampler()
         saved_providers = str(self.settings.value("nwinfoProviders", ""))
         if saved_providers:
@@ -1073,6 +1076,7 @@ class FanArgbWindow(QMainWindow):
         status = parse_status(line)
         if status:
             self.fan_status[status.channel] = status
+            self.dashboard.device_settings.update_output_status(status)
             self.dashboard.update_fan(status.channel, status)
             alert = self.fault_gate.observe(
                 status.channel, fault=status.fault,
@@ -1085,6 +1089,7 @@ class FanArgbWindow(QMainWindow):
 
             self.history[status.channel].append((time.time(), status.pwm, status.rpm,
                                                   status.deci_c / 10 if status.fresh else float("nan")))
+            self.dashboard.device_settings.fan_groups.refresh_telemetry()
             self.telemetry.record_fan(
                 status.channel, pwm=status.pwm, rpm=status.rpm,
                 temperature=status.deci_c / 10 if status.fresh else None,
@@ -1137,6 +1142,7 @@ class FanArgbWindow(QMainWindow):
                 )
                 self.argb_state_supported = fields.get("ARGB_STATE") == "1"
                 self.targb_full_supported = fields.get("TARGB_FULL") == "1"
+                self.dashboard.device_settings.set_fallback_supported(fields.get("FALLBACK") == "1")
                 self._argb_poll_counts = {}
                 if self.argb_state_supported:
                     self.send("ARGBSTATE?")

@@ -20,6 +20,7 @@ class FanStatus:
     fault: bool = False
     detected_type: int | None = None
     rpm_feedback: bool = True
+    failsafe: str = "unknown"
 
 
 STATUS_RE = re.compile(
@@ -45,8 +46,11 @@ def parse_status(line: str) -> FanStatus | None:
         feedback = bool(int(metadata.get("RPM_OK", "1")))
     except ValueError:
         return None
+    failsafe = metadata.get("FAILSAFE", "unknown")
+    if failsafe not in ("unknown", "none", "sensor", "fault", "overheat", "dc_lock"):
+        failsafe = "unknown"
     return FanStatus(int(ch), int(pwm), int(rpm), int(temp), mode,
-                     sensor == "ok", target, fault, wiring, feedback)
+                     sensor == "ok", target, fault, wiring, feedback, failsafe)
 
 
 def validate_curve(points: list[tuple[int, int]]) -> bool:

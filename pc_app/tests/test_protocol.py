@@ -21,6 +21,9 @@ class ProtocolTests(unittest.TestCase):
         status = parse_status("CH 2 FAN=55% RPM=1400 TEMP=487 MODE=auto SENSOR=ok")
         self.assertEqual((status.channel, status.pwm, status.rpm, status.deci_c), (2, 55, 1400, 487))
         self.assertTrue(status.fresh)
+        reserve = parse_status("CH 2 FAN=80% RPM=1400 TEMP=487 MODE=manual SENSOR=stale FAILSAFE=sensor")
+        self.assertEqual(reserve.failsafe, "sensor")
+        self.assertFalse(reserve.fresh)
         v4 = parse_status("CH 3 FAN=62% RPM=1460 TEMP=510 MODE=rpm SENSOR=ok TARGET=1500 FAULT=0 TYPE=3 RPM_OK=1")
         self.assertIsNotNone(v4)
         self.assertEqual((v4.mode, v4.target_rpm, v4.detected_type, v4.rpm_feedback),
