@@ -39,6 +39,22 @@ class CaseLayoutTests(unittest.TestCase):
                              [tuple(raw[3*(total-1-p):3*(total-p)]) for p in positions])
         self.assertEqual(group_command(2, g, d["positions"]).split()[3], "0")
 
+    def test_v28_perimeter_and_legacy_migration(self):
+        from pc_app.case_layout import CASE_W, CASE_H, FAN_SIZE, clamp_position
+        d=loads("")
+        self.assertEqual(d["version"],2)
+        self.assertEqual((CASE_W, CASE_H),(555,493))
+        self.assertGreaterEqual(82,FAN_SIZE)
+        self.assertEqual(d["positions"][0],[320,40,0])
+        self.assertEqual(clamp_position(-10,999),(40,453))
+        legacy=dict(version=1,positions=[[320,200,90] for _ in range(8)],groups=d["groups"])
+        legacy["groups"][0]["channels"]=[6,3,7]
+        import json
+        migrated=loads(json.dumps(legacy))
+        self.assertEqual(migrated["positions"][0],[278,246,90])
+        self.assertEqual(migrated["groups"][0]["channels"],[6,3,7])
+        self.assertEqual(loads(dumps(migrated)),migrated)
+
     def test_duplicate_and_bad_rotation_rejected(self):
         d=loads("");d["groups"][0]["channels"]=[1,1]
         with self.assertRaises(ValueError):dumps(d)

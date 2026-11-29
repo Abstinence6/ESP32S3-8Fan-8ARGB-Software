@@ -34,8 +34,17 @@ def load_installed_mask(settings):
     except (ValueError, TypeError):
         return 255
 
-DEFAULT_POSITIONS = ((510,95,0),(510,195,0),(510,295,0),(140,80,0),
-                     (245,80,0),(350,80,0),(90,190,0),(350,320,0))
+# v28 side elevation: 391 x 325 chassis plus a full fan-sized perimeter.
+# Coordinates are desktop-only; the firmware receives angles, never X/Y.
+CASE_W, CASE_H, FAN_SIZE, GRID = 555, 493, 63, 10
+MIN_X, MAX_X, MIN_Y, MAX_Y = 40, CASE_W-40, 40, CASE_H-40
+DEFAULT_POSITIONS = ((320,40,0),(240,40,0),(514,163,0),(514,245,0),
+                     (514,327,0),(160,40,0),(41,185,0),(278,453,0))
+
+def clamp_position(x, y, snap=False):
+    if snap:
+        x, y = round(x/GRID)*GRID, round(y/GRID)*GRID
+    return (max(MIN_X,min(MAX_X,round(x))), max(MIN_Y,min(MAX_Y,round(y))))
 
 def default_group():
     return dict(channels=[], layout=0, gap=0, reverse=0, mode=2, speed=3,
@@ -71,16 +80,25 @@ def validate_group(group):
 
 def loads(raw):
     if not raw:
-        return dict(version=1,positions=[list(p) for p in DEFAULT_POSITIONS],groups=[default_group() for _ in range(8)])
+        return dict(version=2,positions=[list(p) for p in DEFAULT_POSITIONS],groups=[default_group() for _ in range(8)])
     data=json.loads(raw)
-    if not isinstance(data,dict) or data.get("version")!=1 or not isinstance(data.get("positions"),list) or not isinstance(data.get("groups"),list) or len(data["positions"])!=8 or len(data["groups"])!=8:
+    if not isinstance(data,dict) or data.get("version") not in (1,2) or not isinstance(data.get("positions"),list) or not isinstance(data.get("groups"),list) or len(data["positions"])!=8 or len(data["groups"])!=8:
         raise ValueError("Invalid PC layout")
     positions=[]
     for p in data["positions"]:
         if not isinstance(p,list) or len(p)!=3:
             raise ValueError("Invalid fan position")
-        positions.append([_int(p[0],48,592),_int(p[1],48,352),_int(p[2],0,359)])
-    return dict(version=1,positions=positions,groups=[validate_group(g) for g in data["groups"]])
+        angle=_int(p[2],0,359)
+        if data["version"]==1:
+            # Migrate the old 640 x 400 canvas without losing group order,
+            # rotation or membership. Scale saved coordinates to the new map.
+            x=_int(p[0],48,592)
+            y=_int(p[1],48,352)
+            x,y=clamp_position(x*CASE_W/640,y*CASE_H/400)
+        else:
+            x,y=_int(p[0],MIN_X,MAX_X),_int(p[1],MIN_Y,MAX_Y)
+        positions.append([x,y,angle])
+    return dict(version=2,positions=positions,groups=[validate_group(g) for g in data["groups"]])
 
 def dumps(data):
     result=loads(json.dumps(data))

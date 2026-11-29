@@ -2,26 +2,27 @@
 from __future__ import annotations
 import math
 import time
+import json
 try:
     from .brightness_widgets import BrightnessSlider
 except ImportError:
     from brightness_widgets import BrightnessSlider
 
-from PySide6.QtCore import QPointF,QRectF,Qt,QTimer
+from PySide6.QtCore import QPointF,QRectF,QSize,Qt,QTimer
 from PySide6.QtGui import (QColor,QBrush,QPen,QPainter,QFont,QPolygonF,
     QPainterPath,QLinearGradient,QRadialGradient)
 from PySide6.QtWidgets import (QWidget,QHBoxLayout,QVBoxLayout,QFormLayout,QGraphicsView,
     QGraphicsScene,QGraphicsObject,QGraphicsItem,QLabel,QComboBox,QSpinBox,QCheckBox,
     QPushButton,QListWidget,QListWidgetItem,QAbstractItemView,QColorDialog,
-    QFrame,QGridLayout,QSizePolicy,QDialog,QDialogButtonBox)
+    QFrame,QGridLayout,QSizePolicy,QDialog,QDialogButtonBox,QLineEdit,QInputDialog,QSlider)
 try:
-    from .case_layout import (KEY,LAYOUTS,MODES,DEFAULT_POSITIONS,loads,dumps,group_command,parse_group,preview_group)
+    from .case_layout import (KEY,LAYOUTS,MODES,DEFAULT_POSITIONS,CASE_W,CASE_H,FAN_SIZE,GRID,clamp_position,loads,dumps,group_command,parse_group,preview_group)
 except ImportError:
-    from case_layout import (KEY,LAYOUTS,MODES,DEFAULT_POSITIONS,loads,dumps,group_command,parse_group,preview_group)
+    from case_layout import (KEY,LAYOUTS,MODES,DEFAULT_POSITIONS,CASE_W,CASE_H,FAN_SIZE,GRID,clamp_position,loads,dumps,group_command,parse_group,preview_group)
 
 # The canvas is deliberately dark in either application theme: lit LEDs
 # remain readable, while every ordinary control follows the dashboard palette.
-ACCENT = "#57c9ed"
+ACCENT = "#6bbdff"
 GROUP_COLORS = ("#57c9ed","#bfa0ff","#69e2b2","#ffc46b","#ff859c","#8ab6ff","#d8df7b","#b3bdce")
 
 def _pen(color,width=1):
@@ -47,69 +48,119 @@ def _card():
     return frame,layout
 
 class CaseBackdrop(QGraphicsItem):
-    """Vector chassis illustration. No assets, fixed coordinate system or 3-D engine."""
+    """Vinga Elegant v28 side elevation (front right, rear left, mATX PCB).
+
+    All coordinates follow the approved reference art. The chassis/PCB/GPU
+    drawing is illustrative, not a physical clearance or pinout drawing.
+    """
     def __init__(self):
         super().__init__()
+        self.appearance=0
+        self.grid=True
         self.setZValue(-10)
         self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        self.setCacheMode(QGraphicsItem.CacheMode.DeviceCoordinateCache)
 
     def boundingRect(self):
-        return QRectF(0,0,640,400)
+        return QRectF(0,0,CASE_W,CASE_H)
 
     def paint(self,p,option,widget=None):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.fillRect(self.boundingRect(),_gradient(0,0,640,400,"#111a27","#080f19"))
-        # Soft case shadow and brushed, bevelled outer frame.
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(0,0,0,110));p.drawRoundedRect(QRectF(26,25,594,359),17,17)
-        p.setPen(_pen("#405269",1.5));p.setBrush(_gradient(28,22,610,378,"#344356","#17222e"))
-        p.drawRoundedRect(QRectF(23,18,594,357),15,15)
-        p.setPen(_pen("#0b1119",2));p.setBrush(_gradient(31,33,609,359,"#101d29","#142130"))
-        p.drawRoundedRect(QRectF(34,31,572,331),10,10)
-        # Mesh mounting rails, shown underneath the freely movable fans.
-        p.setPen(_pen("#26374b"));p.setBrush(QColor("#101a25"))
-        for rect in (QRectF(49,45,518,85),QRectF(459,133,128,215),QRectF(48,138,99,169)):
-            p.drawRoundedRect(rect,5,5)
-            for y in range(int(rect.top())+8,int(rect.bottom())-3,9):
-                for x in range(int(rect.left())+8,int(rect.right())-3,9):
-                    p.setPen(Qt.PenStyle.NoPen);p.setBrush(QColor("#263647"))
-                    p.drawEllipse(QPointF(x,y),1.35,1.35)
-            p.setPen(_pen("#26374b"));p.setBrush(QColor("#101a25"))
-        # Mainboard, VRM, processor socket, memory, GPU, PSU cover.
-        p.setPen(_pen("#3a5366"));p.setBrush(_gradient(169,137,430,322,"#243b45","#172b37"))
-        p.drawRoundedRect(QRectF(166,135,269,177),6,6)
-        p.setPen(_pen("#38545d",.65))
-        for i in range(8):
-            y=152+i*12
-            p.drawLine(QPointF(180,y),QPointF(205,y))
-            p.drawLine(QPointF(205,y),QPointF(215,y+9))
-            p.drawLine(QPointF(215,y+9),QPointF(250,y+9))
-        p.setPen(_pen("#60758c"));p.setBrush(_gradient(214,161,300,230,"#536578","#273445"))
-        p.drawRoundedRect(QRectF(218,156,78,70),7,7)
-        p.setPen(_pen("#132231"));p.setBrush(QColor("#172431"))
-        p.drawRoundedRect(QRectF(229,167,56,48),4,4)
-        p.setPen(QColor("#a0b7c9"));p.setFont(QFont("Sans Serif",9,QFont.Weight.Bold))
-        p.drawText(QRectF(229,167,56,48),Qt.AlignmentFlag.AlignCenter,"CPU")
-        for i in range(4):
-            x=319+i*16
-            p.setPen(_pen("#46596d"));p.setBrush(_gradient(x,150,x+10,220,"#526779","#273a4c"))
-            p.drawRoundedRect(QRectF(x,151,11,81),2,2)
-            p.setPen(_pen("#8fa1b5"));p.drawLine(QPointF(x+2,154),QPointF(x+9,154))
-        p.setPen(_pen("#43596c"));p.setBrush(_gradient(172,248,441,295,"#405365","#172631"))
-        p.drawRoundedRect(QRectF(159,246,282,48),6,6)
-        p.setPen(_pen("#607388"));p.drawLine(QPointF(171,252),QPointF(429,252))
-        p.setPen(QColor("#c1cedc"));p.setFont(QFont("Sans Serif",8,QFont.Weight.Bold))
-        p.drawText(QRectF(178,259,245,25),Qt.AlignmentFlag.AlignCenter,"GRAPHICS CARD")
-        p.setPen(_pen("#34475b"));p.setBrush(_gradient(42,316,453,356,"#26384a","#121e2b"))
-        p.drawRoundedRect(QRectF(43,316,404,38),4,4)
-        p.setPen(QColor("#8197ad"));p.setFont(QFont("Sans Serif",7))
-        p.drawText(QRectF(58,324,180,18),Qt.AlignmentFlag.AlignVCenter,"PSU / CABLE COVER")
-        # Captive screws and chassis feet.
-        p.setPen(_pen("#64788a"));p.setBrush(QColor("#182431"))
-        for x,y in ((31,27),(609,27),(31,366),(609,366)):
-            p.drawEllipse(QPointF(x,y),3,3);p.drawLine(QPointF(x-1.5,y),QPointF(x+1.5,y))
-        p.setPen(Qt.PenStyle.NoPen);p.setBrush(QColor("#4a5a69"))
-        for x in (63,506):p.drawRoundedRect(QRectF(x,375,68,6),2,2)
+        p.fillRect(self.boundingRect(),_gradient(0,0,CASE_W,CASE_H,"#1e2631","#101318"))
+        if self.grid:
+            p.setPen(_pen("#303b49",.35))
+            for x in range(0,CASE_W,GRID):p.drawLine(QPointF(x,0),QPointF(x,CASE_H))
+            for y in range(0,CASE_H,GRID):p.drawLine(QPointF(0,y),QPointF(CASE_W,y))
+        simple=self.appearance==2
+        frame=self.appearance==1
+        bg,panel,control,border,muted="#101318","#181e26","#1e2631","#303b49","#9baabc"
+        # Coordinates match v28 source: translate(485,70) scale(-1,1).
+        def R(x,y,w,h):return QRectF(485-x-w,70+y,w,h)
+        def point(x,y):return QPointF(485-x,70+y)
+        def rect(x,y,w,h,r=2,fill=panel,stroke=border,width=.8):
+            p.setPen(_pen(stroke,width) if stroke else Qt.PenStyle.NoPen)
+            p.setBrush(QColor(fill) if fill else Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(R(x,y,w,h),r,r)
+        def text(x,y,value,size=6.6,bold=False,angle=0,align=Qt.AlignmentFlag.AlignCenter):
+            p.save();p.translate(point(x,y));p.rotate(angle)
+            font=QFont("Segoe UI")
+            font.setPixelSize(max(5,round(size)))
+            font.setWeight(QFont.Weight.DemiBold if bold else QFont.Weight.Normal)
+            p.setFont(font);p.setPen(QColor(muted))
+            p.drawText(QRectF(-68,-8,136,16),align,value);p.restore()
+        def line(x1,y1,x2,y2,color=border,width=.8):
+            p.setPen(_pen(color,width));p.drawLine(point(x1,y1),point(x2,y2))
+        def bolt(x,y):
+            p.setPen(_pen(border,.6));p.setBrush(QColor(control));p.drawEllipse(point(x,y),1.5,1.5)
+        def mesh(x,y,w,h):
+            rect(x,y,w,h,1,control)
+            if simple:return
+            p.setPen(Qt.PenStyle.NoPen);p.setBrush(QColor("#3c4856"))
+            for i in range(round(x)+2,round(x+w)-1,4):
+                for j in range(round(y)+2,round(y+h)-1,4):
+                    p.drawEllipse(point(i,j),.65,.65)
+        def fins(x,y,w,h):
+            rect(x,y,w,h,1,control)
+            if not simple:
+                for i in range(round(x)+2,round(x+w)-1,3):line(i,y+1,i,y+h-1,"#394654",.5)
+        def slots(x,y,n,step,w,h):
+            for i in range(n):rect(x,y+i*step,w,h,.6,bg)
+        rect(12,12,391,325,3,control,"#677584",1.5)
+        rect(19,19,377,305,2,bg)
+        mesh(19,19,7,305)
+        rect(26,19,370,5,1,control)
+        rect(391,24,5,300,1,control)
+        rect(26,319,365,5,1,control)
+        for x,w in ((29,38),(350,36)):rect(x,324,w,10,1.5,control)
+        for x,y in ((22,22),(392,22),(22,320),(392,320)):bolt(x,y)
+        text(208,6,"ВЕРХ",6.6,True)
+        text(208,347,"НИЗ",6.6,True)
+        text(17,175,"ПЕРЕД",6,False,90)
+        text(399,175,"ЗАД",6,False,-90)
+        for x in (30,150,270):mesh(x,26,116,15)
+        mesh(376,45,13,116);mesh(28,199,13,116)
+        # Rear I/O and mATX board are left of the front-mounted PSU.
+        rect(130,65,244,244,2,panel,"#586573",.9)
+        for x,y in ((135,70),(369,70),(135,187),(369,187),(135,304),(369,304)):bolt(x,y)
+        text(170,303,"mATX · 244 × 244",6.5)
+        rect(351,75,19,110,1.5,control)
+        slots(355,79,6,16,11,10)
+        fins(268,74,78,14);fins(331,94,15,67)
+        rect(268,99,56,56,3,control,"#64717e")
+        rect(277,108,38,38,2,panel)
+        text(296,128,"CPU",7,True)
+        for x,y in ((271,102),(321,102),(271,152),(321,152)):bolt(x,y)
+        for i,x in enumerate((220,231,242,253)):
+            rect(x,89,8,132,1,bg)
+            rect(x+1.5,94,5,121,1,"#273340" if i%2 else "#566374",None)
+        text(240,229,"RAM",6.5)
+        fins(139,75,63,27);rect(139,115,8,53,1,bg)
+        rect(279,177,66,12,1,control);text(312,183,"M.2",6)
+        for y,w in ((198,133),(264,82),(280,82)):rect(224,y,w,5,1,bg)
+        fins(151,254,50,42)
+        if not simple:
+            for i in range(6):
+                x=152+i*6
+                line(x,176,x,153,"#303b49",.45)
+                line(x,153,x+15+i*3,138,"#303b49",.45)
+                line(x+15+i*3,138,x+42+i,138,"#303b49",.45)
+        rect(41,45,80,137,3,control,"#657382")
+        mesh(47,51,68,125)
+        rect(55,92,52,28,2,panel);text(81,106,"БЖ",7,True)
+        if not simple:
+            line(81,45,81,37,"#637181",1.5);line(81,37,387,37,"#637181",1.5)
+            line(94,182,94,193,"#637181",1.5);line(94,193,129,199,"#637181",1.5)
+        rect(74,204,300,50,3,control,"#64717e",1)
+        fins(79,208,290,42)
+        rect(83,216,282,24,2,control);text(224,228,"G P U",7,True)
+        rect(374,201,15,56,1,control);slots(379,205,5,10,6,4)
+        rect(20,265,6,35,1,control)
+        for y in (271,278,285):rect(21,y,4,2,.4,muted,None)
+        bolt(23,293);slots(378,260,5,11,10,6)
+        if frame:
+            p.setPen(QPen(QColor(ACCENT),.7,Qt.PenStyle.DashLine));p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRect(R(124,59,255,256));p.drawRect(R(38,42,86,143))
+            text(80,191,"КРІПЛЕННЯ",6)
 
 class FanItem(QGraphicsObject):
     def __init__(self,owner,ch):
@@ -127,11 +178,12 @@ class FanItem(QGraphicsObject):
         self.setToolTip(f"FAN / ARGB {ch} · перетягни, Shift+колесо — обертання")
 
     def boundingRect(self):
-        return QRectF(-47,-47,94,94)
+        return QRectF(-38,-38,76,76)
 
     def itemChange(self,change,value):
         if change==QGraphicsItem.GraphicsItemChange.ItemPositionChange and self.scene():
-            return QPointF(max(48,min(592,value.x())),max(48,min(352,value.y())))
+            x,y=clamp_position(value.x(),value.y(),getattr(self.owner,"snap_enabled",False) and not self.owner.loading)
+            return QPointF(x,y)
         if change==QGraphicsItem.GraphicsItemChange.ItemPositionHasChanged:
             self.owner.fan_moved(self)
         return super().itemChange(change,value)
@@ -156,58 +208,51 @@ class FanItem(QGraphicsObject):
     def paint(self,p,option,widget=None):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         selected=self.isSelected()
-        # A rendered fan frame, recessed hub and swept, curved blades.
-        p.setPen(Qt.PenStyle.NoPen);p.setBrush(QColor(0,0,0,135))
-        p.drawRoundedRect(QRectF(-43,-41,87,87),12,12)
-        p.setPen(_pen(ACCENT if selected else self.group_color or "#506276",2.2 if selected else 1.25))
-        p.setBrush(_gradient(-43,-43,43,43,"#435268","#172332"))
-        p.drawRoundedRect(QRectF(-43,-43,86,86),11,11)
-        p.setPen(_pen("#152230"));p.setBrush(_gradient(-34,-34,34,34,"#233344","#0c131d"))
-        p.drawEllipse(QRectF(-36,-36,72,72))
-        for x in (-34,34):
-            for y in (-34,34):
-                p.setPen(_pen("#6b7e8e",.6));p.setBrush(QColor("#101a26"))
-                p.drawEllipse(QPointF(x,y),2.7,2.7)
+        p.save()
+        p.scale(FAN_SIZE/86,FAN_SIZE/86)
+        p.setPen(Qt.PenStyle.NoPen);p.setBrush(QColor(0,0,0,85))
+        p.drawRoundedRect(QRectF(-43,-41,86,86),10,10)
+        p.setPen(_pen(ACCENT if selected else self.group_color or "#506276",1.7 if selected else 1))
+        p.setBrush(QColor("#181e26"));p.drawRoundedRect(QRectF(-43,-43,86,86),9,9)
+        if selected:
+            p.setPen(_pen(ACCENT,1.4));p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(QRectF(-46,-46,92,92),11,11)
+        p.setPen(_pen("#425268"));p.setBrush(QColor("#101923"))
+        p.drawEllipse(QRectF(-35,-35,70,70))
         p.save();p.rotate(self.angle)
-        blade=QPainterPath(QPointF(0,-8))
-        blade.cubicTo(QPointF(-8,-17),QPointF(-6,-29),QPointF(10,-29))
-        blade.cubicTo(QPointF(24,-27),QPointF(23,-14),QPointF(12,-7))
-        blade.quadTo(QPointF(6,-3),QPointF(0,-8))
+        blade=QPainterPath(QPointF(0,-6))
+        blade.cubicTo(QPointF(-8,-15),QPointF(-6,-22),QPointF(8,-22))
+        blade.cubicTo(QPointF(19,-20),QPointF(19,-9),QPointF(10,-5))
+        blade.quadTo(QPointF(4,-2),QPointF(0,-6))
         for _ in range(7):
-            p.setPen(_pen("#65788b",.6))
-            p.setBrush(_gradient(0,-29,13,-7,"#68798a","#344454"))
+            p.setPen(_pen("#485668",.65));p.setBrush(QColor("#354353"))
             p.drawPath(blade);p.rotate(360/7)
         p.restore()
-        # Render each schematic LED as an illuminated arc instead of dots.
-        for i in range(12):
-            rgb=self.preview[i] if len(self.preview)==12 else (34,48,64)
+        for i in range(24):
+            rgb=self.preview[i*len(self.preview)//24] if self.preview else (47,59,73)
+            angle=math.radians(i*15-90)
+            center=QPointF(math.cos(angle)*31,math.sin(angle)*31)
             color=QColor(*rgb)
-            if max(rgb)>0 and len(self.preview)==12:
-                glow=QColor(color);glow.setAlpha(72)
-                pen=QPen(glow,9);pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-                p.setPen(pen);p.drawArc(QRectF(-36,-36,72,72),round((90-i*30-12)*16),24*16)
-            pen=QPen(color,4);pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-            p.setPen(pen);p.drawArc(QRectF(-36,-36,72,72),round((90-i*30-12)*16),24*16)
-        # Angular reference is physically meaningful, separate from RPM.
-        a=math.radians(self.angle-90)
-        p.setPen(_pen("#ffd08a",2.7))
-        p.drawLine(QPointF(math.cos(a)*29,math.sin(a)*29),QPointF(math.cos(a)*43,math.sin(a)*43))
-        hub=QRadialGradient(-3,-4,19)
-        hub.setColorAt(0,QColor("#46586a"));hub.setColorAt(1,QColor("#101a28"))
-        p.setPen(_pen("#7a8d9e",.8));p.setBrush(QBrush(hub))
-        p.drawEllipse(QRectF(-14,-14,28,28))
-        p.setPen(QColor("#f0f5fa"));p.setFont(QFont("Sans Serif",10,QFont.Weight.Bold))
-        p.drawText(QRectF(-14,-14,28,28),Qt.AlignmentFlag.AlignCenter,f"{self.channel:02d}")
+            p.setPen(_pen("#4d5c70",.55));p.setBrush(color)
+            p.drawEllipse(center,3.35,3.35)
+        p.setPen(_pen("#546477",.65));p.setBrush(QColor("#273340"))
+        p.drawEllipse(QRectF(-7,-7,14,14))
+        # A real RPM / PWM status marker, never generated demo telemetry.
+        shell=getattr(self.owner.controller,"dashboard",None)
+        status=shell._fan_statuses.get(self.channel) if shell else None
+        fresh=bool(shell and shell.is_connected and status and not shell._fan_telemetry_stale(self.channel))
+        state="#ff8189" if fresh and status.fault else "#72d6ad" if fresh and status.pwm else "#9baabc"
+        p.setPen(Qt.PenStyle.NoPen);p.setBrush(QColor(state));p.drawEllipse(QPointF(-34,-34),3.1,3.1)
+        p.setPen(_pen("#303b49",.6));p.setBrush(QColor("#1e2631"))
+        p.drawRoundedRect(QRectF(-12,35,24,16),3,3)
+        p.setPen(QColor("#edf2f7"));p.setFont(QFont("Segoe UI",8,QFont.Weight.Bold))
+        p.drawText(QRectF(-12,35,24,16),Qt.AlignmentFlag.AlignCenter,f"{self.channel:02d}")
         if self.order_index:
-            p.setPen(Qt.PenStyle.NoPen);p.setBrush(QColor(self.group_color or ACCENT))
-            p.drawRoundedRect(QRectF(-44,-44,20,15),4,4)
-            p.setPen(QColor("#102131"));p.setFont(QFont("Sans Serif",7,QFont.Weight.Bold))
-            p.drawText(QRectF(-44,-44,20,15),Qt.AlignmentFlag.AlignCenter,str(self.order_index))
-        if selected:
-            p.setPen(Qt.PenStyle.NoPen);p.setBrush(QColor("#101b28"))
-            p.drawRoundedRect(QRectF(-20,28,40,15),4,4)
-            p.setPen(QColor("#e4f4ff"));p.setFont(QFont("Sans Serif",8))
-            p.drawText(QRectF(-20,28,40,15),Qt.AlignmentFlag.AlignCenter,f"{self.angle}°")
+            p.setPen(_pen("#101318",1));p.setBrush(QColor(self.group_color or ACCENT))
+            p.drawEllipse(QPointF(39,-39),10,10)
+            p.setPen(QColor("#101820"));p.setFont(QFont("Segoe UI",8,QFont.Weight.Bold))
+            p.drawText(QRectF(29,-49,20,20),Qt.AlignmentFlag.AlignCenter,str(self.order_index))
+        p.restore()
 
 class CaseView(QGraphicsView):
     def __init__(self,scene):
@@ -217,9 +262,17 @@ class CaseView(QGraphicsView):
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setBackgroundBrush(QBrush(QColor("#101925")))
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Expanding)
+        policy=QSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Preferred)
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+    def sizeHint(self):
+        return QSize(CASE_W,CASE_H)
+
+    def heightForWidth(self,width):
+        return round(width*CASE_H/CASE_W)
 
     def resizeEvent(self,event):
         super().resizeEvent(event)
@@ -242,6 +295,15 @@ class CaseLayoutPanel(QWidget):
         self.slot=1
         self.selected=1
         self.links=[]
+        self.snap_enabled=str(controller.settings.value("caseSnapV28",True)).lower() in ("true","1")
+        self.show_route=True
+        try:
+            names=json.loads(str(controller.settings.value("caseGroupNamesV28","[]")))
+            if not isinstance(names,list) or len(names)!=8 or any(not isinstance(n,str) or len(n)>48 for n in names):
+                raise ValueError("group names")
+            self.group_names=names
+        except (ValueError,TypeError):
+            self.group_names=[f"Група {i:02d}" for i in range(1,9)]
         try: self.data=loads(str(controller.settings.value(KEY,"")))
         except (ValueError,TypeError): self.data=loads("")
         self.installed_mask=255
@@ -251,35 +313,37 @@ class CaseLayoutPanel(QWidget):
         outer.setContentsMargins(0,0,0,0)
         outer.setSpacing(9)
 
-        top,bar_box=_card()
-        bar=QHBoxLayout();bar.setSpacing(8)
         self.group=QComboBox()
         self.group.setAccessibleName("ARGB група")
-        for i in range(1,9): self.group.addItem(f"Група {i:02d}",i)
+        for i in range(1,9):self.group.addItem(self.group_names[i-1],i)
         self.group.currentIndexChanged.connect(self._switch)
-        bar.addWidget(self.group)
-        self.group_summary=_label("0 каналів · локальна чернетка")
-        bar.addWidget(self.group_summary,1)
-        game=QPushButton("Ігри…");game.clicked.connect(lambda:self.controller.open_game_sync())
-        bar.addWidget(game)
-        bar_box.addLayout(bar)
-        outer.addWidget(top)
+        self.group_summary=_label("0 каналів")
 
         self.workspace=QHBoxLayout()
         self.workspace.setSpacing(10)
         canvas,canvas_box=_card()
         heading=QHBoxLayout()
-        heading.addWidget(_label("КОРПУС · ВИГЛЯД ЗБОКУ","sectionLabel"),1)
+        heading.addWidget(_label("Vinga Elegant · mATX","labelTitle"),1)
         self.reset_layout=QPushButton("Скинути позиції")
         self.reset_layout.setToolTip("Тільки координати макета; кути, групи та ESP32 без змін")
         self.reset_layout.clicked.connect(self._reset_positions)
         heading.addWidget(self.reset_layout)
         canvas_box.addLayout(heading)
-        self.scene=QGraphicsScene(0,0,640,400,self)
-        self.scene.addItem(CaseBackdrop())
+        toolbar=QHBoxLayout()
+        self.appearance=QComboBox();self.appearance.addItems(("Vinga Elegant","Каркас","Схема"))
+        toolbar.addWidget(self.appearance)
+        self.snap=QCheckBox("Прив’язка до сітки");self.snap.setChecked(self.snap_enabled);toolbar.addWidget(self.snap)
+        self.route=QCheckBox("Порядок LED");self.route.setChecked(True);toolbar.addWidget(self.route)
+        toolbar.addStretch(1)
+        canvas_box.addLayout(toolbar)
+        self.scene=QGraphicsScene(0,0,CASE_W,CASE_H,self)
+        self.backdrop=CaseBackdrop();self.backdrop.grid=self.snap_enabled;self.scene.addItem(self.backdrop)
+        self.appearance.currentIndexChanged.connect(self._appearance_changed)
+        self.snap.toggled.connect(self._snap_changed)
+        self.route.toggled.connect(self._route_changed)
         self.view=CaseView(self.scene)
-        self.view.setMinimumHeight(320)
-        self.view.setMaximumHeight(520)
+        self.view.setMinimumHeight(300)
+        self.view.setMaximumHeight(900)
         self.view.setMinimumWidth(260)
         canvas_box.addWidget(self.view,1)
         self.fans={}
@@ -288,36 +352,50 @@ class CaseLayoutPanel(QWidget):
             self.fans[ch]=item;self.scene.addItem(item)
             item.angle=pos[2];item.setPos(pos[0],pos[1])
         self.scene.selectionChanged.connect(self._selected_item)
-        self.canvas_hint=_label("Перетягни FAN · Shift + колесо — поворот · стрілки показують напрям проходження ефекту.")
-        canvas_box.addWidget(self.canvas_hint)
-        canvas_box.addWidget(_label("МАРШРУТ ЕФЕКТУ","sectionLabel"))
-        self.order=QListWidget();self.order.setMinimumHeight(86);self.order.setMaximumHeight(108)
+        legend=QHBoxLayout()
+        legend.addWidget(_label("● FAN працює   ·   ● немає даних   ·   порядок LED"),1)
+        self.identify_button=QPushButton("Блимнути ARGB")
+        self.identify_button.setToolTip("Три спалахи; ефект і NVS не змінюються.")
+        self.identify_button.clicked.connect(self._identify)
+        self.identify_button.setEnabled(False)
+        legend.addWidget(self.identify_button)
+        canvas_box.addLayout(legend)
+        left=QWidget()
+        left_layout=QVBoxLayout(left);left_layout.setContentsMargins(0,0,0,0);left_layout.setSpacing(10)
+        left_layout.addWidget(canvas)
+        order_card,order_box=_card()
+        order_box.addWidget(_label("Порядок LED у групі","labelTitle"))
+        order_box.addWidget(self.group_summary)
+        self.order=QListWidget()
+        self.order.setMinimumHeight(180);self.order.setMaximumHeight(340)
         self.order.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
         self.order.model().rowsMoved.connect(lambda *args:self._changed())
-        self.order.setToolTip("Перетягни рядки, щоб змінити порядок LED-каналів")
-        canvas_box.addWidget(self.order)
+        self.order.itemClicked.connect(lambda item:self.select_fan(item.data(Qt.ItemDataRole.UserRole)))
+        self.order.setToolTip("Перетягни рядки для зміни послідовності LED")
+        order_box.addWidget(self.order)
         buttons=QHBoxLayout()
-        for title,axis in (("Зліва направо",0),("Згори вниз",1)):
-            btn=QPushButton(title);btn.clicked.connect(lambda _=False,a=axis:self._sort(a));buttons.addWidget(btn)
-        canvas_box.addLayout(buttons)
-        self.workspace.addWidget(canvas,3)
+        for title,delta in (("↑ Вище",-1),("↓ Нижче",1)):
+            btn=QPushButton(title);btn.clicked.connect(lambda _=False,d=delta:self._move_order(d));buttons.addWidget(btn)
+        remove=QPushButton("Виключити");remove.clicked.connect(self._remove_order);buttons.addWidget(remove)
+        order_box.addLayout(buttons)
+        add_row=QHBoxLayout();self.add_channel=QComboBox()
+        add_row.addWidget(self.add_channel,1)
+        add=QPushButton("+ Додати");add.clicked.connect(self._add_order);add_row.addWidget(add)
+        order_box.addLayout(add_row)
+        left_layout.addWidget(order_card);left_layout.addStretch(1)
+        self.workspace.addWidget(left,7)
 
         inspector=QWidget()
         inspector.setMinimumWidth(255)
-        inspector.setMaximumWidth(340)
+        inspector.setMaximumWidth(520)
         side=QVBoxLayout(inspector);side.setContentsMargins(0,0,0,0);side.setSpacing(8)
         fan_card,fan_box=_card()
-        fan_box.addWidget(_label("ВИБРАНИЙ ВЕНТИЛЯТОР","sectionLabel"))
+        fan_box.addWidget(_label("FAN / ARGB","labelTitle"))
         self.selection=QComboBox()
         self.selection.setAccessibleName("Вентилятор на макеті")
         for i in range(1,9):self.selection.addItem(f"FAN {i:02d} / ARGB {i:02d}",i)
         self.selection.currentIndexChanged.connect(lambda: self.select_fan(self.selection.currentData()))
         fan_box.addWidget(self.selection)
-        self.identify_button=QPushButton("Індикація · блимнути")
-        self.identify_button.setToolTip("Вибраний ARGB тричі блимає білим; поточний ефект і NVS не змінюються.")
-        self.identify_button.clicked.connect(self._identify)
-        self.identify_button.setEnabled(False)
-        fan_box.addWidget(self.identify_button)
         self.fan_summary=_label("Позиція / група")
         fan_box.addWidget(self.fan_summary)
         row=QHBoxLayout()
@@ -335,9 +413,14 @@ class CaseLayoutPanel(QWidget):
         side.addWidget(fan_card)
 
         effects_card,effect_box=_card()
-        effect_box.addWidget(_label("ГРУПОВИЙ ЕФЕКТ","sectionLabel"))
+        effect_box.addWidget(_label("Груповий світловий ефект","labelTitle"))
+        group_row=QHBoxLayout();group_row.addWidget(self.group,1)
+        new_group=QPushButton("+ Група");new_group.clicked.connect(self._new_group);group_row.addWidget(new_group)
+        effect_box.addLayout(group_row)
         form=QFormLayout();form.setSpacing(5)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        self.group_name=QLineEdit();self.group_name.setMaxLength(48);self.group_name.editingFinished.connect(self._rename_group)
+        form.addRow("Назва",self.group_name)
         self.layout=QComboBox();self.layout.addItems(LAYOUTS);form.addRow("Режим",self.layout)
         self.effect=QComboBox();self.effect.addItems(MODES);form.addRow("Ефект",self.effect)
         self.gap=QSpinBox();self.gap.setRange(0,64);form.addRow("Проміжок",self.gap)
@@ -353,20 +436,20 @@ class CaseLayoutPanel(QWidget):
             self.swatches.append(b);color_row.addWidget(b)
         effect_box.addLayout(form);effect_box.addLayout(color_row)
         side.addWidget(effects_card)
-        side.addStretch(1)
-        self.workspace.addWidget(inspector,2)
+        self.workspace.addWidget(inspector,4)
         outer.addLayout(self.workspace,1)
         footer,footer_box=_card()
         actions=QHBoxLayout();actions.setSpacing(6)
-        self.apply=QPushButton("Застосувати");self.apply.setProperty("role","primary");self.apply.clicked.connect(lambda:self._apply(False))
-        self.save=QPushButton("Зберегти в ESP32");self.save.clicked.connect(lambda:self._apply(True))
+        self.apply=QPushButton("Застосувати");self.apply.clicked.connect(lambda:self._apply(False))
+        self.save=QPushButton("Зберегти в ESP32");self.save.setProperty("role","primary");self.save.clicked.connect(lambda:self._apply(True))
         self.read=QPushButton("Зчитати");self.read.clicked.connect(self._read)
         self.stop=QPushButton("Зупинити");self.stop.clicked.connect(self._stop)
         for btn in (self.apply,self.save,self.read,self.stop):actions.addWidget(btn)
         footer_box.addLayout(actions)
         self.status=_label("Локальна чернетка · ESP32 ще не підтвердив групу")
         footer_box.addWidget(self.status)
-        outer.addWidget(footer)
+        side.addWidget(footer)
+        side.addStretch(1)
         for field in (self.layout,self.effect): field.currentIndexChanged.connect(self._changed)
         for field in (self.gap,self.speed,self.bright,self.fade): field.valueChanged.connect(self._changed)
         for field in (self.direction,self.boot): field.toggled.connect(self._changed)
@@ -398,9 +481,7 @@ class CaseLayoutPanel(QWidget):
             # Escape arbitrary local names in Qt rich-text tooltips.
             from html import escape
             fan.setToolTip("<span>" + escape(name + " / " + argb) + "</span>")
-        for i in range(self.order.count()):
-            item = self.order.item(i)
-            item.setText(names.title("FAN", item.data(Qt.ItemDataRole.UserRole)))
+        self._refresh_order_labels()
         self._update_inspector()
 
     def _channels(self):
@@ -408,7 +489,7 @@ class CaseLayoutPanel(QWidget):
     def _order(self,channels):
         self.order.clear()
         for index,c in enumerate(channels,1):
-            title=self.channel_names.title("FAN",c) if self.channel_names else f"FAN {c:02d}"
+            title=self.channel_names.title("ARGB",c) if self.channel_names else f"ARGB {c:02d}"
             item=QListWidgetItem(title);item.setData(Qt.ItemDataRole.UserRole,c);self.order.addItem(item)
             item.setHidden(not bool(self.installed_mask&(1<<(c-1))))
 
@@ -421,6 +502,7 @@ class CaseLayoutPanel(QWidget):
     def _load(self):
         self.loading=True
         g=self._current()
+        self.group_name.setText(self.group_names[self.slot-1])
         self._order(g["channels"])
         for w,v in ((self.layout,g["layout"]),(self.effect,g["mode"]-1)):w.setCurrentIndex(v)
         for w,key in ((self.gap,"gap"),(self.speed,"speed"),(self.bright,"bright"),(self.fade,"fade")):w.setValue(g[key])
@@ -480,9 +562,73 @@ class CaseLayoutPanel(QWidget):
             channels.append(ch)
         self._order(channels);self._changed();self.select_fan(ch)
 
-    def _sort(self,axis):
-        self._order(sorted(self._channels(),key=lambda c:(self.data["positions"][c-1][axis],c)))
-        self._changed()
+    def _appearance_changed(self,index):
+        self.backdrop.appearance=index;self.backdrop.update()
+
+    def _snap_changed(self,value):
+        self.snap_enabled=bool(value)
+        self.backdrop.grid=self.snap_enabled;self.backdrop.update()
+        self.controller.settings.setValue("caseSnapV28",self.snap_enabled)
+
+    def _route_changed(self,value):
+        self.show_route=bool(value);self._draw_links()
+
+    def _new_group(self):
+        for slot,g in enumerate(self.data["groups"],1):
+            if not g["channels"] and not self.active_masks.get(slot):
+                self.group.setCurrentIndex(slot-1)
+                self.group_name.setFocus();self.group_name.selectAll()
+                return
+        self.status.setText("Усі 8 слотів груп зайняті")
+
+    def _rename_group(self):
+        name=self.group_name.text().strip() or f"Група {self.slot:02d}"
+        self.group_names[self.slot-1]=name
+        self.group.setItemText(self.slot-1,name)
+        self.group_name.setText(name)
+        self.controller.settings.setValue("caseGroupNamesV28",json.dumps(self.group_names,ensure_ascii=False))
+
+    def _refresh_order_labels(self):
+        counts=self.controller.led_counts
+        visible=self._visible_channels()
+        for i in range(self.order.count()):
+            item=self.order.item(i);ch=item.data(Qt.ItemDataRole.UserRole)
+            name=self.channel_names.title("ARGB",ch) if self.channel_names else f"ARGB {ch:02d}"
+            number=f"{visible.index(ch)+1:02d}" if ch in visible else "—"
+            n=f"{counts[ch-1]} LED" if counts and len(counts)==8 else "— LED"
+            item.setText(f"{number}    {name}    ·    {n}")
+        previous=self.add_channel.currentData()
+        self.add_channel.clear()
+        for ch in range(1,9):
+            if self.mask&(1<<(ch-1)) and self.installed_mask&(1<<(ch-1)) and ch not in self._channels():
+                name=self.channel_names.title("ARGB",ch) if self.channel_names else f"ARGB {ch:02d}"
+                self.add_channel.addItem(name,ch)
+        if previous is not None:
+            self.add_channel.setCurrentIndex(max(0,self.add_channel.findData(previous)))
+
+    def _move_order(self,delta):
+        row=self.order.currentRow()
+        if row<0:return
+        ch=self.order.item(row).data(Qt.ItemDataRole.UserRole)
+        visible=self._visible_channels()
+        if ch not in visible:return
+        index=visible.index(ch)
+        if not 0<=index+delta<len(visible):return
+        visible[index],visible[index+delta]=visible[index+delta],visible[index]
+        it=iter(visible)
+        channels=[next(it) if c in visible else c for c in self._channels()]
+        self._order(channels);self._changed();self.order.setCurrentRow(channels.index(ch))
+
+    def _remove_order(self):
+        row=self.order.currentRow()
+        if row<0:return
+        ch=self.order.item(row).data(Qt.ItemDataRole.UserRole)
+        self._order([c for c in self._channels() if c!=ch]);self._changed()
+
+    def _add_order(self):
+        ch=self.add_channel.currentData()
+        if ch and ch not in self._channels() and self.mask&(1<<(ch-1)):
+            self._order(self._channels()+[ch]);self._changed();self.select_fan(ch)
 
     def _pick(self,i):
         color=QColorDialog.getColor(QColor(*self.colors[i]),self)
@@ -509,9 +655,12 @@ class CaseLayoutPanel(QWidget):
             button.setStyleSheet(f"QPushButton {{background:{color.name()};color:{fg};font-weight:600;}}")
 
     def _reset_positions(self):
+        self.loading=True
         for ch,(x,y,_) in enumerate(DEFAULT_POSITIONS,1):
             self.fans[ch].setPos(x,y)
-        self.save_local()
+            self.data["positions"][ch-1][:2]=[x,y]
+        self.loading=False
+        self.save_local();self._draw_links();self._update_inspector()
 
     def _update_inspector(self):
         if self.loading or not hasattr(self,"membership"):return
@@ -526,10 +675,19 @@ class CaseLayoutPanel(QWidget):
             p=self.fans[self.selected].pos()
             name = self.channel_names.title("FAN",self.selected) if self.channel_names else f"FAN {self.selected:02d}"
             self.fan_summary.setTextFormat(Qt.TextFormat.PlainText)
-            self.fan_summary.setText(name+f" · X {round(p.x())} · Y {round(p.y())} · "+("у цій групі" if member else "поза групою"))
+            shell=getattr(self.controller,"dashboard",None)
+            status=shell._fan_statuses.get(self.selected) if shell else None
+            fresh=bool(shell and shell.is_connected and status and not shell._fan_telemetry_stale(self.selected))
+            rpm=f"{status.rpm} RPM" if fresh and status.rpm_feedback else "— RPM"
+            pwm=f"{status.pwm}% PWM" if fresh else "— PWM"
+            self.fan_summary.setText(name+"\n"+rpm+" · "+pwm+"\n"+("у цій групі" if member else "поза групою"))
         else:self.fan_summary.setText("Усі вентилятори приховано. Налаштування ESP32 → Канали.")
         self.selection.setEnabled(bool(self.installed_mask))
-        self.group_summary.setText(f"{len(self._visible_channels())} у групі · {self.installed_mask.bit_count()} встановлено")
+        counts=self.controller.led_counts
+        members=self._visible_channels()
+        total=sum(counts[ch-1] for ch in members) if counts and len(counts)==8 else None
+        self.group_summary.setText(f"{self.group_names[self.slot-1]} · {len(members)} каналів · "+(f"{total} LED" if total is not None else "— LED"))
+        self._refresh_order_labels()
         self._buttons()
 
     def _draw_links(self):
@@ -539,13 +697,13 @@ class CaseLayoutPanel(QWidget):
         ch=self._visible_channels()
         color=GROUP_COLORS[self.slot-1]
         for fan in self.fans.values():
-            fan.order_index=ch.index(fan.channel)+1 if fan.channel in ch else 0
+            fan.order_index=ch.index(fan.channel)+1 if self.show_route and fan.channel in ch else 0
             others=[i for i,g in enumerate(self.data["groups"]) if fan.channel in g["channels"]]
             fan.group_color=color if fan.order_index else GROUP_COLORS[others[0]] if others else None
             fan.update()
         # Route uses arrowheads outside the fan frames. A short or overlapping
         # segment is omitted instead of drawing a backwards arrow.
-        route=list(reversed(ch)) if self.direction.isChecked() else ch
+        route=(list(reversed(ch)) if self.direction.isChecked() else ch) if self.show_route else []
         for a,b in zip(route,route[1:]):
             p,q=self.fans[a].pos(),self.fans[b].pos()
             dx,dy=q.x()-p.x(),q.y()-p.y()
@@ -553,13 +711,11 @@ class CaseLayoutPanel(QWidget):
             if length<4:continue
             ux,uy=dx/length,dy/length
             # Stop at the frame rather than drawing over the LED ring.
-            inset=min(43/max(abs(ux),abs(uy)),length*.40)
+            inset=min((FAN_SIZE/2)/max(abs(ux),abs(uy)),length*.40)
             start=QPointF(p.x()+ux*inset,p.y()+uy*inset)
             finish=QPointF(q.x()-ux*inset,q.y()-uy*inset)
-            glow=QColor(color);glow.setAlpha(65)
-            line=self.scene.addLine(start.x(),start.y(),finish.x(),finish.y(),QPen(glow,6))
-            line.setZValue(0);line.setAcceptedMouseButtons(Qt.MouseButton.NoButton);self.links.append(line)
-            line=self.scene.addLine(start.x(),start.y(),finish.x(),finish.y(),_pen(color,2.4))
+            pen=QPen(QColor(color),1.4,Qt.PenStyle.DashLine)
+            line=self.scene.addLine(start.x(),start.y(),finish.x(),finish.y(),pen)
             line.setZValue(1);line.setAcceptedMouseButtons(Qt.MouseButton.NoButton);self.links.append(line)
             tip=QPointF(finish.x(),finish.y())
             arrow=QPolygonF([tip,QPointF(tip.x()-ux*8-uy*4,tip.y()-uy*8+ux*4),
@@ -570,13 +726,18 @@ class CaseLayoutPanel(QWidget):
 
     def _preview(self):
         if not self.isVisible():return
-        counts=self.controller.led_counts or [12]*8
+        counts=self.controller.led_counts or [24]*8
         try:frames=preview_group(self._effective_group(),self.data["positions"],counts,time.monotonic())
         except (ValueError,IndexError):frames={}
         for ch,fan in self.fans.items():
             if fan.isVisible():
-                fan.preview=frames.get(ch,[])
+                shell=getattr(self.controller,"dashboard",None)
+                colors=shell._argb_colors.get(ch,()) if shell else ()
+                brightness=shell._argb_brightness.get(ch,255) if shell else 255
+                known=[tuple(round(v*brightness/255) for v in rgb) for rgb in colors]
+                fan.preview=frames.get(ch,known)
                 fan.update()
+        self._update_inspector()
 
     def set_installed_mask(self,mask):
         self.installed_mask=mask
