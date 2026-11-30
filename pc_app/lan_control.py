@@ -49,7 +49,7 @@ def usb_only(command):
     words=command.strip().upper().split()
     if not words:return True
     first,*rest=words
-    return (first in ("LAN","OTA") or
+    return (first in ("LAN","OTA","WEB") or
             first=="WIFI" and rest not in (["STATUS"],["CONFIG?"]) or
             first=="MQTT" and rest!=["CONFIG?"])
 
