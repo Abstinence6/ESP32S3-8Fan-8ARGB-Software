@@ -8,10 +8,10 @@ from PySide6.QtCore import QObject, QThread, Qt, Slot
 from PySide6.QtWidgets import QApplication, QMessageBox, QProgressDialog
 
 try:
-    from .github_updates import APP_VERSION, is_newer_release, latest_release
+    from .github_updates import APP_VERSION, APP_COMMIT, build_identity, update_status, latest_release
     from . import windows_updater as updater
 except ImportError:
-    from github_updates import APP_VERSION, is_newer_release, latest_release
+    from github_updates import APP_VERSION, APP_COMMIT, build_identity, update_status, latest_release
     import windows_updater as updater
 
 
@@ -87,12 +87,21 @@ class StartupUpdater(QObject):
             if manual:
                 QMessageBox.warning(self.window, "Оновлення", error)
             return
-        if not is_newer_release(APP_VERSION, release.tag):
+        status = update_status(APP_VERSION, release.tag)
+        installed = build_identity(APP_VERSION, APP_COMMIT)
+        if status == "invalid":
             if manual:
+                QMessageBox.warning(self.window, "Оновлення", "GitHub не повернув стабільну версію.")
+            return
+        if status in ("current", "installed_newer"):
+            if manual:
+                message = ("Нових оновлень немає." if status == "current"
+                           else "Встановлена версія новіша за стабільний реліз GitHub.")
                 QMessageBox.information(
                     self.window, "Оновлення FanARGBControl",
-                    f"Нових оновлень немає. Поточна версія: {APP_VERSION}.")
+                    f"{message} Поточна версія: {installed}. GitHub: {release.tag}.")
             return
+        unknown = status == "unknown"
         if self._maintenance_busy():
             if manual:
                 QMessageBox.information(
@@ -103,17 +112,25 @@ class StartupUpdater(QObject):
             if manual:
                 QMessageBox.information(
                     self.window, "Оновлення FanARGBControl",
-                    f"Доступна версія {release.tag}. Поточна версія: {APP_VERSION}.\n"
-                    "Автоматичне встановлення доступне лише для зібраного Windows EXE.")
+                    f"Стабільний реліз GitHub: {release.tag}. Поточна збірка: {installed}.\n"
+                    + ("Неможливо визначити, чи він новіший за поточну збірку.\n" if unknown else "")
+                    + "Встановлення через програму доступне лише для зібраного Windows EXE.")
             return
         self.window._restore_from_tray()
-        answer = QMessageBox.question(
-            self.window, "Оновлення FanARGBControl",
+        message = (
+            f"Стабільний реліз GitHub: {release.tag}.\n"
+            f"Поточна збірка: {installed}.\n"
+            "Номер встановленого релізу невідомий; не можна визначити, чи це оновлення, чи відкат.\n\n"
+            "Замінити поточний EXE стабільним релізом?"
+            if unknown else
             f"Доступна нова версія {release.tag}.\n"
-            f"Поточна версія: {APP_VERSION}.\n\n"
-            "Завантажити, встановити та перезапустити програму?",
+            f"Поточна версія: {installed}.\n\n"
+            "Завантажити, встановити та перезапустити програму?"
+        )
+        answer = QMessageBox.question(
+            self.window, "Оновлення FanARGBControl", message,
             QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel,
-            QMessageBox.StandardButton.Ok)
+            QMessageBox.StandardButton.Cancel if unknown else QMessageBox.StandardButton.Ok)
         if answer != QMessageBox.StandardButton.Ok or self._maintenance_busy():
             return
         self.progress = QProgressDialog(

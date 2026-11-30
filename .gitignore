@@ -6,3 +6,6 @@
 *.pyc
 __pycache__/
 .DS_Store
+
+pc_app/_build_version.py
+include/GeneratedReleaseVersion.h

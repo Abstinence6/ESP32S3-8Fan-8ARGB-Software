@@ -24,7 +24,7 @@ REQUIRED = frozenset({
     "cooling_assist", "cooling_assist_ui",
     "pid_autotune", "pid_autotune_ui",
     "config_backup", "maintenance_ui", "firmware_update", "esptool",
-    "github_updates", "github_update_ui", "_release_version", "lan_ota", "lan_ota_ui", "case_layout", "case_layout_ui", "lan_control", "lan_control_ui", "game_sync", "game_sync_ui",
+    "github_updates", "github_update_ui", "_release_version", "_build_version", "lan_ota", "lan_ota_ui", "case_layout", "case_layout_ui", "lan_control", "lan_control_ui", "game_sync", "game_sync_ui",
     "tray_monitor", "serial_tx", "port_recovery", "tach_health",
     "telemetry_store", "openrgb_native", "device_config_protocol", "device_settings_ui",
     "diagnostics", "diagnostics_ui", "sensor_manager_ui", "sensor_helper", "responsive_layout",
@@ -103,6 +103,16 @@ def main() -> int:
     if missing:
         print("FAIL: Windows EXE is missing: " + ", ".join(missing), file=sys.stderr)
         return 1
+    # Inspect the actual embedded module, not just its name or source file.
+    # PyInstaller's reader extracts a code object without executing it.
+    from PyInstaller.archive.readers import CArchiveReader
+    from _build_version import APP_VERSION, APP_COMMIT
+    archive = CArchiveReader(sys.argv[1]).open_embedded_archive("PYZ.pyz")
+    code = archive.extract("_build_version")
+    if APP_VERSION not in code.co_consts or APP_COMMIT not in code.co_consts:
+        print("FAIL: Windows EXE build identity does not match stamped source", file=sys.stderr)
+        return 1
+    print(f"PASS: embedded build identity {APP_VERSION} ({APP_COMMIT})")
     entries = bundled_files(Path(sys.argv[1]))
     if "assets/fanargb.svg" not in entries:
         print("FAIL: FanARGB icon asset is missing from Windows EXE", file=sys.stderr)

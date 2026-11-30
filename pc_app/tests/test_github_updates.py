@@ -68,6 +68,20 @@ class GithubUpdateTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             latest_release(fetch=lambda *_: json.dumps(data).encode(), component="firmware")
 
+    def test_unknown_installed_build_is_not_reported_as_current(self):
+        from pc_app.github_updates import update_status, build_identity, firmware_identity
+        release = latest_release(fetch=lambda *_: fake_release("v1.0.20"), component="windows")
+        self.assertEqual(update_status("development", release.tag), "unknown")
+        self.assertEqual(update_status("", release.tag), "unknown")
+        self.assertEqual(update_status("v1.0.19", release.tag), "newer")
+        self.assertEqual(update_status("v1.0.20", release.tag), "current")
+        self.assertEqual(update_status("v1.0.21", release.tag), "installed_newer")
+        self.assertEqual(update_status("development", "v1.1.0-beta"), "invalid")
+        self.assertEqual(build_identity("v1.0.20", "a"*40), "v1.0.20 · aaaaaaaa")
+        self.assertEqual(firmware_identity({"VERSION":"13"}), "реліз невідомий")
+        self.assertEqual(firmware_identity({"RELEASE":"development","BUILD":"b"*40}), "development · bbbbbbbb")
+        self.assertEqual(firmware_identity({"RELEASE":"v1.0.20","BUILD":"c"*40}), "v1.0.20 · cccccccc")
+
     def test_discovery_only_exact_stable_project_release(self):
         release = latest_release(fetch=lambda *_: fake_release())
         self.assertEqual(release.tag, "v1.2.3")

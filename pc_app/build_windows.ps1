@@ -1,6 +1,8 @@
 # Build a standalone Windows desktop executable (Python 3.11+).
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
+py -3 ../scripts/stamp_version.py --component windows
+if ($LASTEXITCODE -ne 0) { throw "Build identity injection failed" }
 py -3 -m pip install -r requirements.txt pyinstaller
 & "$PSScriptRoot/prepare_nwinfo.ps1" -OutputDirectory "$PSScriptRoot/dist/nwinfo"
 py -3 -m PyInstaller --clean --noconfirm --onedir --windowed --paths $PSScriptRoot --add-data "$PSScriptRoot/dist/nwinfo;nwinfo" --name SensorHelper sensor_helper_entry.py

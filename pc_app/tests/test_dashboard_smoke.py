@@ -121,19 +121,19 @@ class DashboardSmokeTests(unittest.TestCase):
     def test_manual_windows_update_can_repeat_after_startup(self):
         from types import SimpleNamespace
         from unittest.mock import patch
-        from startup_update_ui import StartupUpdater, APP_VERSION
+        from startup_update_ui import StartupUpdater
 
         updater = self.window.startup_updater = StartupUpdater(self.window)
         updater.checked = True
         button = self.window.dashboard.settings_panel.check_updates
         self.assertEqual(button.text(), "Перевірити оновлення")
         with patch.object(updater, "_start") as start, \
-             patch("startup_update_ui.is_newer_release", return_value=False), \
+             patch("startup_update_ui.APP_VERSION", "v1.0.20"), \
              patch("startup_update_ui.QMessageBox.information") as info:
             button.click()
             start.assert_called_once()
             operation, callback = start.call_args.args
-            release = SimpleNamespace(tag=APP_VERSION)
+            release = SimpleNamespace(tag="v1.0.20")
             with patch("startup_update_ui.latest_release", return_value=release) as latest:
                 self.assertIs(operation(), release)
                 latest.assert_called_once_with(component="windows")
@@ -141,6 +141,44 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertIn("Нових оновлень немає", info.call_args.args[2])
             button.click()
             self.assertEqual(start.call_count, 2)
+
+    def test_unknown_windows_build_offers_stable_release_with_explicit_confirmation(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from startup_update_ui import StartupUpdater
+        from PySide6.QtWidgets import QMessageBox
+        updater = StartupUpdater(self.window)
+        with patch("startup_update_ui.APP_VERSION", "development"), \
+             patch("startup_update_ui.updater.supported", return_value=True), \
+             patch.object(updater, "_maintenance_busy", return_value=False), \
+             patch.object(self.window, "_restore_from_tray"), \
+             patch("startup_update_ui.QMessageBox.question", return_value=QMessageBox.StandardButton.Cancel) as question, \
+             patch.object(updater, "_start") as start:
+            updater._checked(SimpleNamespace(tag="v1.0.20"), "", manual=True)
+            self.assertIn("v1.0.20", question.call_args.args[2])
+            self.assertIn("невідомий", question.call_args.args[2])
+            self.assertEqual(question.call_args.args[-1], QMessageBox.StandardButton.Cancel)
+            start.assert_not_called()
+
+    def test_sidebar_app_and_firmware_versions_are_not_confused(self):
+        from unittest.mock import patch
+        from github_updates import APP_VERSION
+        shell = self.window.dashboard
+        self.assertIn(APP_VERSION, shell.app_version_label.text())
+        shell.set_connected(True, "COM7")
+        self.assertIn("очікуємо", shell.firmware_version_label.text())
+        with patch.object(self.window, "send", return_value=True):
+            self.window.handle_line("FW VERSION=13 SERIAL=8 DC_READY=1 RELEASE=v1.0.21 BUILD=" + "a"*40)
+            self.assertIn("v1.0.21", shell.firmware_version_label.text())
+            self.assertIn("aaaaaaaa", shell.firmware_version_label.text())
+            self.assertIn("API v13", shell.firmware_version_label.text())
+            self.assertIn("Serial API 8", shell.firmware_status.text())
+            self.window.handle_line("FW VERSION=13 SERIAL=8 DC_READY=1")
+            self.assertIn("реліз невідомий", shell.firmware_version_label.text())
+            self.assertNotIn("v1.0.21", shell.firmware_version_label.text())
+        shell.set_connected(False)
+        self.assertIn("не підключено", shell.firmware_version_label.text())
+        self.assertNotIn("v1.0.21", shell.firmware_status.text())
 
     def test_manual_windows_update_reports_errors_and_prevents_duplicate_workers(self):
         from unittest.mock import patch

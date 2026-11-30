@@ -393,3 +393,9 @@ For the user-confirmed perfboard prototype R2 (PWM2 GPIO17, TACH2 GPIO11,
 ARGB2 GPIO18, ARGB7 GPIO8), the default environment is `esp32s3_n16r8_native_usb_prototype_dc_validated`.
 Only `ESP32S3-N16R8-PROTOTYPE-R2` is uploaded by routine firmware CI. It contains `ESP32S3-N16R8-PROTOTYPE-R2-DC-VALIDATED-FULL.bin` for USB full flashing at 0x0 and `firmware.bin` for application-only OTA. The old PCB and locked environments remain in source but are not automatically built or released.
 See [prototype pin map and flashing](docs/N16R8_PROTOTYPE.md).
+
+### Application and firmware versions
+
+The sidebar shows the installed Windows application build and the live ESP32 version separately. Stable paired releases embed the same immutable GitHub tag and commit in both binaries. The controller reports `RELEASE` and `BUILD` through `VERSION?`; the existing numeric `VERSION` and `SERIAL` remain capability/API levels, not release numbers. Old firmware lacking the extra fields displays an unknown release and its API version. Disconnect clears all firmware version evidence.
+
+Development/CI artifacts are identified as development, with the exact commit when available. Use the stable release ZIP for a numerically versioned installation. The updater distinguishes an unknown installed release from an up-to-date release and offers the stable EXE only with explicit confirmation (default Cancel; its ordering is unknown). Already-installed old development EXEs need a one-time manual replacement from Releases. The existing verified download and rollback mechanism is unchanged; firmware is never automatically flashed.

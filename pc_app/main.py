@@ -51,6 +51,7 @@ from port_recovery import (PortRecovery, SerialHeartbeat, LAST_CONNECTION_KEY,
                            encode_last_connection, decode_last_connection)
 from profiles import PRESETS
 from app_icon import application_icon
+from github_updates import APP_VERSION
 from curve_readout import CurveDragTarget, CurveReadout
 from config_presets import (RGB_SCENES, FAN_CURVES, commands as preset_commands,
                             create_configuration, from_json as parse_configuration,
@@ -1349,12 +1350,7 @@ class FanArgbWindow(QMainWindow):
                     if discovered:
                         self.send("HTEMP?")
                         self.send("HTLIST?")
-                self.dashboard.firmware_status.setText(
-                    f"ESP32 firmware v{version} · "
-                    + ("сумісна" if version >= 8 else "оновлення потрібне для налаштувань ESP32")
-                    + f" · DC PWM {'дозволено' if fields.get('DC_READY') == '1' else 'заблоковано'}"
-                    + f" · DS18B20 {'так' if fields.get('DS18B20') == '1' else 'ні'}"
-                )
+                self.dashboard.set_firmware_version(version, int(fields.get("SERIAL", 5)), fields)
                 channel_mask = fields.get("CHMASK")
                 if channel_mask is not None:
                     self.dashboard.set_channel_mask(
@@ -2966,6 +2962,7 @@ def main() -> None:
     app = QApplication(sys.argv)
     # Keep native Windows controls, fonts, system theme and accessibility.
     app.setApplicationName("FanARGBControl")
+    app.setApplicationVersion(APP_VERSION)
     app.setOrganizationName("FanARGB")
     app.setWindowIcon(application_icon())
     window = FanArgbWindow()

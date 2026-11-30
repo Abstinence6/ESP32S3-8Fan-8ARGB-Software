@@ -27,12 +27,9 @@ except ImportError:
 
 try:
     # A concrete import makes PyInstaller include this module in the EXE.
-    from _release_version import APP_VERSION
+    from _release_version import APP_VERSION, APP_COMMIT
 except ImportError:
-    try:
-        from ._release_version import APP_VERSION
-    except ImportError:
-        APP_VERSION = "development"
+    from ._release_version import APP_VERSION, APP_COMMIT
 
 REPO = "Abstinence6/ESP32S3-8Fan-8ARGB"
 API_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
@@ -129,15 +126,43 @@ def _download_bytes(url: str, limit: int) -> bytes:
     raise ValueError("GitHub повернув архів, який перевищує допустимий розмір")
 
 
+def stable_version(tag):
+    if not isinstance(tag, str) or len(tag) > 64:
+        return None
+    match = re.fullmatch(r"v?([0-9]+)\.([0-9]+)\.([0-9]+)", tag)
+    return tuple(map(int, match.groups())) if match else None
+
+
+def update_status(current: str, candidate: str) -> str:
+    """Unknown current builds are not 'current'; never infer their ordering."""
+    old, new = stable_version(current), stable_version(candidate)
+    if new is None:
+        return "invalid"
+    if old is None:
+        return "unknown"
+    return "newer" if new > old else "current" if new == old else "installed_newer"
+
+
 def is_newer_release(current: str, candidate: str) -> bool:
-    """Compare stable numeric tags, not strings; never downgrade or use prereleases."""
-    def version(tag):
-        if not isinstance(tag, str) or len(tag) > 64:
-            return None
-        match = re.fullmatch(r"v?([0-9]+)\.([0-9]+)\.([0-9]+)", tag)
-        return tuple(map(int, match.groups())) if match else None
-    old, new = version(current), version(candidate)
-    return old is not None and new is not None and new > old
+    """Strict numeric comparison; unknown is deliberately not 'newer'."""
+    return update_status(current, candidate) == "newer"
+
+
+def build_identity(version, commit):
+    valid_commit = isinstance(commit, str) and COMMIT_PATTERN.fullmatch(commit)
+    suffix = f" · {commit[:8]}" if valid_commit else ""
+    if stable_version(version) is not None:
+        return version + suffix
+    if version == "development":
+        return "development" + suffix
+    return "реліз невідомий" + suffix
+
+
+def firmware_identity(fields):
+    """Only report a release/commit explicitly read from this controller."""
+    release = fields.get("RELEASE", "")
+    commit = fields.get("BUILD", "")
+    return build_identity(release, commit)
 
 
 def latest_release(fetch=None, *, component: str | None = None) -> Release:

@@ -43,6 +43,7 @@ from fan_animation import FanRotor
 from v28_widgets import FanChannelTile, LedRing
 from channel_names_ui import ChannelNames, ChannelTitle, plain_tooltip
 from protocol import FanStatus
+from github_updates import APP_VERSION, APP_COMMIT, build_identity, firmware_identity
 from PySide6.QtWidgets import (
     QBoxLayout, QButtonGroup, QCheckBox, QComboBox, QFrame, QGridLayout, QGroupBox, QHBoxLayout,
     QLabel, QLayout, QPushButton, QProgressBar, QRadioButton, QScrollArea, QSplitter, QColorDialog,
@@ -763,6 +764,17 @@ class DashboardShell(QWidget):
         self.auto_connect.setChecked(self.controller._auto_connect_enabled)
         self.auto_connect.toggled.connect(self.controller.set_auto_connect)
         layout.addWidget(self.auto_connect)
+        versions = QVBoxLayout()
+        versions.setSpacing(2)
+        self.app_version_label = _label("Програма: " + build_identity(APP_VERSION, APP_COMMIT), "minor", True)
+        self.app_version_label.setAccessibleName("Версія програми")
+        self.firmware_version_label = _label("ESP32: не підключено", "minor", True)
+        self.firmware_version_label.setAccessibleName("Версія прошивки ESP32")
+        for label in (self.app_version_label, self.firmware_version_label):
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            versions.addWidget(label)
+        layout.addLayout(versions)
         return panel
 
     def apply_dashboard_theme(self, theme: str, *, persist: bool = True) -> None:
@@ -3299,7 +3311,24 @@ class DashboardShell(QWidget):
         self.connection_text.style().polish(self.connection_text)
         self.sidebar_connection_hint.setText(text)
 
+    def set_firmware_version(self, version: int, serial_version: int, fields: dict) -> None:
+        identity = firmware_identity(fields)
+        label = f"ESP32: {identity} · API v{version}"
+        self.firmware_version_label.setText(label)
+        self.firmware_version_label.setToolTip(f"{label} · Serial API {serial_version}")
+        self.firmware_status.setText(
+            f"{label} · Serial API {serial_version} · "
+            + ("сумісна" if version >= 8 else "оновлення потрібне для налаштувань ESP32")
+            + f" · DC PWM {'дозволено' if fields.get('DC_READY') == '1' else 'заблоковано'}"
+            + f" · DS18B20 {'так' if fields.get('DS18B20') == '1' else 'ні'}"
+        )
+
     def set_connected(self, connected: bool, port_name: str = "", *, demo: bool = False) -> None:
+        version_text = ("ESP32: очікуємо версію" if connected and not demo
+                        else "ESP32: демонстраційний режим" if demo else "ESP32: не підключено")
+        self.firmware_version_label.setText(version_text)
+        self.firmware_version_label.setToolTip("")
+        self.firmware_status.setText(version_text)
         self.is_connected = bool(connected)
         self._connection_port = port_name
         self._demo = connected and demo
