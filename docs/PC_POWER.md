@@ -81,3 +81,8 @@ New GPIO_ROLE_NVS=1 firmware accepts GPIO PC <power|0> <sense|0> within GPIO BEG
 
 PIN1 record v1 is read without migration; extended maps use v2 at the same CRC offset. Older firmware cannot interpret v2 and will fail closed. **Before any downgrade, disable/release auxiliary sensors, restore a complete compatible GPIO map and verify reboot with the new firmware.** A normal complete map is saved in legacy v1 format. Factory reset is refused while a sensor occupies a required default pin. Do not downgrade with repurposed wiring connected.
 
+
+
+## Desktop navigation — MQTT power control
+
+The standalone PC Power tab has been removed. Configure PWR_SW/PLED in Settings → GPIO and MQTT in Settings → MQTT / HA. With verified wiring, both pins applied after reboot, an ESP32 powered even while the PC is off, and an active broker connection, Home Assistant Discovery exposes the PC Power On button. Alternatively publish ON to the actual device base topic followed by /pc/set (retain=false); /pc/state reports ON, OFF or unknown. No running Windows application is required. The existing firmware state and busy interlocks, MQTT Discovery and serial diagnostics are unchanged. Do not retain power commands.

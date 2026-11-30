@@ -45,3 +45,7 @@ The GPIO workspace allows unused FAN PWM/TACH pairs and ARGB outputs to be relea
 ### v62 GPIO UX parity
 
 The PC Power GPIO editor separates applied pins (VERSION readback), confirmed saved NVS pins (GPIO readback) and editable draft values. Confirmed DS18B20/NTC assignments are excluded from PC pin choices; if sensor readback conflicts with an existing draft, the draft remains visible and the GUI rejects the write before sending GPIO BEGIN. Unsaved sensor choices do not release a pin. Disconnect clears the sensor evidence. Firmware still validates all GPIO roles and remains authoritative. No automatic reboot or change to firmware commands is introduced.
+
+### Desktop branding and MQTT-only power workspace
+
+The public sidebar has three pages: cooling, lighting and settings. PC Power is no longer a desktop workspace or command-palette destination; the legacy route redirects to GPIO. PWR_SW/PLED configuration, readback, MQTT Discovery and firmware safety remain available. The existing guarded serial path is retained for compatibility/diagnostics, not exposed as a daily-control page. Use Home Assistant or publish ON (non-retained) to the controller's actual base topic followed by /pc/set. The desktop and tray use the same original RGB fan SVG as the multi-size Windows executable icon. All three EXE build paths generate the ICO from that source.

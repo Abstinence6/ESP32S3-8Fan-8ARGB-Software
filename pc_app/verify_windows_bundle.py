@@ -14,7 +14,7 @@ import sys
 import zlib
 
 REQUIRED = frozenset({
-    "monitor", "sacn_bridge", "protocol", "serial_owner",
+    "monitor", "sacn_bridge", "protocol", "serial_owner", "app_icon",
     "profiles", "config_presets", "agent", "ui_dashboard", "ui_dashboard_model",
     "nwinfo_sensors", "smart_control", "autostart", "settings_widgets",
     "hardware_sensor_ui", "argb_effects", "argb_studio_ui",
@@ -104,6 +104,9 @@ def main() -> int:
         print("FAIL: Windows EXE is missing: " + ", ".join(missing), file=sys.stderr)
         return 1
     entries = bundled_files(Path(sys.argv[1]))
+    if "assets/fanargb.svg" not in entries:
+        print("FAIL: FanARGB icon asset is missing from Windows EXE", file=sys.stderr)
+        return 1
     if not any(x.endswith("/nwinfo.exe") or x == "nwinfo.exe" for x in entries):
         print("FAIL: NWinfo sensor engine is missing from Windows EXE", file=sys.stderr)
         return 1

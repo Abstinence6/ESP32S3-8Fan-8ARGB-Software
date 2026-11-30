@@ -50,6 +50,7 @@ from port_recovery import (PortRecovery, SerialHeartbeat, LAST_CONNECTION_KEY,
                            AUTO_CONNECT_KEY, auto_connect_enabled,
                            encode_last_connection, decode_last_connection)
 from profiles import PRESETS
+from app_icon import application_icon
 from curve_readout import CurveDragTarget, CurveReadout
 from config_presets import (RGB_SCENES, FAN_CURVES, commands as preset_commands,
                             create_configuration, from_json as parse_configuration,
@@ -86,6 +87,7 @@ class FanArgbWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("FanARGB · ESP32-S3")
+        self.setWindowIcon(application_icon())
         self.resize(1510, 930)
         self.setMinimumSize(1080, 700)
         self.settings = QSettings("FanARGB", "FanARGBControl")
@@ -1728,7 +1730,10 @@ class FanArgbWindow(QMainWindow):
         self.tray_icon = None
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
-        tray = QSystemTrayIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon), self)
+        icon = self.windowIcon()
+        if icon.isNull():
+            icon = self.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon)
+        tray = QSystemTrayIcon(icon, self)
         tray.setToolTip("FanARGBControl · ESP32-S3")
         menu = QMenu(self)
         show_action = QAction("Відкрити FanARGBControl", self)
@@ -2962,6 +2967,7 @@ def main() -> None:
     # Keep native Windows controls, fonts, system theme and accessibility.
     app.setApplicationName("FanARGBControl")
     app.setOrganizationName("FanARGB")
+    app.setWindowIcon(application_icon())
     window = FanArgbWindow()
     window.show()
     QTimer.singleShot(250, window.restore_last_connection)

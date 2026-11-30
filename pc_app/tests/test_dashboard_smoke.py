@@ -76,6 +76,48 @@ class DashboardSmokeTests(unittest.TestCase):
     def tearDown(self):
         self.window.close()
 
+    def test_fanargb_icon_and_windows_ico(self):
+        from tempfile import TemporaryDirectory
+        import struct
+        from PySide6.QtGui import QIcon
+        from app_icon import application_icon, build_ico, ICON_SIZES
+        self.assertFalse(self.window.windowIcon().isNull())
+        icon = application_icon()
+        self.assertEqual(self.window.windowIcon().pixmap(32, 32).toImage(),
+                         icon.pixmap(32, 32).toImage())
+        if self.window.tray_icon is not None:
+            self.assertEqual(self.window.tray_icon.icon().pixmap(32, 32).toImage(),
+                             icon.pixmap(32, 32).toImage())
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "fanargb.ico"
+            build_ico(path)
+            data = path.read_bytes()
+            self.assertEqual(struct.unpack_from("<HHH", data), (0, 1, len(ICON_SIZES)))
+            for index, size in enumerate(ICON_SIZES):
+                width, height, _, _, planes, bpp, length, offset = struct.unpack_from(
+                    "<BBBBHHII", data, 6 + 16 * index)
+                self.assertEqual((width or 256, height or 256, planes, bpp),
+                                 (size, size, 1, 32))
+                self.assertEqual(data[offset:offset + 8], b"\x89PNG\r\n\x1a\n")
+                self.assertLessEqual(offset + length, len(data))
+            self.assertFalse(QIcon(str(path)).isNull())
+
+    def test_pc_power_tab_is_not_accessible_but_gpio_remains(self):
+        shell = self.window.dashboard
+        self.assertNotIn("pc", shell.nav)
+        self.assertNotIn("pc", shell.page_index)
+        palette = shell.create_command_palette()
+        palette.search.setText("Живлення ПК")
+        self.assertEqual(palette.results.count(), 0)
+        palette.close()
+        shell.show_page("pc")
+        self.assertIs(shell.device_settings.tabs.currentWidget(),
+                      shell.device_settings.gpio_dialog)
+        self.window.show()
+        self.app.processEvents()
+        self.assertTrue(shell.device_settings.gpio_dialog.pc_pin_card.isVisible())
+        self.assertFalse(any(button.isVisible() for button in shell.pc_buttons.values()))
+
     def test_manual_windows_update_can_repeat_after_startup(self):
         from types import SimpleNamespace
         from unittest.mock import patch
@@ -2805,12 +2847,14 @@ class DashboardSmokeTests(unittest.TestCase):
         from unittest.mock import patch
         shell = self.window.dashboard
         gpio = shell.device_settings.gpio_dialog
-        self.assertEqual(list(shell.nav), ["fans", "argb", "esp32", "pc"])
-        self.assertIn("pc", shell.page_index)
+        self.assertEqual(list(shell.nav), ["fans", "argb", "esp32"])
+        self.assertNotIn("pc", shell.page_index)
         self.window.show()
-        shell.show_page("pc")
+        shell.show_page("pc")  # legacy route opens GPIO, never power buttons
         self.app.processEvents()
-        self.assertFalse(hasattr(shell, "pc_gpio_button"))
+        self.assertEqual(shell.stack.currentIndex(), shell.page_index["esp32"])
+        self.assertIs(shell.device_settings.tabs.currentWidget(), gpio)
+        self.assertFalse(shell.pc_buttons["on"].isVisible())
         self.assertFalse(shell.pc_buttons["on"].isEnabled())
         shell.show_page("esp32")
         self.assertTrue(shell.device_settings.select_tab("gpio"))
@@ -3960,7 +4004,7 @@ class DashboardSmokeTests(unittest.TestCase):
 
     def test_navigation_and_existing_controls(self):
         shell = self.window.dashboard
-        self.assertEqual(shell.stack.count(), 5)
+        self.assertEqual(shell.stack.count(), 4)
         self.assertEqual(len(shell.fan_cards), 8)
         self.assertEqual(shell.page_index["fans"], shell.stack.currentIndex())
         shell.open_fan(6)
