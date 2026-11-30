@@ -1415,21 +1415,28 @@ class DashboardShell(QWidget):
     def _reflow_cooling_tiles(self):
         if not hasattr(self, "_fan_tile_layout") or not hasattr(self, "fan_channel_buttons"):
             return
-        visible = tuple(ch for ch in self.fan_channel_buttons if self.is_channel_installed(ch))
-        width = max(0, min(1650, self.width() - 238) - 42)
-        columns = 8 if width >= 1280 else 4 if width >= 620 else 2
-        state = (visible, columns)
-        if state == getattr(self, "_cooling_tile_state", None):
+        board=getattr(self,"fan_group_board",None)
+        visible=(board.display_tiles() if board is not None else
+                 tuple(("fan",ch) for ch in self.fan_channel_buttons if self.is_channel_installed(ch)))
+        widgets={("fan",ch):button for ch,button in self.fan_channel_buttons.items()}
+        if board is not None:
+            widgets.update({("group",i):tile for i,tile in board.group_tiles.items()})
+        width=max(0,min(1650,self.width()-238)-42)
+        columns=min(max(1,len(visible)),8 if width>=1280 else 4 if width>=620 else 2)
+        state=(visible,columns)
+        if state==getattr(self,"_cooling_tile_state",None):
             return
-        self._cooling_tile_state = state
-        grid = self._fan_tile_layout
-        for ch, button in self.fan_channel_buttons.items():
+        self._cooling_tile_state=state
+        grid=self._fan_tile_layout
+        for key,button in widgets.items():
             grid.removeWidget(button)
-            button.setVisible(ch in visible)
-        for index, ch in enumerate(visible):
-            grid.addWidget(self.fan_channel_buttons[ch], index // columns, index % columns)
+            button.hide()
+        for index,key in enumerate(visible):
+            button=widgets[key]
+            grid.addWidget(button,index//columns,index%columns)
+            button.show()
         for col in range(8):
-            grid.setColumnStretch(col, 1 if col < columns else 0)
+            grid.setColumnStretch(col,1 if col<columns else 0)
 
     def _create_fans(self, all_fans, selected_controls, cooling_tools, choose_row, curve_box, history_box) -> None:
         page, layout = self._content(
@@ -2834,6 +2841,7 @@ class DashboardShell(QWidget):
         # the canonical validated group model for settings compatibility.
         self.fan_group_board=FanGroupBoard(self,self.device_settings.fan_groups,
             self._fan_tile_layout,self._fan_board_layout,self._fan_editor_layout)
+        self.fan_group_board.refresh()
         self._fan_editor_layout.removeWidget(self.fan_group_board.editor)
         self._fan_editor_layout.removeWidget(self.fan_group_board.edit_notice)
         self._fan_editor_layout.insertWidget(2,self.fan_group_board.editor)
@@ -2978,8 +2986,9 @@ class DashboardShell(QWidget):
         if not self.is_channel_available(channel):
             return
         if hasattr(self,"fan_group_board"):
-            self.fan_group_board.select(-1)
-        self.controller.fan_box.setCurrentIndex(channel - 1)
+            self.fan_group_board.select_channel(channel)
+        else:
+            self.controller.fan_box.setCurrentIndex(channel - 1)
         self.fan_control_tabs.setCurrentIndex(0)
         self.show_page("fans")
 
@@ -3211,6 +3220,10 @@ class DashboardShell(QWidget):
                     tile.rotor.advance(delta)
                 elif tile.rotor.rpm:
                     tile.rotor.set_rpm(0)
+            if hasattr(self,"fan_group_board"):
+                for tile in self.fan_group_board.group_tiles.values():
+                    if tile.isVisible():
+                        tile.rotor.advance(delta)
             if self.fan_live_rotor.isVisible():
                 self.fan_live_rotor.advance(delta)
             return
@@ -3283,7 +3296,6 @@ class DashboardShell(QWidget):
             enabled = self.is_channel_available(channel)
             rgb_installed=self.is_argb_installed(channel)
             rgb_enabled=self.is_argb_available(channel)
-            self.fan_channel_buttons[channel].setVisible(installed)
             self.argb_zone_tiles[channel][0].setVisible(rgb_installed)
             for combo, visible, usable in (
                 (self.controller.fan_box,installed,enabled),

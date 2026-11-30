@@ -18,6 +18,12 @@ except ImportError:
     from curve_readout import CurveDragTarget, CurveReadout
 from PySide6.QtCore import Qt, QTimer, Signal
 try:
+    from .v28_widgets import FanChannelTile
+    from .channel_names_ui import plain_tooltip
+except ImportError:
+    from v28_widgets import FanChannelTile
+    from channel_names_ui import plain_tooltip
+try:
     from .monitor import MAX_ALL, MAX_CPU_GPU, GROUP_AVG, GROUP_MAX, GROUP_WEIGHTED
     from .protocol import DEFAULT_CURVE, validate_curve, make_curve_command
 except ImportError:
@@ -373,14 +379,15 @@ class FanGroupBoard(QWidget):
         self.new_button.clicked.connect(lambda: self.begin())
         header.addWidget(self.new_button)
         root.addLayout(header)
-        self.chip_panel=QWidget()
-        self.chips=QGridLayout(self.chip_panel)
-        self.chips.setContentsMargins(0,0,0,0)
-        self.chips.setSpacing(5)
-        self.chips.setAlignment(Qt.AlignmentFlag.AlignLeft)
-        self._chip_buttons={}
-        self._chip_choices=None
-        root.addWidget(self.chip_panel)
+        # Groups use the same tile grid as physical channels. Keep the
+        # widgets stable through telemetry updates and membership edits.
+        self.group_tiles={}
+        for i in range(8):
+            tile=FanChannelTile(1)
+            tile.setParent(shell)
+            tile.hide()
+            tile.clicked.connect(lambda _=False,j=i:self.select(j))
+            self.group_tiles[i]=tile
         self.toolbar_layout = toolbar_layout
         toolbar_layout.insertWidget(0, self)
         self.step = QWidget()
@@ -513,51 +520,46 @@ class FanGroupBoard(QWidget):
         members=tuple(ch for ch in group.channels if self.shell.is_channel_available(ch))
         return FanGroup(group.name,members) if members else None
 
+    def membership(self,ch):
+        return next((i for i,g in enumerate(self.model.groups) if ch in g.channels),-1)
+
+    def display_tiles(self):
+        """One logical tile per group; expand physical channels while editing."""
+        targets=[]
+        seen=set()
+        for ch in range(1,9):
+            if not self.shell.is_channel_installed(ch):
+                continue
+            index=self.membership(ch)
+            if self.editing or index<0:
+                targets.append(("fan",ch))
+            elif index not in seen:
+                seen.add(index)
+                targets.append(("group",index))
+        return tuple(targets)
+
     def refresh(self):
-        if self.index>=len(self.model.groups):
+        if self.index>=len(self.model.groups) or (self.index>=0 and self.active_group() is None):
             self.index=-1
-        if self.index>=0 and self.active_group() is None:
-            self.index=-1
-        choices=[]
-        for i,group in enumerate(self.model.groups):
-            visible=[ch for ch in group.channels if self.shell.is_channel_installed(ch)]
-            if visible:
-                choices.append((i,group.name+"\nFAN "+" · ".join(f"{ch:02d}" for ch in visible)))
-        # A FAN tile already selects the individual editor. Do not allocate
-        # an extra full-width chip if the user has not created any groups.
-        if choices:
-            choices.insert(0,(-1,"Окремий FAN"))
-        # Reuse the current controls during telemetry and selection refreshes.
-        # A removed-but-not-deleted Qt child can otherwise cover the header
-        # during offscreen grabs or fast switches before DeferredDelete runs.
-        key=tuple(choices)
-        if key!=self._chip_choices:
-            self._chip_choices=key
-            while self.chips.count():
-                item=self.chips.takeAt(0)
-                widget=item.widget()
-                if widget is not None:
-                    widget.hide()
-                    widget.setParent(None)
-                    widget.deleteLater()
-            self._chip_buttons={}
-            for pos,(i,caption) in enumerate(choices):
-                button=QPushButton(caption.replace("&","&&"),self.chip_panel)
-                button.setCheckable(True)
-                button.setToolTip(caption)
-                button.setAccessibleName(caption)
-                button.setSizePolicy(QSizePolicy.Policy.Maximum,QSizePolicy.Policy.Fixed)
-                button.setMaximumWidth(225)
-                if i>=0:
-                    color=GROUP_COLORS[i%len(GROUP_COLORS)]
-                    button.setStyleSheet(f"QPushButton {{border-left:3px solid {color};}} QPushButton:checked {{border:1px solid {color};border-left:3px solid {color};}}")
-                button.clicked.connect(lambda _=False,j=i:self.select(j))
-                self.chips.addWidget(button,pos//3,pos%3,alignment=Qt.AlignmentFlag.AlignLeft)
-                self._chip_buttons[i]=button
-        self.chip_panel.setVisible(bool(choices))
-        for i,button in self._chip_buttons.items():
-            button.setChecked(not self.editing and self.index==i)
-            button.setEnabled(not self.editing)
+        if not self.editing and self.index<0:
+            # A restored physical selection may now belong to a group.
+            current=self.controller.fan_box.currentData()
+            member=self.membership(current)
+            if member>=0:
+                g=self.model.groups[member]
+                if any(self.shell.is_channel_available(ch) for ch in g.channels):
+                    self.select(member)
+                    return
+                singles=[ch for ch in range(1,9) if self.shell.is_channel_available(ch)
+                         and self.membership(ch)<0]
+                if singles:
+                    self.controller.fan_box.setCurrentIndex(singles[0]-1)
+                else:
+                    first=next((i for i,g in enumerate(self.model.groups)
+                                if any(self.shell.is_channel_available(ch) for ch in g.channels)),-1)
+                    if first>=0:
+                        self.select(first)
+                        return
         self.new_button.setEnabled(not self.editing and len(self.model.groups)<8)
         self.group_actions.setVisible(not self.editing and self.index>=0)
         self.step.setVisible(self.editing)
@@ -575,10 +577,10 @@ class FanGroupBoard(QWidget):
     def refresh_tiles(self):
         buttons=self.shell.fan_channel_buttons
         active=self.active_group()
-        selected=set(self.members) if self.editing else set(active.channels) if active else {self.controller.fan_box.currentData()}
+        selected=set(self.members) if self.editing else set() if active else {self.controller.fan_box.currentData()}
         self.shell.fan_channel_group.setExclusive(False)
         for ch,button in buttons.items():
-            member_index=next((i for i,g in enumerate(self.model.groups) if ch in g.channels),-1)
+            member_index=self.membership(ch)
             if self.editing and ch in self.members:
                 member_index=self.edit_index if self.edit_index>=0 else len(self.model.groups)
             color=GROUP_COLORS[member_index%len(GROUP_COLORS)] if member_index>=0 else "#64b8fc"
@@ -591,6 +593,62 @@ class FanGroupBoard(QWidget):
             else:
                 button.setEnabled(self.shell.is_channel_available(ch))
         self.shell.fan_channel_group.setExclusive(not self.editing and self.index<0)
+        for i,tile in self.group_tiles.items():
+            tile.setChecked(not self.editing and self.index==i)
+            tile.setEnabled(not self.editing and i<len(self.model.groups) and any(
+                self.shell.is_channel_available(ch) for ch in self.model.groups[i].channels))
+        self.refresh_group_tiles()
+        self.shell._reflow_cooling_tiles()
+
+    def refresh_group_tiles(self):
+        for i,group in enumerate(self.model.groups):
+            tile=self.group_tiles[i]
+            installed=[ch for ch in group.channels if self.shell.is_channel_installed(ch)]
+            if not installed:
+                tile.rotor.set_rpm(0)
+                continue
+            available=[ch for ch in installed if self.shell.is_channel_available(ch)]
+            current=[self.shell._fan_statuses[ch] for ch in available
+                     if self.shell.is_connected and ch in self.shell._fan_statuses
+                     and not self.shell._fan_telemetry_stale(ch)]
+            rpms=[status.rpm for status in current if status.rpm_feedback]
+            duties=[status.pwm for status in current]
+            temps=[status.deci_c/10 for status in current if status.fresh]
+            modes={status.mode for status in current}
+            state="idle"
+            mode="—"
+            if self.shell.is_connected:
+                if any(status.fault for status in current):
+                    mode,state="Увага","critical"
+                elif len(available)<len(installed) or len(current)<len(installed):
+                    mode,state="Частково","warning"
+                elif any(not status.fresh for status in current):
+                    mode,state="Захист","warning"
+                elif current:
+                    mode={"auto":"Авто","manual":"Ручний","rpm":"RPM","cal":"Калібрування"}.get(next(iter(modes)),"—") if len(modes)==1 else "Змішано"
+                    state="normal"
+            # Explicit aggregates, not a fabricated physical tachometer.
+            rpm=round(sum(rpms)/len(rpms)) if rpms else None
+            pwm=max(duties) if duties else None
+            temp=max(temps) if temps else None
+            rpm_text="— RPM" if rpm is None else f"{rpm:,} RPM сер.".replace(","," ")
+            color=GROUP_COLORS[i%len(GROUP_COLORS)]
+            tile.set_snapshot(installed[0],group.name,mode,rpm_text,pwm,temp,
+                              max((status.rpm for status in current if status.rpm_feedback and not status.fault),default=0),state)
+            tile.channel_label.setText(f"{len(installed)} FAN · {mode}")
+            tile.metrics.setText((f"{pwm}% макс." if pwm is not None else "—%")+
+                                 (f" · {temp:.1f}°C" if temp is not None else " · —°C"))
+            title=f"{group.name} · FAN "+", ".join(f"{ch:02d}" for ch in installed)
+            details=f"Телеметрія {len(current)}/{len(installed)}; RPM — середнє з {len(rpms)} TACH; PWM і температура — максимум відомих значень."
+            tile.setText(title+"\n"+rpm_text+" · "+tile.metrics.text())
+            tile.setAccessibleName("Група "+group.name)
+            tile.setAccessibleDescription(details)
+            tile.setToolTip(plain_tooltip(title+"\n"+details))
+            tile.duty.setToolTip("Максимальний відомий PWM групи")
+            style=f"QPushButton {{border-left:3px solid {color};}} QPushButton:checked {{border:1px solid {color};border-left:3px solid {color};}}"
+            if tile.styleSheet()!=style:
+                tile.setStyleSheet(style)
+                tile.set_group_color(color)
 
     def tile_clicked(self,ch):
         if self.editing:
@@ -604,9 +662,20 @@ class FanGroupBoard(QWidget):
             self.finish_button.setEnabled(len(self.members)>=2)
             self.refresh_tiles()
             return
-        self.select(-1)
+        self.select_channel(ch)
+
+    def select_channel(self,ch):
+        self.editing=False
+        if not self.shell.is_channel_available(ch):
+            self.refresh()
+            return
+        index=self.membership(ch)
+        if index>=0:
+            self.select(index)
+            return
+        self.index=-1
         self.controller.fan_box.setCurrentIndex(ch-1)
-        self.refresh_tiles()
+        self.refresh()
 
     def select(self,index):
         self.editing=False
@@ -793,6 +862,7 @@ class FanGroupBoard(QWidget):
         self.feedback.setText("Команду надіслано · очікуємо телеметрію" if ok else "Команду не надіслано")
 
     def refresh_live(self):
+        self.refresh_group_tiles()
         group=self.active_group()
         if not group:return
         values=[]

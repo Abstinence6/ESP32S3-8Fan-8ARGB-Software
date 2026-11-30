@@ -1915,7 +1915,7 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertIsNone(saved["channels"][1])
             self.assertTrue(all(call.args[0] in replies for call in send.call_args_list))
 
-    def test_v34_compact_group_chips_and_case_artwork(self):
+    def test_compact_logical_group_tiles_and_case_artwork(self):
         from unittest.mock import patch
         shell=self.window.dashboard
         board=shell.fan_group_board
@@ -1925,7 +1925,7 @@ class DashboardSmokeTests(unittest.TestCase):
         shell.show_page("fans")
         self.app.processEvents()
         self.assertTrue(board.header_title.isVisible())
-        self.assertTrue(board.chip_panel.isHidden())
+        self.assertFalse(hasattr(board,"chip_panel"))
         with patch.object(self.window,"send") as send:
             board.begin()
             board.name.setText("Радіатор")
@@ -1933,11 +1933,15 @@ class DashboardSmokeTests(unittest.TestCase):
             shell.fan_channel_buttons[3].click()
             board.finish()
             self.app.processEvents()
-            chip=board._chip_buttons[0]
+            tile=board.group_tiles[0]
             board.refresh()
-            self.assertIs(board._chip_buttons[0],chip)
-            self.assertTrue(board.chip_panel.isVisible())
-            self.assertLessEqual(chip.width(),225)
+            self.assertIs(board.group_tiles[0],tile)
+            self.assertTrue(tile.isVisible())
+            self.assertTrue(tile.isChecked())
+            self.assertTrue(shell.fan_channel_buttons[1].isHidden())
+            self.assertTrue(shell.fan_channel_buttons[3].isHidden())
+            self.assertEqual(tile.name_label.text(),"Радіатор")
+            self.assertEqual(len(board.display_tiles()),7)
             shell.show_page("argb")
             case.edit_group(1)
             self.app.processEvents()
@@ -1965,10 +1969,13 @@ class DashboardSmokeTests(unittest.TestCase):
             board.finish()
             self.assertEqual(board.model.groups[0].channels,(1,2))
             self.assertEqual(board.index,0)
-            self.assertTrue(shell.fan_channel_buttons[1].isChecked())
-            self.assertTrue(shell.fan_channel_buttons[2].isChecked())
+            self.assertTrue(board.group_tiles[0].isChecked())
+            self.assertTrue(shell.fan_channel_buttons[1].isHidden())
+            self.assertTrue(shell.fan_channel_buttons[2].isHidden())
             self.assertTrue(shell.fan_curve_editor.isHidden())
             board.begin()
+            self.assertTrue(board.group_tiles[0].isHidden())
+            self.assertFalse(shell.fan_channel_buttons[1].isHidden())
             self.assertFalse(shell.fan_channel_buttons[1].isEnabled())
             board.name.setText("Корпус")
             shell.fan_channel_buttons[3].click()
@@ -1976,12 +1983,28 @@ class DashboardSmokeTests(unittest.TestCase):
             board.finish()
             self.assertEqual([g.channels for g in board.model.groups],[(1,2),(3,4)])
             self.assertEqual(board.active_group().channels,(3,4))
+            self.assertEqual(len(board.display_tiles()),6)
+            board.group_tiles[0].click()
+            self.assertEqual(board.active_group().channels,(1,2))
+            self.assertTrue(board.group_tiles[0].isChecked())
+            self.assertFalse(board.group_tiles[1].isChecked())
+            board.group_tiles[1].click()
+            self.assertEqual(board.active_group().channels,(3,4))
             board.points[1].setPos(45,45)
             self.assertEqual(board.draft()["points"][1],(45,45))
             send.assert_not_called()
             shell.fan_channel_buttons[5].click()
             self.assertEqual(board.index,-1)
             self.assertEqual(self.window.current_fan,5)
+            send.assert_not_called()
+            shell.open_fan(2)
+            self.assertEqual(board.active_group().channels,(1,2))
+            board.begin(0)
+            self.assertFalse(shell.fan_channel_buttons[1].isHidden())
+            self.assertTrue(shell.fan_channel_buttons[1].isChecked())
+            board.cancel()
+            self.assertTrue(shell.fan_channel_buttons[1].isHidden())
+            self.assertTrue(board.group_tiles[0].isChecked())
             send.assert_not_called()
 
     def test_fan_tach_and_shared_parameters_live_in_one_full_height_table(self):
