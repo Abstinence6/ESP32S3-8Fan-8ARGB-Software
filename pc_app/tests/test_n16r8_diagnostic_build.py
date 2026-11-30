@@ -96,7 +96,12 @@ class CurrentPrototypeDistributionTests(unittest.TestCase):
         pio.read(ROOT / "platformio.ini")
         self.assertEqual(pio["platformio"]["default_envs"].strip(), env)
         build = (ROOT / ".github/workflows/build.yml").read_text()
-        self.assertEqual(build.count("actions/upload-artifact@"), 1)
+        # One installable R2 package plus its separate debug symbols.
+        artifacts = [block.split("name: ", 1)[1].splitlines()[0].strip()
+                     for block in build.split("actions/upload-artifact@")[1:]]
+        self.assertEqual(artifacts, ["ESP32S3-N16R8-PROTOTYPE-R2",
+                                     "firmware-symbols-${{ github.sha }}"])
+        self.assertIn("path: dist/firmware-symbols/", build)
         self.assertEqual([line.strip() for line in build.splitlines() if "pio run -e " in line],
                          ["pio run -e " + env])
         self.assertIn("name: ESP32S3-N16R8-PROTOTYPE-R2", build)
