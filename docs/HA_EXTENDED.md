@@ -45,3 +45,21 @@ Each existing MQTT light reports actual on/off state, RGB when solid, brightness
 | group/N/state, effect, brightness, speed, mask | Retained observed state |
 
 All commands are non-retained, temporary changes; disabling Discovery removes the expanded retained configuration topics. Existing group layouts, LED counts and power estimates remain authoritative. External OpenRGB/game/host controls may take ownership again. HA group names are numbered slots, not Windows-local labels. No live HA broker has been used for hardware qualification.
+
+
+## Global master switches (HA_MASTER=1)
+
+Two new MQTT Discovery switches: **All ARGB** and **All Fans**. Both default to enabled after ESP32 reboot. They are volatile gates, not saved presets; they do not erase or write the stored scenes, group geometry or fan modes.
+
+| Relative topic | Payload |
+|---|---|
+| `all/argb/set` | ON / OFF |
+| `all/argb/state` | Retained master gate state ON / OFF |
+| `all/argb/attributes` | JSON scene_mask, warning_mask |
+| `all/fans/set` | ON / OFF |
+| `all/fans/state` | Retained requested master gate state ON / OFF |
+| `all/fans/attributes` | JSON active_pwm_mask, all_stopped, safety_override, dc_ready |
+
+ARGB OFF masks all normal rendered pixels, including external USB/LAN/OpenRGB, groups and identification, without changing their underlying scenes. Explicit diagnostic warning overlays retain priority. The LED supply itself is not switched off. ON exposes the current latent scene; an external source which has expired does not automatically resume.
+
+FAN OFF requires a qualified DC driver and rejects during calibration. All physically enabled fans stop only if every required temperature is fresh and below 40 °C (or 15 °C below its configured critical limit, whichever is lower), with no fault or startup guard. At 45 °C (or 10 °C below critical), stale telemetry, a fault, or hardware lock, all fans fail ON at 100% while the request remains OFF. Restarting the controller restores normal control. ON resumes individual Auto/Manual/RPM settings on the next regulation tick. Per-channel commands can edit latent settings but cannot bypass the master gate. The switch state reports the requested gate; use all_stopped / active_pwm_mask for actual commanded PWM (not a physical RPM measurement). This is not a way to disable thermal safety or disconnect fan power while sensor data is missing. Commands must be non-retained. Both Discovery entries are removed when Discovery is disabled.
