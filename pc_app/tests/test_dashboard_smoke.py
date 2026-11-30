@@ -76,6 +76,48 @@ class DashboardSmokeTests(unittest.TestCase):
     def tearDown(self):
         self.window.close()
 
+    def test_fanargb_icon_and_windows_ico(self):
+        from tempfile import TemporaryDirectory
+        import struct
+        from PySide6.QtGui import QIcon
+        from app_icon import application_icon, build_ico, ICON_SIZES
+        self.assertFalse(self.window.windowIcon().isNull())
+        icon = application_icon()
+        self.assertEqual(self.window.windowIcon().pixmap(32, 32).toImage(),
+                         icon.pixmap(32, 32).toImage())
+        if self.window.tray_icon is not None:
+            self.assertEqual(self.window.tray_icon.icon().pixmap(32, 32).toImage(),
+                             icon.pixmap(32, 32).toImage())
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "fanargb.ico"
+            build_ico(path)
+            data = path.read_bytes()
+            self.assertEqual(struct.unpack_from("<HHH", data), (0, 1, len(ICON_SIZES)))
+            for index, size in enumerate(ICON_SIZES):
+                width, height, _, _, planes, bpp, length, offset = struct.unpack_from(
+                    "<BBBBHHII", data, 6 + 16 * index)
+                self.assertEqual((width or 256, height or 256, planes, bpp),
+                                 (size, size, 1, 32))
+                self.assertEqual(data[offset:offset + 8], b"\x89PNG\r\n\x1a\n")
+                self.assertLessEqual(offset + length, len(data))
+            self.assertFalse(QIcon(str(path)).isNull())
+
+    def test_pc_power_tab_is_not_accessible_but_gpio_remains(self):
+        shell = self.window.dashboard
+        self.assertNotIn("pc", shell.nav)
+        self.assertNotIn("pc", shell.page_index)
+        palette = shell.create_command_palette()
+        palette.search.setText("Живлення ПК")
+        self.assertEqual(palette.results.count(), 0)
+        palette.close()
+        shell.show_page("pc")
+        self.assertIs(shell.device_settings.tabs.currentWidget(),
+                      shell.device_settings.gpio_dialog)
+        self.window.show()
+        self.app.processEvents()
+        self.assertTrue(shell.device_settings.gpio_dialog.pc_pin_card.isVisible())
+        self.assertFalse(any(button.isVisible() for button in shell.pc_buttons.values()))
+
     def test_manual_windows_update_can_repeat_after_startup(self):
         from types import SimpleNamespace
         from unittest.mock import patch
@@ -1854,6 +1896,8 @@ class DashboardSmokeTests(unittest.TestCase):
         readback(saved,1)
         self.assertTrue(panel.reboot_required)
         self.assertEqual(panel._saved,saved)
+        self.assertEqual(panel.pc_saved_pins.text(), "GPIO14 / GPIO13")
+        self.assertNotEqual(panel.pc_pwr_pin.text(), "GPIO14")
         self.assertTrue(shell.is_channel_available(8))  # active map unchanged
         self.assertTrue(shell.is_argb_available(6))
         shell.set_channel_mask(127,223)
@@ -1871,6 +1915,53 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertGreaterEqual(sensor.ds_gpio.findData(7),0)
         self.assertEqual(sensor.ds_gpio.findData(14),-1)
         self.assertGreaterEqual(sensor.ntc_gpio.findData(7),0)
+
+    def test_v62_pc_gpio_respects_confirmed_sensor_pins(self):
+        from unittest.mock import patch
+        shell = self.window.dashboard
+        panel = shell.device_settings.gpio_dialog
+        sensor = shell.hardware_sensor
+        with patch.object(self.window, "send", return_value=True) as sent:
+            shell.set_connected(True, "COM9")
+            panel.set_supported(True, n16r8=True, prototype=True, roles=True)
+            sensor.set_ds_supported(True)
+            sensor.set_ntc_supported(True)
+            # FAN8 and ARGB6 have already been released and rebooted.
+            for kind, values in (
+                ("PWM", "21 17 39 42 6 16 10 0"),
+                ("TACH", "47 11 40 2 5 15 9 0"),
+                ("ARGB", "48 18 41 1 4 0 8 12"),
+                ("PC", "0 0"),
+            ):
+                panel.handle_line(f"GPIO {kind} {values}")
+            panel.handle_line("GPIO_END REBOOT=0")
+            pwr, sense = panel.pc_pin_controls
+            self.assertTrue(pwr.model().item(pwr.findData(7)).isEnabled())
+            pwr.setCurrentIndex(pwr.findData(7))
+            sense.setCurrentIndex(sense.findData(13))
+            # Sensor readback arrives after the PC draft was made.
+            self.window.handle_line("DS18B20 PIN=7 PINS=0,7,13,14,38 ADC=0,7,13,14")
+            self.window.handle_line("NTC PIN=14 R25=10000 BETA=3950 RPULL=10000 MV=3300")
+            for box in (pwr, sense):
+                self.assertFalse(box.model().item(box.findData(7)).isEnabled())
+                self.assertFalse(box.model().item(box.findData(14)).isEnabled())
+            self.assertEqual(pwr.currentData(), 7)
+            sent.reset_mock()
+            panel.save()
+            sent.assert_not_called()
+            self.assertIn("DS18B20", panel.status.text())
+            # An unsaved selection in the sensor editor cannot release a pin.
+            sensor.ds_gpio.setCurrentIndex(sensor.ds_gpio.findData(0))
+            self.assertFalse(pwr.model().item(pwr.findData(7)).isEnabled())
+            # Only confirmed readback releases the occupied pin.
+            self.window.handle_line("DS18B20 PIN=0 PINS=0,7,13,38 ADC=0,7,13,14")
+            self.assertTrue(pwr.model().item(pwr.findData(7)).isEnabled())
+            self.assertFalse(pwr.model().item(pwr.findData(14)).isEnabled())
+            self.window.handle_line("NTC PIN=0 R25=10000 BETA=3950 RPULL=10000 MV=3300")
+            self.assertTrue(pwr.model().item(pwr.findData(14)).isEnabled())
+            shell.set_connected(False)
+            self.assertFalse(panel._sensor_pins)
+            self.assertEqual(panel.pc_saved_pins.text(), "—")
 
     def test_n16r8_gpio_factory_uses_active_rerouted_pinmap(self):
         from unittest.mock import patch
@@ -2756,12 +2847,14 @@ class DashboardSmokeTests(unittest.TestCase):
         from unittest.mock import patch
         shell = self.window.dashboard
         gpio = shell.device_settings.gpio_dialog
-        self.assertEqual(list(shell.nav), ["fans", "argb", "esp32", "pc"])
-        self.assertIn("pc", shell.page_index)
+        self.assertEqual(list(shell.nav), ["fans", "argb", "esp32"])
+        self.assertNotIn("pc", shell.page_index)
         self.window.show()
-        shell.show_page("pc")
+        shell.show_page("pc")  # legacy route opens GPIO, never power buttons
         self.app.processEvents()
-        self.assertFalse(hasattr(shell, "pc_gpio_button"))
+        self.assertEqual(shell.stack.currentIndex(), shell.page_index["esp32"])
+        self.assertIs(shell.device_settings.tabs.currentWidget(), gpio)
+        self.assertFalse(shell.pc_buttons["on"].isVisible())
         self.assertFalse(shell.pc_buttons["on"].isEnabled())
         shell.show_page("esp32")
         self.assertTrue(shell.device_settings.select_tab("gpio"))
@@ -3911,7 +4004,7 @@ class DashboardSmokeTests(unittest.TestCase):
 
     def test_navigation_and_existing_controls(self):
         shell = self.window.dashboard
-        self.assertEqual(shell.stack.count(), 5)
+        self.assertEqual(shell.stack.count(), 4)
         self.assertEqual(len(shell.fan_cards), 8)
         self.assertEqual(shell.page_index["fans"], shell.stack.currentIndex())
         shell.open_fan(6)

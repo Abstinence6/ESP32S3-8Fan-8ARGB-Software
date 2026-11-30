@@ -64,12 +64,11 @@ PAGES = (
     ("fans", "Охолодження", "Охолодження", ""),
     ("argb", "Підсвітка", "Підсвітка", ""),
     ("esp32", "Налаштування", "Налаштування", ""),
-    ("pc", "Живлення ПК", "Живлення ПК", ""),
     ("overview", "Головна", "Головна", ""),
     ("logs", "Консоль", "Консоль", ""),
 )
-VISIBLE_PAGES = frozenset(("fans", "argb", "esp32", "pc"))
-ADVANCED_PAGES = frozenset(("pc", "esp32"))
+VISIBLE_PAGES = frozenset(("fans", "argb", "esp32"))
+ADVANCED_PAGES = frozenset(("esp32",))
 
 # Modern Dashboard A8: a coherent palette with native Qt input behavior.
 # Theme changes are presentation-only and never write to the controller.
@@ -541,7 +540,7 @@ class DashboardShell(QWidget):
         self._create_sensor_pages(sensors_box)
         self._create_argb(rgb_box, scenes)
         if features.PC_POWER:
-            self._create_pc(pc_box)
+            self._retain_hidden_pc_controls(pc_box)
         else:
             pc_box.hide()
         self._create_device_settings()
@@ -564,7 +563,7 @@ class DashboardShell(QWidget):
         )
         self._shortcuts: list[QShortcut] = []
         for index, (key, _caption, _title, _hint) in enumerate(PAGES, 1):
-            if key not in VISIBLE_PAGES or (key == "pc" and not features.PC_POWER):
+            if key not in VISIBLE_PAGES:
                 continue
             shortcut = QShortcut(QKeySequence(f"Ctrl+{index}"), self)
             shortcut.activated.connect(lambda selected=key: self.show_page(selected))
@@ -597,8 +596,6 @@ class DashboardShell(QWidget):
         layout.addWidget(_label("Enter — перейти  ·  Esc — закрити  ·  Ctrl+1…9 — розділи", "minor"))
         choices = []
         for key, caption, _title, hint in PAGES:
-            if key == "pc" and not features.PC_POWER:
-                continue
             choices.append((caption, hint, lambda destination=key: self.show_page(destination)))
         for channel in range(1, 9):
             if not self.is_channel_installed(channel):
@@ -707,7 +704,7 @@ class DashboardShell(QWidget):
         advanced.setContentsMargins(0, 0, 0, 0)
         advanced.setSpacing(4)
         for index, (key, caption, title, _hint) in enumerate(PAGES, 1):
-            if key not in VISIBLE_PAGES or (key == "pc" and not features.PC_POWER):
+            if key not in VISIBLE_PAGES:
                 continue
             button = QPushButton(caption)
             button.setProperty("role", "nav")
@@ -857,10 +854,6 @@ class DashboardShell(QWidget):
                 (self.sensor_manager.force_scan_button,"refresh"),(self.sensor_manager.install_helper_button,"service"),
                 (self.sensor_manager.remove_helper_button,"trash"),(self.console_clear_button,"trash"),
             ]
-            if features.PC_POWER:
-                buttons.extend(((self.pc_refresh_button,"refresh"),
-                    (self.pc_buttons["on"],"check"),(self.pc_buttons["off"],"off"),
-                    (self.pc_buttons["force"],"off")))
             buttons.append((panel.gpio_dialog.pc_pin_refresh,"refresh"))
             ota=self.maintenance_panel.ota_dialog
             buttons.extend(((ota.pair_button,"usb"),(ota.disable_button,"off"),(ota.probe_button,"refresh"),
@@ -2882,26 +2875,10 @@ class DashboardShell(QWidget):
             self.fan_cards[channel]["rotor"].set_strip_preview(shown, animated=len(colors) > 1)
         self._refresh_zone_previews()
 
-    def _create_pc(self, pc_box: QGroupBox) -> None:
-        page, layout = self._content(
-            "Живлення ПК",
-            "Керування апаратною кнопкою ввімкнення. Потрібні окремі безпечні GPIO.",
-        )
-        status_card = QFrame()
-        status_card.setObjectName("quietCard")
-        top = QVBoxLayout(status_card)
-        top.setContentsMargins(19, 16, 19, 16)
-        top.addWidget(_label("ПОТОЧНИЙ СТАН", "minor"))
-        self.pc_state_detail = _label("Невідомо", "bigNumber")
-        top.addWidget(self.pc_state_detail)
-        top.addWidget(_label(
-            "PC Power працює лише за наявності перевіреного датчика стану "
-            "і ввімкненої функції в прошивці.", "minor", True,
-        ))
-        layout.addWidget(status_card)
-        pc_box.setTitle("Керування")
-        pc_box.setMinimumHeight(110)
-        layout.addWidget(pc_box)
+    def _retain_hidden_pc_controls(self, pc_box: QGroupBox) -> None:
+        """Retain internal serial compatibility; daily power control is MQTT."""
+        pc_box.setParent(self)
+        pc_box.hide()
         for i in range(pc_box.layout().count()):
             control = pc_box.layout().itemAt(i).widget()
             if isinstance(control, QPushButton):
@@ -2912,21 +2889,8 @@ class DashboardShell(QWidget):
                 }.get(control.text())
                 if command:
                     self.pc_buttons[command] = control
-                    if command == "force":
-                        control.setProperty("role", "danger")
                 elif control.text() == "Оновити стан":
                     self.pc_refresh_button = control
-        warn = QFrame()
-        warn.setObjectName("quietCard")
-        wlay = QVBoxLayout(warn)
-        wlay.setContentsMargins(17, 12, 17, 12)
-        wlay.addWidget(_label(
-            "Утримання Power 6 секунд вимикає комп'ютер примусово "
-            "та може спричинити втрату незбережених даних.", "minor", True,
-        ))
-        layout.addWidget(warn)
-        layout.addStretch(1)
-        self._add_page("pc", page)
 
     def _service_group(self, title: str, *rows: QLayout) -> QGroupBox:
         group = QGroupBox(title)
@@ -3165,7 +3129,11 @@ class DashboardShell(QWidget):
         self._add_page("logs", page)
 
     def show_page(self, key: str) -> None:
-        if key == "logs":
+        if key == "pc":
+            # Old callers can still reach the GPIO setup, not power actions.
+            key = "esp32"
+            self.device_settings.select_tab("gpio")
+        elif key == "logs":
             key = "esp32"
             self.device_settings.select_tab("console")
         elif key in ("service", "sensors"):
@@ -3714,7 +3682,7 @@ class DashboardShell(QWidget):
             "unknown": "Стан невідомий",
             "disabled": "Функцію вимкнено",
         }.get(self.current_pc_state, "Стан невідомий")
-        self.pc_state_detail.setText(name + (" · натискання" if self.current_pc_busy else ""))
+        self.controller.pc_power_status.setText(name + (" · натискання" if self.current_pc_busy else ""))
         self.summary_pc.setText(name)
         self._update_pc_buttons()
 

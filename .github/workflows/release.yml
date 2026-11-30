@@ -147,8 +147,10 @@ jobs:
         run: ./pc_app/prepare_nwinfo.ps1 -OutputDirectory dist/nwinfo
       - name: Build protected sensor helper payload
         run: python -m PyInstaller --clean --noconfirm --onedir --windowed --paths pc_app --add-data "dist/nwinfo;nwinfo" --name SensorHelper pc_app/sensor_helper_entry.py
+      - name: Render application icon
+        run: python pc_app/app_icon.py dist/fanargb.ico
       - name: Build standalone Windows EXE
-        run: python -m PyInstaller --clean --noconfirm --windowed --onefile --paths pc_app --add-data "dist/nwinfo;nwinfo" --add-data "dist/SensorHelper;SensorHelper" --collect-all esptool --name FanARGBControl pc_app/main.py
+        run: python -m PyInstaller --icon dist/fanargb.ico --add-data "pc_app/assets/fanargb.svg;assets" --clean --noconfirm --windowed --onefile --paths pc_app --add-data "dist/nwinfo;nwinfo" --add-data "dist/SensorHelper;SensorHelper" --collect-all esptool --name FanARGBControl pc_app/main.py
       - name: Verify bundled modules and NWinfo
         run: python pc_app/verify_windows_bundle.py dist/FanARGBControl.exe dist/SensorHelper
       - name: Package Windows release
