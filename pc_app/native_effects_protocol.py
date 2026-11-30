@@ -2,7 +2,8 @@
 from __future__ import annotations
 from dataclasses import dataclass
 
-MODES = ("Gradient", "Wave", "Breathe", "Chase", "Comet", "Scanner", "Rainbow drift", "Plasma", "Fire", "Sparkle", "Rain", "Gradient flow", "Ripple", "Starfield", "Color wipe", "Lava", "Aurora", "Noise")
+MODES = ("Gradient", "Wave", "Breathe", "Chase", "Comet", "Scanner", "Rainbow drift", "Plasma", "Fire", "Sparkle", "Rain", "Gradient flow", "Ripple", "Starfield", "Color wipe", "Lava", "Aurora", "Noise",
+         "Dual comet", "Collision", "Pulse train", "Color bands", "Theater chase", "Twinkle fade", "Fireflies", "Meteor shower", "Ocean", "Neon trail", "Color shift", "Interference")
 
 @dataclass(frozen=True)
 class EffectState:

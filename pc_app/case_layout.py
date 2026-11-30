@@ -16,7 +16,8 @@ LAYOUTS = ("Послідовно", "Паралельно", "Зсув фази", 
            "Група · рівні кроки", "Група · чергування кілець", "Група · від центру",
            "Простір · горизонталь", "Простір · вертикаль", "Простір · діагональ ↘",
            "Простір · діагональ ↙", "Простір · радіальна хвиля",
-           "Простір · обертання", "Простір · ромб", "Простір · 2D сітка")
+           "Простір · обертання", "Простір · ромб", "Простір · 2D сітка",
+           "Простір · спіраль", "Простір · хрест", "Простір · хвиля з кута", "Простір · шахове поле", "Простір · орбіта", "Простір · обертальна площина")
 FIRST_SPATIAL = 11
 MAX_LAYOUT = len(LAYOUTS)-1
 # Ready-made combinations; effect ID is 1-based, layout ID is 0-based.
@@ -38,6 +39,30 @@ GROUP_PRESETS = (
     ("Простір · 2D плазма",18,8),
     ("Простір · вертикальний дощ",12,11),
     ("Група · хвиля по ланцюгу",0,2),
+    ("Група · подвійна комета",0,19),
+    ("Група · зустрічні промені",0,20),
+    ("Група · потяг імпульсів",8,21),
+    ("Група · кольорові смуги",2,22),
+    ("Група · театральний біг",0,23),
+    ("Група · плавне мерехтіння",1,24),
+    ("Група · світлячки",0,25),
+    ("Група · метеорний дощ",0,26),
+    ("Група · океан",2,27),
+    ("Група · неоновий шлейф",8,28),
+    ("Група · зміна кольору",1,29),
+    ("Група · інтерференція",0,30),
+    ("Простір · спіральна веселка",19,7),
+    ("Простір · спіральні комети",19,19),
+    ("Простір · неоновий хрест",20,28),
+    ("Простір · імпульси з кута",21,21),
+    ("Простір · шахові смуги",22,22),
+    ("Простір · орбітальний градієнт",23,1),
+    ("Простір · обертальні смуги",24,22),
+    ("Простір · обертальна хвиля",24,2),
+    ("Простір · вертикальні метеори",12,26),
+    ("Простір · зустрічні промені",11,20),
+    ("Простір · радіальна інтерференція",15,30),
+    ("Простір · світлячки на сітці",18,25),
 )
 KEY = "caseLayoutV1"
 INSTALLED_KEY = "installedChannelMaskV1"
@@ -181,7 +206,7 @@ def parse_group(line):
         parse_group_geometry(line)
     return slot,validate_group(group),angles,_int(int(fields["ACTIVE"]),0,255)
 
-def spatial_index(layout,x,y):
+def spatial_index(layout,x,y,cs=1.0,sn=0.0):
     """Shared projection of an absolute case point to a 0..255 field."""
     dx,dy=x-CASE_W/2,y-CASE_H/2
     if layout==11:u=x/CASE_W
@@ -194,6 +219,15 @@ def spatial_index(layout,x,y):
     elif layout==18:
         a,b=x*3/CASE_W,y*3/CASE_H
         u=(1-abs(2*(a%1)-1))*(1-abs(2*(b%1)-1))
+    elif layout==19:
+        u=(math.atan2(dx,-dy)/math.tau+1.5*math.hypot(dx,dy)/math.hypot(CASE_W/2,CASE_H/2))%1
+    elif layout==20:u=min(abs(dx)/(CASE_W/2),abs(dy)/(CASE_H/2))
+    elif layout==21:u=math.hypot(x,y)/math.hypot(CASE_W,CASE_H)
+    elif layout==22:u=(int(x*4/CASE_W)+int(y*4/CASE_H))%2
+    elif layout==23:
+        u=math.hypot(dx-CASE_W/2*.65*cs,dy-CASE_H/2*.65*sn)/(1.65*math.hypot(CASE_W/2,CASE_H/2))
+    elif layout==24:
+        u=.5+(dx*cs+dy*sn)/(2*math.hypot(CASE_W/2,CASE_H/2))
     else:raise ValueError("Invalid spatial layout")
     return int(max(0,min(1,u))*255+.5)
 
@@ -206,9 +240,9 @@ def ring_index(layout,index,count):
     return p
 
 
-def spatial_led_index(layout,center,pixel,count):
+def spatial_led_index(layout,center,pixel,count,cs=1.0,sn=0.0):
     a=math.tau*pixel/count
-    return spatial_index(layout,center[0]+24*math.sin(a),center[1]-24*math.cos(a))
+    return spatial_index(layout,center[0]+24*math.sin(a),center[1]-24*math.cos(a),cs,sn)
 
 
 def preview_group(group, positions, counts, seconds):
@@ -230,11 +264,14 @@ def preview_group(group, positions, counts, seconds):
         if layout>=FIRST_SPATIAL:
             validate_geometry([list(p[:2]) for p in positions])
         raw=render_native_field(mode,seconds,g["primary"],g["secondary"],g["bright"],g["speed"])
+        tick=((int(seconds*1000)&0xffffffff)//40)*g["speed"]
+        angle=math.tau*(tick%1024)/1024*(-1 if g["direction"] else 1) if layout>=23 else 0
+        cs,sn=math.cos(angle),math.sin(angle)
         result={}
         for index,(c,n) in enumerate(zip(ch,sizes)):
             pixels=[]
             for i in range(12):
-                pos=(spatial_led_index(layout,positions[c-1],i*n//12,n)
+                pos=(spatial_led_index(layout,positions[c-1],i*n//12,n,cs,sn)
                      if layout>=FIRST_SPATIAL else ring_index(layout,index,len(ch)))
                 if g["direction"]:pos=255-pos
                 pixels.append(tuple(raw[pos*3:pos*3+3]))

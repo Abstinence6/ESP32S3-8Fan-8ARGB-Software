@@ -10,6 +10,22 @@ class ArgbPatterns(unittest.TestCase):
                 self.assertEqual(len(frame), 75)
                 self.assertLessEqual(max(frame), 64)
 
+    def test_extended_patterns_are_deterministic_and_animated(self):
+        from pc_app.argb_effects import render_native_field
+        from pc_app.native_effects_protocol import MODES as NATIVE_MODES
+        self.assertEqual(len(NATIVE_MODES),30)
+        for mode in NATIVE_MODES[18:]:
+            with self.subTest(mode=mode):
+                frames=[render_native_field(mode,t,(255,0,0),(0,0,255),255,5)
+                        for t in (0,.4,1.6,4,8)]
+                self.assertGreater(len(set(frames)),1)
+                self.assertEqual(frames[0],render_native_field(mode,0,(255,0,0),(0,0,255),255,5))
+                self.assertEqual(render_native_field(mode,0,(255,0,0),(0,0,255),0,5),bytes(768))
+                for count in (1,24,170,1808):
+                    frame=render_effect(mode,count,1.6,(255,0,0),(0,0,255),64,virtual=True)
+                    self.assertEqual(len(frame),3*count)
+                    self.assertLessEqual(max(frame),64)
+
     def test_brightness_zero_is_black(self):
         self.assertEqual(render_effect("Wave", 4, 9, (255,255,255), (200,200,200), 0),
                          bytes(12))

@@ -28,6 +28,10 @@ def render_effect(
         raise ValueError("Invalid speed")
     if not math.isfinite(seconds):
         raise ValueError("Invalid timestamp")
+    if mode in NATIVE_MODES[18:]:
+        # Use the same fixed-point sampler as firmware for the new patterns.
+        # Desktop speed is continuous; multiplying time preserves its range.
+        return render_native_field(mode, seconds*speed, primary, secondary, brightness, 5, count=count)
     out = bytearray()
     for i in range(count):
         pos = i / max(1, count - 1)
@@ -73,13 +77,14 @@ def render_effect(
     return bytes(out)
 
 
-def render_native_field(mode, seconds, primary, secondary, brightness, speed):
+def render_native_field(mode, seconds, primary, secondary, brightness, speed, *, count=256):
     """256-position field matching ArgbEffects.h integer pattern sampling.
 
     Used by the geometry-aware previews. Time origins are independent, and
     real hardware may apply a power limit, crossfade or warning overlay.
     """
     if (mode not in NATIVE_MODES or not math.isfinite(seconds) or
+            type(count) is not int or not 1<=count<=1808 or
             type(speed) is not int or not 1<=speed<=10 or not 0<=brightness<=255):
         raise ValueError("Invalid native field")
     if any(len(c)!=3 or any(type(v) is not int or not 0<=v<=255 for v in c)
@@ -95,44 +100,78 @@ def render_native_field(mode, seconds, primary, secondary, brightness, speed):
         x ^= x>>16
         return x&255
     tick=((int(seconds*1000)&0xffffffff)//40)*speed
-    head=tick//3%256
-    width=256//6
+    head=tick//3%count
+    width=max(1,count//6)
     out=bytearray()
-    for p in range(256):
-        phase=(tick+p)&255
+    for pos in range(count):
+        p=pos*255//max(1,count-1)
+        phase=(tick+pos*256//count)&255
         wave=triangle(phase)
         mix,intensity=p,255
         if mode=="Wave":mix=wave
         elif mode=="Breathe":intensity=24+triangle(tick)*231//255
         elif mode=="Chase":
-            d=abs(p-head);d=min(d,256-d)
+            d=abs(pos-head);d=min(d,count-d)
             mix=0;intensity=0 if d>=width else 255-d*255//width
         elif mode=="Comet":
-            d=(head+256-p)%256
+            d=(head+count-pos)%count
             mix=255 if d>=width else d*255//width
             intensity=0 if d>=width else 255-d*255//width
         elif mode=="Scanner":
-            d=abs(p-triangle(tick)*255//255)
+            d=abs(pos-triangle(tick)*(count-1)//255)
             mix=0;intensity=0 if d>=width else 255-d*255//width
         elif mode=="Rainbow drift":
             out.extend(triangle(phase+k*85)*brightness//255 for k in range(3))
             continue
         elif mode=="Plasma":mix=(wave+triangle(tick//2+p*3))//2
         elif mode=="Fire":
-            mix=(wave+noise(p+tick//5*4099))//2;intensity=120+mix*135//255
+            mix=(wave+noise(pos+tick//5*4099))//2;intensity=120+mix*135//255
         elif mode=="Sparkle":
-            mix=noise(p+tick//8*4099);intensity=255 if mix>225 else 22
+            mix=noise(pos+tick//8*4099);intensity=255 if mix>225 else 22
         elif mode=="Rain":
             mix=0;intensity=220 if triangle(p*7-tick*3)>195 else 20
         elif mode=="Gradient flow":mix=triangle(p+tick)
         elif mode=="Ripple":mix=triangle(abs(p-128)*4-tick)
         elif mode=="Starfield":
-            mix=noise(p+tick//18*2053);intensity=255 if mix>244 else 8
+            mix=noise(pos+tick//18*2053);intensity=255 if mix>244 else 8
         elif mode=="Color wipe":mix=0 if p<triangle(tick) else 255
         elif mode=="Lava":mix=triangle(p*2+tick//2+wave//3)
         elif mode=="Aurora":
             mix=wave;intensity=90+triangle(p*2-tick//3)*165//255
-        elif mode=="Noise":mix=noise(p//3+tick//12*4099)
+        elif mode=="Noise":mix=noise(pos//3+tick//12*4099)
+        elif mode=="Dual comet":
+            tail=(tick-p)&255;d=tail&127
+            mix=255 if tail&128 else 0;intensity=255-d*247//42 if d<42 else 8
+        elif mode=="Collision":
+            a=triangle(tick)//2;b=255-a
+            da,db=abs(p-a),abs(p-b);d=min(da,db)
+            mix=0 if da<=db else 255;intensity=255-d*247//32 if d<32 else 8
+        elif mode=="Pulse train":
+            w=triangle(p*3-tick);mix=triangle(p+tick//4);intensity=16+w*w*239//65025
+        elif mode=="Color bands":
+            mix=255 if triangle(p*3-tick)>=128 else 0
+        elif mode=="Theater chase":
+            lit=(pos+tick//8)%3==0
+            mix,intensity=(0,255) if lit else (255,12)
+        elif mode=="Twinkle fade":
+            epoch=tick//64;mix=noise(pos+epoch*2053)
+            intensity=12+triangle((tick%64)*4)*243//255 if noise(pos+epoch*4099)<64 else 8
+        elif mode=="Fireflies":
+            h=noise(pos+1337);w=triangle(h+tick//2)
+            mix=h*3&255;intensity=8+w*w*247//65025 if h<80 else 8
+        elif mode=="Meteor shower":
+            d=((tick*2-p)&255)%85
+            mix=d*255//32 if d<32 else 255;intensity=255-d*247//32 if d<32 else 8
+        elif mode=="Ocean":
+            mix=(wave+triangle(p*2+tick//2))//2;intensity=80+triangle(p-tick//3)*175//255
+        elif mode=="Neon trail":
+            z=(p-tick)&255;d=min(z,256-z)
+            mix=triangle(p+tick//2);intensity=255 if d<12 else 12+(64-d)*160//52 if d<64 else 12
+        elif mode=="Color shift":
+            mix=triangle(tick//2)
+        elif mode=="Interference":
+            a,b=triangle(p*2+tick),triangle(p*3-tick)
+            mix=abs(a-b);intensity=32+a*b*223//65025
         for a,b in zip(primary,secondary):
             raw=((a*(255-mix)+b*mix+127)//255)*intensity//255
             out.append(raw*brightness//255)

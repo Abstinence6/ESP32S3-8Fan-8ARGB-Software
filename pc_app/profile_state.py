@@ -427,6 +427,8 @@ def rgb_plan(current,desired,targets,cap):
         if not cap.get("groups"):raise ValueError("Потрібна прошивка з FXGROUP")
         if new and new["config"]["layout"]>cap.get("group_layout_max",7):
             raise ValueError("Потрібна прошивка з FXLAYOUT")
+        if new and new["config"]["mode"]>cap.get("fxmax",18):
+            raise ValueError("Потрібна прошивка з новішим FXMAX")
         changed.append((i,old,new))
         merged["groups"][i-1]=copy.deepcopy(new)
     # Disable old boot memberships before starting different groups.

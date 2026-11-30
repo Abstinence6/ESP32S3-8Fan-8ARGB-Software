@@ -3203,6 +3203,34 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertTrue(panel.manual_effect_panel.isHidden())
             send.assert_not_called()
 
+    def test_new_group_pattern_and_layout_are_capability_gated(self):
+        from unittest.mock import patch
+        from case_layout import GROUP_PRESETS
+        panel=self.window.dashboard.case_layout
+        panel.edit_group(1)
+        with patch.object(self.window,"send",return_value=True) as send:
+            panel.select_fan(1)
+            if 1 not in panel._channels():panel._toggle_member()
+            self.window.port=object()
+            try:
+                panel._select_preset(next(i for i,(_,l,m) in enumerate(GROUP_PRESETS,1) if (l,m)==(0,30)))
+                panel.set_supported(True,24,18)
+                self.assertFalse(panel.apply.isEnabled())
+                panel._apply(False)
+                send.assert_not_called()
+                panel._select_preset(next(i for i,(_,l,m) in enumerate(GROUP_PRESETS,1) if (l,m)==(24,22)))
+                panel.set_supported(True,18,30)
+                self.assertFalse(panel.apply.isEnabled())
+                panel._apply(False)
+                send.assert_not_called()
+                panel.set_supported(True,24,30)
+                self.assertTrue(panel.apply.isEnabled())
+                panel._apply(False)
+                self.assertTrue(send.call_args.args[0].startswith("FXGROUP SET 1 24 "))
+            finally:
+                self.window.port=None
+                panel.set_supported(False)
+
     def test_spatial_group_presets_and_coordinate_verification(self):
         from unittest.mock import patch
         from case_layout import GROUP_PRESETS

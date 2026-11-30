@@ -1,7 +1,7 @@
 # Native ESP32 ARGB effects
 
 Firmware runs heap-free RGB24 patterns directly on ESP32-S3:
-1=Gradient, 2=Wave, 3=Breathe, 4=Chase.
+1=Gradient, 2=Wave, 3=Breathe, 4=Chase. IDs 5–18 remain unchanged. New IDs 19–30: 19=Dual comet, 20=Collision, 21=Pulse train, 22=Color bands, 23=Theater chase, 24=Twinkle fade, 25=Fireflies, 26=Meteor shower, 27=Ocean, 28=Neon trail, 29=Color shift, 30=Interference. The controller advertises FXMAX=30.
 Every zone has two RGB colors, speed 1..10, brightness 0..255 and
 direction 0/1. Render jobs stay bounded, using the existing per-channel
 pixel buffers, one-strip-per-visit scheduler and global current estimator.

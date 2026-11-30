@@ -395,6 +395,7 @@ class CaseLayoutPanel(QWidget):
         self.controller=controller
         self.supported=False
         self.max_layout=7
+        self.max_pattern=4
         self.identify_supported=False
         self._identify_channel=None
         self._identify_started=None
@@ -1231,9 +1232,10 @@ class CaseLayoutPanel(QWidget):
         self._draw_links()
         self._update_inspector()
 
-    def set_supported(self,value,max_layout=7):
+    def set_supported(self,value,max_layout=7,max_pattern=18):
         self.supported=value
         self.max_layout=max(7,min(MAX_LAYOUT,int(max_layout))) if value else 7
+        self.max_pattern=max(4,min(len(MODES),int(max_pattern))) if value else 4
         if not value:
             self.pending=None
             self.active_masks.clear()
@@ -1309,8 +1311,9 @@ class CaseLayoutPanel(QWidget):
 
     def _buttons(self):
         ready=self.supported and self.pending is None and bool(self.controller.port)
-        layout=self._current()["layout"]
-        supported=layout<=self.max_layout
+        group=self._current()
+        layout=group["layout"]
+        supported=layout<=self.max_layout and group["mode"]<=self.max_pattern
         self.gap.setEnabled(layout<8)
         self.gap.setVisible(layout<8)
         self.gap_label.setVisible(layout<8)
@@ -1321,7 +1324,7 @@ class CaseLayoutPanel(QWidget):
         else:
             detail="Груповий · порядок каналів"
         if not supported:
-            detail+=(" " if detail else "")+"Потрібна прошивка з FXLAYOUT; доступний локальний preview."
+            detail+=(" " if detail else "")+"Потрібна новіша прошивка · доступний локальний preview."
         self.geometry_hint.setText(detail)
         self.geometry_hint.setVisible(bool(detail))
         for b in (self.apply,self.save):b.setEnabled(ready and supported and bool(self._visible_channels()))
@@ -1342,8 +1345,9 @@ class CaseLayoutPanel(QWidget):
     def _apply(self,persist):
         if not self.supported or self.pending is not None or not self.controller.port:return
         self._changed()
-        if self._current()["layout"]>self.max_layout:
-            self.status.setText("Потрібна нова прошивка з FXLAYOUT");return
+        group=self._current()
+        if group["layout"]>self.max_layout or group["mode"]>self.max_pattern:
+            self.status.setText("Потрібна новіша прошивка для цього ефекту");return
         try: cmd=group_command(self.slot,self._effective_group(),self.data["positions"],self.mask)
         except ValueError as exc:self.status.setText(str(exc));return
         shell=self.controller.dashboard

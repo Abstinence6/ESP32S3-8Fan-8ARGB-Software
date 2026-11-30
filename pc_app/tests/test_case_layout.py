@@ -96,10 +96,33 @@ class CaseLayoutTests(unittest.TestCase):
     def test_extended_group_mappings_and_all_spatial_modes(self):
         d=loads("");g=d["groups"][0]
         g.update(channels=[1,2,3],mode=1,bright=255,primary=[0,0,0],secondary=[255,0,0])
-        for layout in range(8,19):
+        from pc_app.case_layout import MAX_LAYOUT
+        for layout in range(8,MAX_LAYOUT+1):
             g["layout"]=layout
             frames=preview_group(g,d["positions"],[30]*8,2.0)
             self.assertEqual(set(frames),{1,2,3})
             self.assertTrue(all(len(row)==12 for row in frames.values()))
             if layout<11:
                 self.assertTrue(all(len(set(row))==1 for row in frames.values()))
+
+    def test_expanded_catalog_and_moving_fields(self):
+        from pc_app.case_layout import GROUP_PRESETS, MAX_LAYOUT, MODES, spatial_index
+        self.assertEqual((len(GROUP_PRESETS), MAX_LAYOUT, len(MODES)), (41,24,30))
+        self.assertEqual(len({(l,m) for _,l,m in GROUP_PRESETS}), len(GROUP_PRESETS))
+        d=loads("");g=d["groups"][0]
+        g.update(channels=[1,2,3],bright=255,primary=[255,0,0],secondary=[0,0,255])
+        for name,layout,mode in GROUP_PRESETS:
+            with self.subTest(preset=name):
+                g.update(layout=layout,mode=mode)
+                frames=preview_group(g,d["positions"],[30]*8,1.6)
+                self.assertEqual(set(frames),{1,2,3})
+                self.assertTrue(all(len(row)==12 for row in frames.values()))
+                self.assertLessEqual(len(group_command(1,g,d["positions"])),256)
+        for layout in (23,24):
+            g.update(layout=layout,mode=1)
+            start=preview_group(g,d["positions"],[30]*8,0)
+            moved=preview_group(g,d["positions"],[30]*8,10.24/3) # quarter-turn is 256 ticks
+            self.assertNotEqual(start,moved)
+            g["channels"].reverse()
+            self.assertEqual(moved,preview_group(g,d["positions"],[30]*8,10.24/3))
+            self.assertNotEqual(spatial_index(layout,100,200,1,0),spatial_index(layout,100,200,0,1))

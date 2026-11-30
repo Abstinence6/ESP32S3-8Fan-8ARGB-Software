@@ -78,6 +78,20 @@ class ProfileStateTests(unittest.TestCase):
         w.feed(wire+" XY="+",".join(str(v) for p in xy for v in p))
         self.assertEqual(w.values["group",1]["geometry"],xy)
 
+    def test_new_group_pattern_requires_firmware_fxmax(self):
+        import copy
+        w=Readbacks()
+        w.feed("ARGBZONE CH=1 MODE=1 BRIGHT=64 LEDS=24 GROUP=0 RGB=20,30,40")
+        now=snapshot_rgb(w,[1],{"kind":"none"},[""]*8,False,["G"]*8,False,False,False)
+        want=copy.deepcopy(now)
+        group=default_group();group.update(channels=[1],mode=30)
+        want["groups"][0]=dict(name="Interference",config=group,angles=[0]*8,active=1)
+        want["channels"][0]={"mode":"group","brightness":64,"group":1}
+        with self.assertRaises(ValueError):rgb_plan(now,want,[1],dict(groups=True,fxmax=18))
+        ops,merged=rgb_plan(now,want,[1],dict(groups=True,fxmax=30))
+        self.assertTrue(ops[0][0].startswith("FXGROUP SET 1 "))
+        self.assertTrue(profile_matches("rgb",want,merged,[1]))
+
     def test_no_inferred_solid_color_or_missing_channel(self):
         w=Readbacks();w.feed("ARGBZONE CH=1 MODE=1 BRIGHT=64 LEDS=24")
         with self.assertRaises(ValueError):
