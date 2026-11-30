@@ -1353,6 +1353,7 @@ class FanArgbWindow(QMainWindow):
                         int(fields.get("ARGBMASK", channel_mask)))
                 serial_version = int(fields.get("SERIAL", 5))
                 self.dashboard.device_settings.set_fallback_supported(fields.get("FALLBACK_CH") == "1")
+                self.dashboard.device_settings.set_fan_floor_supported(fields.get("FAN_FLOOR") == "1")
                 self.dashboard.device_settings.set_version(version, serial_version)
                 self.dashboard.device_settings.set_fan_pwm_supported(
                     fields.get("FAN_PWM_NVS") == "1"

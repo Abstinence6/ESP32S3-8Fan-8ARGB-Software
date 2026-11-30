@@ -521,6 +521,7 @@ class DeviceSettingsPanel(QWidget):
         self._output_hardware=0
         self._argb_output_hardware=0
         self.fallback_supported=False
+        self.fan_floor_supported=False
         self.rgb_channel_page=QWidget()
         rgb_layout=QVBoxLayout(self.rgb_channel_page)
         rgb_layout.setContentsMargins(12,12,12,12)
@@ -585,8 +586,8 @@ class DeviceSettingsPanel(QWidget):
             grid.setContentsMargins(2,2,2,2)
             grid.setHorizontalSpacing(5)
             grid.setVerticalSpacing(4)
-            keys=("type","ppr","crit","stall","fallback") if kind=="FAN" else ("leds","reverse","brightness")
-            labels=("Тип FAN","TACH PPR","Критична °C","Поріг TACH RPM","Резерв %") if kind=="FAN" else ("LED, шт.","Реверс","Яскравість, %")
+            keys=("type","ppr","crit","stall","pwm_start","pwm_run","fallback") if kind=="FAN" else ("leds","reverse","brightness")
+            labels=("Тип FAN","TACH PPR","Критична °C","Поріг TACH RPM","Пуск PWM, %","Мін. PWM, %","Резерв %") if kind=="FAN" else ("LED, шт.","Реверс","Яскравість, %")
             state_col=3+len(keys)
             state_labels=("Стан / PID","Вихід") if kind=="FAN" else ("Стан виходу","Керування")
             for col,caption in enumerate(("Канал","Назва","Видимість",*labels,*state_labels)):
@@ -634,8 +635,13 @@ class DeviceSettingsPanel(QWidget):
                     else:
                         editor=QSpinBox()
                         lo,hi,default={"ppr":(1,12,2),"crit":(40,120,90),
-                            "stall":(0,3000,0),"leds":(1,170,30),"fallback":(0,100,100)}[key]
+                            "stall":(0,3000,0),"leds":(1,170,30),"fallback":(0,100,100),
+                            "pwm_start":(-1,100,-1),"pwm_run":(-1,100,-1)}[key]
                         editor.setRange(lo,hi);editor.setValue(default)
+                        if key in ("pwm_start","pwm_run"):
+                            editor.setSpecialValueText("Авто")
+                            editor.setSuffix("%")
+                            editor.setToolTip("Потрібна прошивка з FAN_FLOOR=1.")
                         if key=="fallback":
                             editor.setSuffix("%")
                             editor.setToolTip("Індивідуальний резерв 0–100%. Захист ESP32 може підвищити фактичний PWM.")
@@ -820,14 +826,15 @@ class DeviceSettingsPanel(QWidget):
         frequency.addWidget(self.fan_pwm_refresh)
         self.fan_pwm_save.setProperty("role","primary")
         frequency.addWidget(self.fan_pwm_save)
-        grid.addLayout(frequency,9,2,1,8)
+        columns=grid.columnCount()
+        grid.addLayout(frequency,9,2,1,columns-2)
         frequency_status=QVBoxLayout()
         frequency_status.setSpacing(2)
         for widget in (self.fan_pwm_current,self.fan_pwm_status):
             widget.setWordWrap(True)
             widget.setMinimumWidth(0)
             frequency_status.addWidget(widget)
-        grid.addLayout(frequency_status,10,0,2,10)
+        grid.addLayout(frequency_status,10,0,2,columns)
         self.channel_table_scrolls["FAN"].fit_rows()
 
     def set_fallback_supported(self, enabled: bool) -> None:
@@ -841,8 +848,20 @@ class DeviceSettingsPanel(QWidget):
                 if enabled else "Для індивідуального резерву потрібна прошивка з FALLBACK_CH=1.")
         self._update_channel_row_buttons()
 
+    def set_fan_floor_supported(self,enabled: bool) -> None:
+        self.fan_floor_supported=bool(enabled)
+        for ch,row in self.channel_rows["FAN"].items():
+            for key in ("pwm_start","pwm_run"):
+                if not enabled:self._fan_snapshot.get(ch,{}).pop(key,None)
+                row[key].setToolTip(("0–100% або Авто (за калібруванням, якщо воно є). "
+                    "Пусковий PWM має бути не нижчим за мінімальний хід. "
+                    "Працює без TACH; нульовий запит дозволяє зупинку.") if enabled
+                    else "Для ручних порогів потрібна прошивка з FAN_FLOOR=1.")
+        self._update_channel_row_buttons()
+
     def _row_keys(self,kind,row):
-        return tuple(k for k in row if k!="fallback" or self.fallback_supported)
+        return tuple(k for k in row if (k!="fallback" or self.fallback_supported)
+                     and (k not in ("pwm_start","pwm_run") or self.fan_floor_supported))
 
     def _hardware_for(self, kind):
         return self._argb_output_hardware if kind == "ARGB" else self._output_hardware
@@ -1076,6 +1095,9 @@ class DeviceSettingsPanel(QWidget):
             if not self._hardware_for(kind)&(1<<(ch-1)) or not all(key in old for key in keys):
                 continue
             values={key:self._row_value(row[key],key) for key in keys}
+            if kind=="FAN" and "pwm_start" in values and values["pwm_start"]>=0 and values["pwm_run"]>=0 and values["pwm_start"]<values["pwm_run"]:
+                self.channel_batch_status[kind].setText(f"FAN {ch:02d}: пусковий PWM не може бути нижчим за мінімальний PWM.")
+                return
             if any(old[k]!=v for k,v in values.items()):
                 pending.append((ch,values))
                 if kind=="FAN" and values["type"]!=old["type"]:changed_types.append(ch)
@@ -1103,6 +1125,9 @@ class DeviceSettingsPanel(QWidget):
                               v["fallback"]!=snapshots[ch].get("fallback") for ch,v in pending):
             warning += (" Резерв нижче 100% може знизити охолодження при втраті температури. "
                         "Перевір його під навантаженням; аварійні обмеження залишаються активними.")
+        if kind=="FAN" and any(any(k in v and v[k]!=snapshots[ch].get(k) for k in ("pwm_start","pwm_run")) for ch,v in pending):
+            warning += (" Перевір пуск та стабільне обертання на заданих відсотках. "
+                        "Без TACH контролер не може підтвердити обертання; аварійний захист не змінюється.")
         if budget_changed:
             warning += f" Спільний бюджет усіх ARGB: {self.rgb_budget.value()} мА."
         if QMessageBox.question(self,"Налаштування каналів",
@@ -1144,6 +1169,9 @@ class DeviceSettingsPanel(QWidget):
                     if values[key]!=old[key]:ops.append((f"{command} {ch} {values[key]}","OK CONFIG"))
             if self.fallback_supported and "fallback" in values and values["fallback"]!=old.get("fallback"):
                 ops.append((f"FALLBACKCH {ch} {values['fallback']}","OK FALLBACKCH_SAVED"))
+            if self.fan_floor_supported and "pwm_start" in values and any(values[k]!=old.get(k) for k in ("pwm_start","pwm_run")):
+                start,run=("AUTO" if values[k]==-1 else str(values[k]) for k in ("pwm_start","pwm_run"))
+                ops.append((f"FANFLOOR {ch} {start} {run}","OK FANFLOOR_SAVED"))
             if not ops:
                 self._finish_channel_rows(True)
                 return
@@ -1393,6 +1421,7 @@ class DeviceSettingsPanel(QWidget):
         self._update_output_buttons()
         if not connected:
             self.set_fallback_supported(False)
+            self.set_fan_floor_supported(False)
             for label in (*self.output_status.values(), *self.rgb_output_status.values()):
                 label.setText("—")
             for label in self.fan_calibration_status.values():
@@ -2092,15 +2121,27 @@ class DeviceSettingsPanel(QWidget):
                     self._fan_snapshot[ch]["fallback"]=value
             except ValueError:
                 pass
+        effective=None
+        if self.fan_floor_supported:
+            try:
+                start,run=int(data["PWMSTART"]),int(data["PWMRUN"])
+                if -1<=start<=100 and -1<=run<=100 and (start==-1 or run==-1 or start>=run):
+                    self._fan_snapshot[ch].update(pwm_start=start,pwm_run=run)
+                e_start,e_run=int(data["EFFECTIVE_START"]),int(data["EFFECTIVE_RUN"])
+                if 0<=e_run<=e_start<=100:effective=(e_start,e_run)
+            except (ValueError,KeyError):
+                pass
         self._sync_row_readback("FAN",ch,previous,self._fan_snapshot[ch])
         calibration=self.fan_calibration_status[ch]
         if data.get("CALIBRATED")=="0":
-            threshold="Потрібне калібрування"
+            threshold="Без TACH" if data.get("TYPE")=="2" else "RPM не калібровано" if effective is not None else "Потрібне калібрування"
         elif "START" in data and "RUN" in data:
             threshold=f"Пуск {data['START']}% · хід {data['RUN']}%"
         else:
             threshold="Калібр.: —"
         caption=threshold+" · PID "+data.get("PID","—")
+        if effective is not None:
+            caption+=f"\nPWM: пуск {effective[0]}% / мін. {effective[1]}%"
         calibration.setText(caption)
         calibration.setToolTip(caption)
         self._update_channel_row_buttons()
@@ -2131,5 +2172,6 @@ class DeviceSettingsPanel(QWidget):
                 crit == self._expected.get("crit") and
                 stall == self._expected.get("stall") and
                 ("type" not in self._expected or self._fan_snapshot[ch].get("type")==self._expected["type"]) and
-                ("fallback" not in self._expected or self._fan_snapshot[ch].get("fallback")==self._expected["fallback"])
+                ("fallback" not in self._expected or self._fan_snapshot[ch].get("fallback")==self._expected["fallback"]) and
+                all(k not in self._expected or self._fan_snapshot[ch].get(k)==self._expected[k] for k in ("pwm_start","pwm_run"))
             )

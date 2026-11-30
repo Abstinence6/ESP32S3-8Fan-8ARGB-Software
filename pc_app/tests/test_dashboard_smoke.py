@@ -2748,6 +2748,57 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertFalse(panel.channel_rows["FAN"][1]["fallback"].isEnabled())
             self.assertTrue(panel.channel_rows["FAN"][1]["ppr"].isEnabled())
 
+    def test_manual_pwm_floors_for_two_pin_fan_are_independent_and_verified(self):
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QMessageBox
+        shell=self.window.dashboard
+        panel=shell.device_settings
+        shell.set_connected(True,"COM5")
+        shell.set_channel_mask(255)
+        with patch.object(self.window,"send",return_value=True) as send:
+            panel.set_version(13,8)
+            panel.set_fan_floor_supported(True)
+            def read(ch,start,run,e_start=0,e_run=0):
+                panel.on_fan_config(f"CONFIG {ch} TYPE=2 PPR=2 CRIT=90 STALL=0 CALIBRATED=0 PWMSTART={start} PWMRUN={run} EFFECTIVE_START={e_start} EFFECTIVE_RUN={e_run} PID=0")
+            for ch in range(1,9):read(ch,-1,-1)
+            row=panel.channel_rows["FAN"][1]
+            self.assertTrue(row["pwm_start"].isEnabled())
+            self.assertTrue(row["pwm_run"].isEnabled())
+            self.assertEqual(row["pwm_run"].value(),-1)
+            row["pwm_start"].setValue(20)
+            row["pwm_run"].setValue(35)
+            send.reset_mock()
+            with patch.object(QMessageBox,"question",return_value=QMessageBox.StandardButton.Yes):
+                panel._save_channel_rows("FAN")
+            send.assert_not_called()
+            self.assertIn("нижчим",panel.channel_batch_status["FAN"].text())
+            row["pwm_start"].setValue(40)
+            row["pwm_run"].setValue(25)
+            with patch.object(QMessageBox,"question",return_value=QMessageBox.StandardButton.Yes):
+                panel._save_channel_rows("FAN")
+            self.assertEqual(send.call_args.args,("FANFLOOR 1 40 25",))
+            panel.handle_line("OK FANFLOOR_SAVED")
+            self.assertEqual(send.call_args.args,("CONFIG 1",))
+            read(1,40,25,40,25)
+            self.app.processEvents()
+            self.assertIsNone(panel._row_batch_kind)
+            self.assertEqual(panel._fan_snapshot[1]["pwm_run"],25)
+            self.assertEqual(panel._fan_snapshot[2]["pwm_run"],-1)
+            self.assertIn("мін. 25%",panel.fan_calibration_status[1].text())
+            row["pwm_start"].setValue(-1)
+            row["pwm_run"].setValue(0)
+            with patch.object(QMessageBox,"question",return_value=QMessageBox.StandardButton.Yes):
+                panel._save_channel_rows("FAN")
+            self.assertEqual(send.call_args.args,("FANFLOOR 1 AUTO 0",))
+            panel.handle_line("OK FANFLOOR_SAVED")
+            read(1,-1,0)
+            self.app.processEvents()
+            self.assertIsNone(panel._row_batch_kind)
+            panel.set_fan_floor_supported(False)
+            self.assertFalse(row["pwm_start"].isEnabled())
+            self.assertFalse(row["pwm_run"].isEnabled())
+            self.assertTrue(row["ppr"].isEnabled())
+
     def test_fan_tach_and_shared_parameters_live_in_one_full_height_table(self):
         from unittest.mock import patch
         shell=self.window.dashboard

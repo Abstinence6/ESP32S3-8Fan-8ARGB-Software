@@ -63,6 +63,26 @@ The PC case map uses a common visual scale (one unit per mm of its reference
 mATX drawing); fan frame sizes 80/92/120/140 mm are local visual settings,
 not a firmware geometry or GPIO change.
 
+## Per-channel PWM floors (including fans without TACH)
+
+Firmware advertises `FAN_FLOOR=1`. Send `FANFLOOR 1 35 20` to set the
+starting and running floors in percent. Each field accepts 0–100 or `AUTO`
+(use measured calibration where available, otherwise no added floor).
+Two explicit values require start >= run. Effective startup is never lower
+than the effective running floor. The reply is `OK FANFLOOR_SAVED`;
+`CONFIG 1` reports `PWMSTART` and `PWMRUN` (-1 means AUTO) plus
+`EFFECTIVE_START` and `EFFECTIVE_RUN`. Original START/RUN and CALIBRATED
+continue to describe RPM calibration, not a fabricated tach result.
+
+Explicit floors are stored per channel in independent validated NVS records.
+They do not change learned RPM samples and survive profile changes/reboot.
+For a two-pin fan the controller cannot verify rotation: on a zero-to-nonzero
+automatic PWM transition it holds the starting floor for one second, then
+allows the running floor. A requested zero may still stop a fan. The raw
+manual commissioning mode remains raw; thermal, sensor, stall, master and
+DC-driver guards retain priority. Recheck manually chosen floors after a
+motor, drive topology or PWM frequency change.
+
 ## Runtime fan PWM frequency
 
 `VERSION?` advertises `FAN_PWM_NVS=1` when these commands are supported and
