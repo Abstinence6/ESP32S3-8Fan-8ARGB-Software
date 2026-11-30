@@ -56,6 +56,28 @@ class ProfileStateTests(unittest.TestCase):
         self.assertIn(("FXGROUP SAVE 1 1","OK FXGROUP"),ops)
         with self.assertRaises(ValueError):rgb_plan(now,desired,[1],dict(groups=True))
 
+    def test_spatial_profile_preserves_wire_geometry_and_requires_capability(self):
+        import copy
+        from pc_app.case_layout import loads
+        w=Readbacks()
+        w.feed("ARGBZONE CH=1 MODE=1 BRIGHT=64 LEDS=24 GROUP=0 RGB=20,30,40")
+        now=snapshot_rgb(w,[1],{"kind":"none"},[""]*8,False,["G"]*8,False,False,False)
+        desired=copy.deepcopy(now)
+        group=default_group()
+        group.update(channels=[1],layout=15,mode=2)
+        xy=[p[:2] for p in loads("")["positions"]]
+        desired["groups"][0]=dict(name="Радіальна хвиля",config=group,angles=[0]*8,geometry=xy,active=1)
+        desired["channels"][0]={"mode":"group","brightness":64,"group":1}
+        with self.assertRaises(ValueError):rgb_plan(now,desired,[1],dict(groups=True))
+        ops,merged=rgb_plan(now,desired,[1],dict(groups=True,group_layout_max=18))
+        self.assertEqual(list(map(int,ops[0][0].split()[-16:])),[v for p in xy for v in p])
+        self.assertTrue(profile_matches("rgb",desired,merged,[1]))
+        wire="FXGROUP ID=1 ACTIVE=1 BOOT=0 LAYOUT=15 GAP=0 REVERSE=0 MODE=2 SPEED=3 BRIGHT=64 DIR=0 R1=20,160,255 R2=255,50,140 CHANNELS=1 ANGLES=0,0,0,0,0,0,0,0"
+        w.feed(wire)
+        self.assertNotIn(("group",1),w.values)
+        w.feed(wire+" XY="+",".join(str(v) for p in xy for v in p))
+        self.assertEqual(w.values["group",1]["geometry"],xy)
+
     def test_no_inferred_solid_color_or_missing_channel(self):
         w=Readbacks();w.feed("ARGBZONE CH=1 MODE=1 BRIGHT=64 LEDS=24")
         with self.assertRaises(ValueError):

@@ -19,9 +19,9 @@ from PySide6.QtWidgets import (QWidget,QHBoxLayout,QVBoxLayout,QFormLayout,QGrap
     QFrame,QGridLayout,QSizePolicy,QDialog,QDialogButtonBox,QLineEdit,QInputDialog,QSlider,
     QBoxLayout,QStyledItemDelegate,QStyle)
 try:
-    from .case_layout import (KEY,LAYOUTS,FIRST_SPATIAL,MAX_LAYOUT,MODES,DEFAULT_POSITIONS,CASE_W,CASE_H,FAN_SIZE,GRID,clamp_position,loads,dumps,group_command,parse_group,parse_group_geometry,preview_group)
+    from .case_layout import (KEY,LAYOUTS,FIRST_SPATIAL,MAX_LAYOUT,GROUP_PRESETS,MODES,DEFAULT_POSITIONS,CASE_W,CASE_H,FAN_SIZE,GRID,clamp_position,loads,dumps,group_command,parse_group,parse_group_geometry,preview_group)
 except ImportError:
-    from case_layout import (KEY,LAYOUTS,FIRST_SPATIAL,MAX_LAYOUT,MODES,DEFAULT_POSITIONS,CASE_W,CASE_H,FAN_SIZE,GRID,clamp_position,loads,dumps,group_command,parse_group,parse_group_geometry,preview_group)
+    from case_layout import (KEY,LAYOUTS,FIRST_SPATIAL,MAX_LAYOUT,GROUP_PRESETS,MODES,DEFAULT_POSITIONS,CASE_W,CASE_H,FAN_SIZE,GRID,clamp_position,loads,dumps,group_command,parse_group,parse_group_geometry,preview_group)
 
 # Chassis follows the current theme; ring artwork retains its contrast.
 ACCENT = "#6bbdff"
@@ -615,6 +615,11 @@ class CaseLayoutPanel(QWidget):
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.group_name=QLineEdit();self.group_name.setMaxLength(48);self.group_name.editingFinished.connect(self._rename_group)
         form.addRow("Назва",self.group_name)
+        self.effect_preset=QComboBox()
+        self.effect_preset.addItem("Власна комбінація")
+        for name,_,_ in GROUP_PRESETS:self.effect_preset.addItem(name)
+        self.effect_preset.activated.connect(self._select_preset)
+        form.addRow("Готовий ефект",self.effect_preset)
         self.layout=QComboBox();self.layout.addItems(LAYOUTS);form.addRow("Геометрія ефекту",self.layout)
         self.effect=QComboBox();self.effect.addItems(MODES);form.addRow("Ефект",self.effect)
         self.geometry_hint=_label("")
@@ -788,6 +793,7 @@ class CaseLayoutPanel(QWidget):
         self.colors=[list(g["primary"]),list(g["secondary"])]
         self.reverse.setChecked(bool(g["reverse"]&(1<<(self.selected-1))))
         self.loading=False
+        self._sync_preset()
         self._update_swatches()
         self._draw_links()
         self._update_inspector()
@@ -992,6 +998,22 @@ class CaseLayoutPanel(QWidget):
         color=QColorDialog.getColor(QColor(*self.colors[i]),self)
         if color.isValid():self.colors[i]=[color.red(),color.green(),color.blue()];self._changed();self._update_swatches()
 
+    def _select_preset(self,index):
+        if self.loading or not index:return
+        _,layout,mode=GROUP_PRESETS[index-1]
+        self.loading=True
+        try:
+            self.layout.setCurrentIndex(layout)
+            self.effect.setCurrentIndex(mode-1)
+        finally:self.loading=False
+        self._changed()
+
+    def _sync_preset(self):
+        pair=(self.layout.currentIndex(),self.effect.currentIndex()+1)
+        index=next((i for i,(_,layout,mode) in enumerate(GROUP_PRESETS,1)
+                    if (layout,mode)==pair),0)
+        self.effect_preset.setCurrentIndex(index)
+
     def _changed(self,*args):
         if self.loading or not hasattr(self,"colors"):return
         g=self._current();channels=self._channels()
@@ -1000,6 +1022,7 @@ class CaseLayoutPanel(QWidget):
                  fade=self.fade.value(),direction=int(self.direction.isChecked()),boot=self.boot.isChecked(),
                  primary=list(self.colors[0]),secondary=list(self.colors[1]))
         g["reverse"] &= sum(1<<(c-1) for c in channels)
+        self._sync_preset()
         self.save_local();self._draw_links();self._update_inspector()
 
     def save_local(self):
@@ -1088,7 +1111,7 @@ class CaseLayoutPanel(QWidget):
         # Route uses arrowheads outside the fan frames. A short or overlapping
         # segment is omitted instead of drawing a backwards arrow.
         # Physical chain order does not change when the animation direction is reversed.
-        route=ch if self.group_editor_active and self.show_route else []
+        route=ch if self.group_editor_active and self.show_route and self._current()["layout"]<FIRST_SPATIAL else []
         for a,b in zip(route,route[1:]):
             p,q=self.fans[a].pos(),self.fans[b].pos()
             dx,dy=q.x()-p.x(),q.y()-p.y()

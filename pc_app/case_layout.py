@@ -4,10 +4,10 @@ import json
 import math
 try:
     from .native_effects_protocol import MODES
-    from .argb_effects import render_effect
+    from .argb_effects import render_effect, render_native_field
 except ImportError:
     from native_effects_protocol import MODES
-    from argb_effects import render_effect
+    from argb_effects import render_effect, render_native_field
 
 # Keep the wire/NVS layout IDs unchanged. Strip (0) is continuous per-pixel
 # sequencing; Sequential (3) intentionally uses one sample per whole ring.
@@ -19,6 +19,25 @@ LAYOUTS = ("Послідовно", "Паралельно", "Зсув фази", 
            "Простір · обертання", "Простір · ромб", "Простір · 2D сітка")
 FIRST_SPATIAL = 11
 MAX_LAYOUT = len(LAYOUTS)-1
+# Ready-made combinations; effect ID is 1-based, layout ID is 0-based.
+GROUP_PRESETS = (
+    ("Група · біг по кільцях",8,4),
+    ("Група · чергування кольорів",9,1),
+    ("Група · пульс від центру",10,2),
+    ("Група · комета по ланцюгу",0,5),
+    ("Група · хвиля зі зсувом фази",2,2),
+    ("Група · синхронне дихання",1,3),
+    ("Простір · горизонтальна веселка",11,7),
+    ("Простір · вертикальна хвиля",12,2),
+    ("Простір · діагональна комета ↘",13,5),
+    ("Простір · діагональний сканер ↙",14,6),
+    ("Простір · радіальна хвиля",15,2),
+    ("Простір · кільцева веселка",16,7),
+    ("Простір · обертальний промінь",16,4),
+    ("Простір · ромбова хвиля",17,2),
+    ("Простір · 2D плазма",18,8),
+    ("Простір · вертикальний дощ",12,11),
+)
 KEY = "caseLayoutV1"
 INSTALLED_KEY = "installedChannelMaskV1"
 
@@ -209,7 +228,7 @@ def preview_group(group, positions, counts, seconds):
         # hardware addresses, not the light field itself.
         if layout>=FIRST_SPATIAL:
             validate_geometry([list(p[:2]) for p in positions])
-        raw=image(256)
+        raw=render_native_field(mode,seconds,g["primary"],g["secondary"],g["bright"],g["speed"])
         result={}
         for index,(c,n) in enumerate(zip(ch,sizes)):
             pixels=[]

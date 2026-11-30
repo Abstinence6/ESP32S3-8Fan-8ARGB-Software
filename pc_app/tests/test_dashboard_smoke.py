@@ -3137,6 +3137,50 @@ class DashboardSmokeTests(unittest.TestCase):
             self.window.port=None
             panel.set_supported(False)
 
+    def test_spatial_group_presets_and_coordinate_verification(self):
+        from unittest.mock import patch
+        from case_layout import GROUP_PRESETS
+        shell=self.window.dashboard
+        panel=shell.case_layout
+        shell.show_page("case")
+        with patch.object(self.window,"send",return_value=True) as send:
+            panel.select_fan(1)
+            panel._toggle_member()
+            panel.select_fan(2)
+            panel._toggle_member()
+            panel.fans[1].setPos(100,200)
+            panel._select_preset(next(i for i,(_,l,m) in enumerate(GROUP_PRESETS,1) if (l,m)==(11,7)))
+            self.assertEqual(panel._current()["layout"],11)
+            self.assertEqual(panel._current()["mode"],7)
+            self.assertFalse(panel.gap.isEnabled())
+            send.assert_not_called()
+            self.window.port=object()
+            try:
+                panel.set_supported(True)
+                self.assertFalse(panel.apply.isEnabled())
+                panel._apply(False)
+                send.assert_not_called()
+                panel.set_supported(True,18)
+                self.assertTrue(panel.apply.isEnabled())
+                panel._apply(True)
+                self.assertEqual(list(map(int,send.call_args.args[0].split()[-16:])),
+                                 [v for p in panel.data["positions"] for v in p[:2]])
+                panel.handle_line("OK FXGROUP")
+                g=panel._effective_group()
+                angles=",".join(str(p[2]) for p in panel.data["positions"])
+                wrong=[p[:2] for p in panel.data["positions"]];wrong[0][0]+=10
+                line=(f"FXGROUP ID=1 ACTIVE=3 BOOT=0 LAYOUT=11 GAP={g['gap']} REVERSE={g['reverse']} "
+                      f"MODE=7 SPEED={g['speed']} BRIGHT={g['bright']} DIR={g['direction']} "
+                      f"R1={','.join(map(str,g['primary']))} R2={','.join(map(str,g['secondary']))} "
+                      f"CHANNELS={','.join(map(str,g['channels']))} ANGLES={angles} XY=")
+                panel.handle_line(line+",".join(str(v) for p in wrong for v in p))
+                self.assertIsNone(panel.pending)
+                self.assertIn("Readback",panel.status.text())
+                self.assertFalse(any(c.args[0].startswith("FXGROUP SAVE") for c in send.call_args_list))
+            finally:
+                self.window.port=None
+                panel.set_supported(False)
+
     def test_lan_dialog_connects_by_ip_only(self):
         from types import SimpleNamespace
         from unittest.mock import patch
