@@ -27,17 +27,19 @@ class OtaWorker(QThread):
         super().__init__(parent)
         self.ip, self.key, self.path = ip, key, path
         self.expected_sha256=expected_sha256
+        self.result=None
 
     def run(self):
         try:
-            result = (perform(self.ip,self.key,self.path,expected_sha256=self.expected_sha256)
-                      if self.expected_sha256 is not None else perform(self.ip,self.key,self.path))
+            message = (perform(self.ip,self.key,self.path,expected_sha256=self.expected_sha256)
+                       if self.expected_sha256 is not None else perform(self.ip,self.key,self.path))
+            self.result=(True,message)
         except Exception as exc:
-            self.outcome.emit(False, str(exc))
-        else:
-            self.outcome.emit(True, result)
+            self.result=(False,str(exc))
         finally:
-            self.key = ""
+            self.key=""
+        # The UI consumes result only on QThread.finished, not this signal.
+        self.outcome.emit(*self.result)
 
 
 class OtaPrepareWorker(QThread):
@@ -46,21 +48,22 @@ class OtaPrepareWorker(QThread):
     def __init__(self, ip, destination, parent=None):
         super().__init__(parent)
         self.ip, self.destination = ip, destination
+        self.result=None
 
     def run(self):
         try:
-            _, target, limit = probe_ota(self.ip)
+            _,target,limit=probe_ota(self.ip)
             if not self.destination:
-                self.outcome.emit(True, f"OTA доступне · {target} · {limit//1024} КБ", "")
-                return
-            release = latest_release(component="firmware")
-            download_release(release, "firmware", self.destination, application=True)
-            image, _ = inspect_ota(self.destination, target)
-            if len(image) > limit:
-                raise ValueError("Образ не поміщається в OTA-слот")
-            self.outcome.emit(True, f"{release.tag}: OTA BIN перевірено", self.destination)
-        except (OSError, ValueError, TypeError, KeyError) as exc:
-            self.outcome.emit(False, str(exc), "")
+                self.result=(True,f"OTA доступне · {target} · {limit//1024} КБ","")
+            else:
+                release=latest_release(component="firmware")
+                download_release(release,"firmware",self.destination,application=True)
+                image,_=inspect_ota(self.destination,target)
+                if len(image)>limit:raise ValueError("Образ не поміщається в OTA-слот")
+                self.result=(True,f"{release.tag}: OTA BIN перевірено",self.destination)
+        except Exception as exc:
+            self.result=(False,str(exc),"")
+        self.outcome.emit(*self.result)
 
 
 class OtaDialog(QDialog):
@@ -75,6 +78,8 @@ class OtaDialog(QDialog):
         self.path = ""
         self._download_dir = None
         self._pending = None
+        self._active_worker=None
+        self._worker_kind=None
         self._pair_timer = QTimer(self)
         self._pair_timer.setSingleShot(True)
         self._pair_timer.timeout.connect(self._pair_timeout)
@@ -177,11 +182,34 @@ class OtaDialog(QDialog):
         self.status.setText("Перевірка OTA" + (" і GitHub…" if download else "…"))
         for button in (self.probe_button, self.download_button, self.upload, self.rollback, self.pair_button, self.disable_button, self.panel.flash_button):
             button.setEnabled(False)
-        self.panel.worker = OtaPrepareWorker(ip, destination, self.panel)
-        self.panel.worker.outcome.connect(self._prepared)
-        self.panel.worker.finished.connect(self.panel.github_updates._update_buttons)
-        self.panel.worker.start()
+        self._start_worker(OtaPrepareWorker(ip,destination,self.panel),"prepare")
+
+    def _start_worker(self,worker,kind):
+        self.panel.worker=self._active_worker=worker
+        self._worker_kind=kind
+        worker.finished.connect(self._worker_finished)
+        worker.start()
         self.panel.github_updates._update_buttons()
+
+    def _worker_finished(self):
+        worker=self._active_worker
+        if worker is None:return
+        # Never release a busy guard while an upload is still executing.
+        if worker.isRunning():return
+        kind=self._worker_kind
+        self._active_worker=None;self._worker_kind=None
+        if self.panel.worker is worker:self.panel.worker=None
+        result=getattr(worker,"result",None)
+        try:
+            if kind=="prepare":
+                self._prepared(*(result or (False,"Перевірка завершилася без результату","")))
+            else:
+                ok,message=result or (False,"Потік OTA завершився без підтвердження ESP32")
+                if not ok:message+=" · Перевір VERSION? та стан контролера перед повторним записом."
+                self._ota_finished(ok,message)
+        finally:
+            self.panel.github_updates._update_buttons()
+            worker.deleteLater()
 
     def _prepared(self, ok, message, path):
         for button in (self.probe_button, self.download_button, self.upload, self.rollback, self.pair_button, self.disable_button, self.panel.flash_button):
@@ -274,7 +302,7 @@ class OtaDialog(QDialog):
             fields = dict(x.split("=", 1) for x in line.split() if "=" in x)
             if fields.get("IP") not in (None, "-"):
                 self.ip.setText(fields["IP"])
-            if self._pending is not None:
+            if self._pending is not None or self._active_worker is not None:
                 return
             if fields.get("READY") != "1":
                 self.status.setText("OTA недоступне у поточній прошивці.")
@@ -318,12 +346,9 @@ class OtaDialog(QDialog):
             button.setEnabled(False)
         self.status.setText("OTA: перевірка і передавання…")
         args=(ip,key,None if rollback else self.path,self.panel)
-        self.panel.worker=(OtaWorker(*args,expected_sha256=expected_sha256)
-                           if expected_sha256 is not None else OtaWorker(*args))
-        self.panel.worker.outcome.connect(self._ota_finished)
-        self.panel.worker.finished.connect(self.panel.github_updates._update_buttons)
-        self.panel.worker.start()
-        self.panel.github_updates._update_buttons()
+        worker=(OtaWorker(*args,expected_sha256=expected_sha256)
+                if expected_sha256 is not None else OtaWorker(*args))
+        self._start_worker(worker,"write")
         return True
 
     def _ota_finished(self, ok, message):

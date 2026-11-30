@@ -56,6 +56,14 @@ class LanOtaTests(unittest.TestCase):
             perform("192.168.1.4", "12"*32, "firmware.bin", request=request)
         request.assert_called_once()
 
+    def test_changed_verified_digest_is_rejected_before_post(self):
+        from unittest.mock import Mock
+        request=Mock(return_value=json.dumps({"nonce":"ab"*32,"target":TARGETS[0],"max":4194304}).encode())
+        with patch("pc_app.lan_ota.inspect_ota",return_value=(b"app","12"*32)):
+            with self.assertRaisesRegex(ValueError,"SHA-256"):
+                perform("192.168.1.4","34"*32,"firmware.bin",request=request,expected_sha256="56"*32)
+        request.assert_called_once_with("192.168.1.4","GET","/ota/challenge")
+
     def test_only_authenticated_exact_application_is_sent(self):
         calls = []
         image = b"app"

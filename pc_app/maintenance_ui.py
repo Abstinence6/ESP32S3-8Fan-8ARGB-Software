@@ -227,7 +227,7 @@ class MaintenancePanel(QGroupBox):
         started=(self.flash() if ctx["method"]=="usb" else
                  self.ota_dialog.start(False,confirmed=True,expected_sha256=digest))
         if not started:self._end_latest("Запис не розпочато: перевір стан ПК та підключення")
-        elif self.worker is not None:self.worker.finished.connect(self.github_updates._update_buttons)
+        # Each transport owns its terminal cleanup on the GUI thread.
 
     def _end_latest(self,message):
         ctx=self._auto_context

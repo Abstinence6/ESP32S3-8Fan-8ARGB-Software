@@ -3437,6 +3437,38 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertEqual(results[2][2:],("verified-sha",2048))
         self.assertTrue(results[-1][1])
 
+    def test_ota_finished_without_result_releases_controls(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        panel=self.window.dashboard.maintenance_panel
+        dialog=panel.ota_dialog
+        for result in (None,(False,"Connection reset"),(True,"UPDATE_ACCEPTED")):
+            worker=SimpleNamespace(result=result,isRunning=lambda:False,deleteLater=lambda:None)
+            panel.worker=dialog._active_worker=worker
+            dialog._worker_kind="write"
+            controls=(dialog.upload,dialog.rollback,dialog.pair_button,dialog.disable_button,
+                      dialog.probe_button,dialog.download_button,panel.flash_button)
+            for button in controls:button.setEnabled(False)
+            dialog.status.setText("OTA: перевірка і передавання…")
+            dialog._worker_finished()
+            self.assertIsNone(panel.worker)
+            self.assertIsNone(dialog._active_worker)
+            self.assertTrue(all(button.isEnabled() for button in controls))
+            self.assertFalse(panel.busy())
+            self.assertTrue(panel.github_updates.latest_ota_button.isEnabled())
+            if result is None or not result[0]:
+                self.assertIn("VERSION?",dialog.status.text())
+            else:self.assertEqual(dialog.status.text(),"UPDATE_ACCEPTED")
+        worker=SimpleNamespace(result=None,isRunning=lambda:True,deleteLater=lambda:None)
+        panel.worker=dialog._active_worker=worker;dialog._worker_kind="write"
+        dialog.upload.setEnabled(False)
+        dialog._worker_finished()
+        self.assertIs(panel.worker,worker)
+        self.assertFalse(dialog.upload.isEnabled())
+        worker.isRunning=lambda:False
+        dialog._worker_finished()
+        self.assertTrue(dialog.upload.isEnabled())
+
     def test_ota_status_is_logged_in_embedded_panel(self):
         from unittest.mock import patch
         panel = self.window.dashboard.maintenance_panel
