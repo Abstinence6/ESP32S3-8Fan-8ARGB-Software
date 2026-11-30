@@ -52,7 +52,7 @@ class DashboardSmokeTests(unittest.TestCase):
         from main import FanArgbWindow
         # Retain coverage of dormant optional peripheral editors as well as
         # the production configuration in its own test below.
-        if self._testMethodName not in ("test_optional_peripherals_disabled_in_production", "test_render_preview"):
+        if self._testMethodName not in ("test_optional_peripherals_unavailable_without_firmware_capability", "test_render_preview"):
             for name in ("PC_POWER", "LOCAL_ESP_SENSORS"):
                 patcher = patch("feature_flags." + name, True)
                 patcher.start()
@@ -1806,6 +1806,72 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertIn("Перезавантаж", panel.status.text())
         self.assertEqual(panel._saved["PWM"][0], 18)
 
+    def test_gpio_role_reassignment_requires_reboot_and_independent_masks(self):
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QMessageBox
+        shell = self.window.dashboard
+        panel = shell.device_settings.gpio_dialog
+        sent = []
+        self.window.send = lambda command: sent.append(command) or True
+        shell.set_connected(True, "COM9")
+        shell.set_channel_mask(255)
+        panel.set_supported(True, n16r8=True, prototype=True, roles=True)
+        factory = {"PWM": [21,17,39,42,6,16,10,14],
+                   "TACH": [47,11,40,2,5,15,9,13],
+                   "ARGB": [48,18,41,1,4,7,8,12], "PC": [0,0]}
+
+        def readback(pins, reboot):
+            for kind, values in pins.items():
+                panel.handle_line("GPIO " + kind + " " + " ".join(map(str, values)))
+            panel.handle_line(f"GPIO_END REBOOT={reboot}")
+
+        readback(factory, 0)
+        self.assertTrue(panel._loaded)
+        pwr, sense = panel.pc_pin_controls
+        self.assertFalse(pwr.model().item(pwr.findData(14)).isEnabled())
+        pwm = panel.controls["PWM",8]
+        tach = panel.controls["TACH",8]
+        pwm.setCurrentIndex(pwm.findData(0))
+        self.assertEqual(tach.currentData(),0)
+        self.assertTrue(pwr.model().item(pwr.findData(14)).isEnabled())
+        pwr.setCurrentIndex(pwr.findData(14))
+        sense.setCurrentIndex(sense.findData(13))
+        argb = panel.controls["ARGB",6]
+        argb.setCurrentIndex(argb.findData(0))
+        with patch.object(QMessageBox,"question",return_value=QMessageBox.StandardButton.Yes):
+            panel.save()
+        self.assertEqual(sent[-1],"GPIO BEGIN")
+        panel.handle_line("OK GPIO_BEGIN")
+        for expected in ("GPIO PWM 8 0","GPIO TACH 8 0","GPIO ARGB 6 0","GPIO PC 14 13"):
+            self.assertEqual(sent[-1],expected)
+            panel.handle_line("OK GPIO_PIN")
+        self.assertEqual(sent[-1],"GPIO COMMIT")
+        panel.handle_line("OK GPIO_SAVED REBOOT_REQUIRED")
+        self.assertEqual(sent[-1],"GPIO?")
+        saved = {key:list(values) for key,values in factory.items()}
+        saved["PWM"][7]=saved["TACH"][7]=saved["ARGB"][5]=0
+        saved["PC"]=[14,13]
+        readback(saved,1)
+        self.assertTrue(panel.reboot_required)
+        self.assertEqual(panel._saved,saved)
+        self.assertTrue(shell.is_channel_available(8))  # active map unchanged
+        self.assertTrue(shell.is_argb_available(6))
+        shell.set_channel_mask(127,223)
+        self.assertFalse(shell.is_channel_available(8))
+        self.assertTrue(shell.is_argb_available(8))
+        self.assertTrue(shell.is_channel_available(6))
+        self.assertFalse(shell.is_argb_available(6))
+        self.assertFalse(shell.device_settings.power_buttons["FAN",8].isEnabled())
+        self.assertTrue(shell.device_settings.power_buttons["ARGB",8].isEnabled())
+        self.assertTrue(shell.device_settings.power_buttons["FAN",6].isEnabled())
+        self.assertFalse(shell.device_settings.power_buttons["ARGB",6].isEnabled())
+        self.window.handle_line("FW VERSION=13 SERIAL=8 PC_POWER=1 PC_PWR_GPIO=14 PC_SENSE_GPIO=13 NTC_NVS=1 DS18B20_NVS=1 FANMASK=127 ARGBMASK=223 CHMASK=95")
+        sensor = shell.hardware_sensor
+        self.window.handle_line("DS18B20 PIN=0 PINS=0,7,38 ADC=0,7")
+        self.assertGreaterEqual(sensor.ds_gpio.findData(7),0)
+        self.assertEqual(sensor.ds_gpio.findData(14),-1)
+        self.assertGreaterEqual(sensor.ntc_gpio.findData(7),0)
+
     def test_n16r8_gpio_factory_uses_active_rerouted_pinmap(self):
         from unittest.mock import patch
         from PySide6.QtWidgets import QMessageBox
@@ -2686,7 +2752,7 @@ class DashboardSmokeTests(unittest.TestCase):
                 self.assertEqual(widget.value(), maximum)
                 self.assertEqual(widget.readout.text(), "100%")
 
-    def test_optional_peripherals_disabled_in_production(self):
+    def test_optional_peripherals_unavailable_without_firmware_capability(self):
         from unittest.mock import patch
         shell = self.window.dashboard
         gpio = shell.device_settings.gpio_dialog
@@ -2710,7 +2776,7 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertTrue(panel.ntc_gpio.isVisible())
         self.assertFalse(panel.ds_gpio.isEnabled())
         self.assertFalse(panel.ntc_gpio.isEnabled())
-        self.assertTrue(shell.temperature_source_button.isHidden())
+        self.assertFalse(shell.temperature_source_button.isEnabled())
         self.assertTrue(gpio.pc_pin_card.isVisible())
         with patch.object(self.window, "send", return_value=True) as send:
             with patch.object(self.window, "port", object()):
@@ -2718,7 +2784,7 @@ class DashboardSmokeTests(unittest.TestCase):
             send.assert_any_call("PC STATUS")
             self.assertFalse(any(call.args[0].startswith(("PC ON", "PC OFF", "PC FORCE", "HTEMP", "HTLIST"))
                                  for call in send.call_args_list))
-        self.window.handle_line("FW VERSION=13 SERIAL=8 PC_POWER=0 PC_PWR_GPIO=-1 PC_SENSE_GPIO=-1 NTC_NVS=1 DS18B20=1")
+        self.window.handle_line("FW VERSION=13 SERIAL=8 PC_POWER=0 PC_PWR_GPIO=-1 PC_SENSE_GPIO=-1 NTC_NVS=0 DS18B20_NVS=0 DS18B20=0")
         self.assertEqual(gpio.pc_pwr_pin.text(), "Не призначено")
         self.assertEqual(gpio.pc_sense_pin.text(), "Не призначено")
         self.assertIn("вимкнено", gpio.pc_pin_status.text())

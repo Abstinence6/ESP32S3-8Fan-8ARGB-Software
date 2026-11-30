@@ -46,7 +46,7 @@ def pack_packet(device: int, cmd: int, body: bytes) -> bytes:
 
 def controller_description(counts: tuple[int, ...], protocol: int) -> bytes:
     """OpenRGB SDK Controller Description block for versions 0 and 1."""
-    if protocol not in (0, 1) or len(counts) != 8 or any(not 1 <= n <= 170 for n in counts):
+    if protocol not in (0, 1) or len(counts) != 8 or not any(counts) or any(not 0 <= n <= 170 for n in counts):
         raise ValueError("Invalid OpenRGB device layout")
     total = sum(counts)
     dev = struct.pack("<i", 4)  # DEVICE_TYPE_LEDSTRIP
@@ -100,7 +100,7 @@ class OpenRGBNativeServer:
 
     def start(self, counts) -> None:
         counts = tuple(counts)
-        if len(counts) != 8 or any(type(n) is not int or not 1 <= n <= 170 for n in counts):
+        if len(counts) != 8 or not any(counts) or any(type(n) is not int or not 0 <= n <= 170 for n in counts):
             raise ValueError("Wait for eight valid ESP32 LEDCOUNTS")
         if self._listener is not None:
             return
@@ -121,7 +121,7 @@ class OpenRGBNativeServer:
         self._thread.start()
 
     def _enqueue(self, zone: int, rgb: bytes) -> None:
-        if not 0 <= zone < 8 or len(rgb) != self.led_counts[zone] * 3:
+        if not 0 <= zone < 8 or not self.led_counts[zone] or len(rgb) != self.led_counts[zone] * 3:
             return
         with self._lock:
             self._colors[zone][:] = rgb

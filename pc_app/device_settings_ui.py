@@ -510,6 +510,7 @@ class DeviceSettingsPanel(QWidget):
         self.output_status={}
         self.rgb_output_status={}
         self._output_hardware=0
+        self._argb_output_hardware=0
         self.fallback_supported=False
         self.rgb_channel_page=QWidget()
         rgb_layout=QVBoxLayout(self.rgb_channel_page)
@@ -656,7 +657,7 @@ class DeviceSettingsPanel(QWidget):
                 button.clicked.connect(lambda _=False,k=kind,c=ch:self._toggle_channel_power(k,c))
                 button.setEnabled(False)
                 self.power_buttons[kind,ch]=button
-                self.channel_row_buttons.append((ch,button))
+                self.channel_row_buttons.append((kind,ch,button))
                 actions.addWidget(button)
                 grid.addLayout(actions,ch,state_col+1)
             grid.setColumnStretch(1,2);grid.setColumnStretch(state_col,1)
@@ -834,14 +835,17 @@ class DeviceSettingsPanel(QWidget):
     def _row_keys(self,kind,row):
         return tuple(k for k in row if k!="fallback" or self.fallback_supported)
 
+    def _hardware_for(self, kind):
+        return self._argb_output_hardware if kind == "ARGB" else self._output_hardware
+
     def _update_output_buttons(self, *_args) -> None:
         ch = self.output_channel.currentData()
         idle = self._active is None and self._verify is None and self._row_batch_kind is None and self._power_pending is None
         ready = idle and self.connected and ch is not None and bool(self._output_hardware & (1 << (ch-1)))
         for button in self.output_buttons:
             button.setEnabled(ready)
-        for channel,button in self.channel_row_buttons:
-            button.setEnabled(idle and self.connected and bool(self._output_hardware & (1 << (channel-1))))
+        for kind,channel,button in self.channel_row_buttons:
+            button.setEnabled(idle and self.connected and bool(self._hardware_for(kind) & (1 << (channel-1))))
 
     def _power_fail(self,message):
         pending=self._power_pending
@@ -859,7 +863,7 @@ class DeviceSettingsPanel(QWidget):
 
     def _toggle_channel_power(self,kind,ch):
         c=self.controller;s=c.dashboard
-        if not self.connected or not s._channel_mask_known or not self._output_hardware&(1<<(ch-1)):return
+        if not self.connected or not s._channel_mask_known or not self._hardware_for(kind)&(1<<(ch-1)):return
         if self._power_pending or self._active is not None or self._verify is not None or self._row_batch_kind:return
         if s.profile_operation.busy or s.case_layout.pending or s.temperature_argb._busy() or self.assist_dialog._busy:return
         if kind=="FAN" and any(x.mode=="cal" for x in c.fan_status.values()):return
@@ -1026,7 +1030,7 @@ class DeviceSettingsPanel(QWidget):
         for kind,snapshots in (("FAN",self._fan_snapshot),("ARGB",self._strip_snapshot)):
             loaded=False
             for ch,row in self.channel_rows[kind].items():
-                available=ready and bool(self._output_hardware & (1 << (ch-1)))
+                available=ready and bool(self._hardware_for(kind) & (1 << (ch-1)))
                 known=snapshots.get(ch,{})
                 keys=self._row_keys(kind,row)
                 for key,editor in row.items():
@@ -1039,7 +1043,7 @@ class DeviceSettingsPanel(QWidget):
     def _read_channel_rows(self,kind):
         if not self.connected or self.version<8 or self._active is not None or self._verify is not None or self._row_batch_kind or self._power_pending:
             return
-        self._row_refresh={(kind,ch) for ch in range(1,9) if self._output_hardware&(1<<(ch-1))}
+        self._row_refresh={(kind,ch) for ch in range(1,9) if self._hardware_for(kind)&(1<<(ch-1))}
         self.channel_batch_status[kind].setText("Читаємо всі доступні канали…")
         for _,ch in sorted(self._row_refresh):
             if not self.controller.send(f"CONFIG {ch}" if kind=="FAN" else f"STRIPCFG? {ch}"):
@@ -1060,7 +1064,7 @@ class DeviceSettingsPanel(QWidget):
         for ch,row in self.channel_rows[kind].items():
             old=snapshots.get(ch,{})
             keys=self._row_keys(kind,row)
-            if not self._output_hardware&(1<<(ch-1)) or not all(key in old for key in keys):
+            if not self._hardware_for(kind)&(1<<(ch-1)) or not all(key in old for key in keys):
                 continue
             values={key:self._row_value(row[key],key) for key in keys}
             if any(old[k]!=v for k,v in values.items()):
@@ -1074,7 +1078,7 @@ class DeviceSettingsPanel(QWidget):
             if budget_changed and not pending:
                 # Use a verified unchanged channel for a budget-only update.
                 for ch, old in snapshots.items():
-                    if (self._output_hardware & (1 << (ch - 1))
+                    if (self._hardware_for(kind) & (1 << (ch - 1))
                             and all(k in old for k in ("leds", "reverse", "brightness"))):
                         pending.append((ch, dict(old)))
                         break
@@ -1112,7 +1116,7 @@ class DeviceSettingsPanel(QWidget):
             return
         ch,values=self._row_batch.popleft()
         if (not self.connected or self.version < 8 or
-                not self._output_hardware & (1 << (ch-1)) or
+                not self._hardware_for(kind) & (1 << (ch-1)) or
                 self._active is not None or self._verify is not None):
             self._finish_channel_rows(False)
             return
@@ -1194,12 +1198,16 @@ class DeviceSettingsPanel(QWidget):
             self.channel_name_fields["ARGB",ch].setText(shell.channel_names.names["ARGB",ch])
         self.channel_batch_status["ARGB"].setText("Назви ARGB збережено на ПК.")
 
-    def sync_installed_channels(self,mask,hardware,names=None,argb_mask=None):
+    def sync_installed_channels(self,mask,hardware,names=None,argb_mask=None,*,argb_hardware=None):
+        argb_hardware=hardware if argb_hardware is None else argb_hardware
         self._output_hardware=hardware if self.connected else 0
+        self._argb_output_hardware=argb_hardware if self.connected else 0
         self._update_output_buttons()
         self._update_channel_row_buttons()
         argb_mask=mask if argb_mask is None else argb_mask
-        for kind,checks,visible in (("FAN",self.channel_checks,mask),("ARGB",self.argb_channel_checks,argb_mask)):
+        for kind,checks,visible,available_hw in (
+                ("FAN",self.channel_checks,mask,hardware),
+                ("ARGB",self.argb_channel_checks,argb_mask,argb_hardware)):
             for ch,box in checks.items():
                 blocked=box.blockSignals(True)
                 hidden=bool(self._power_hidden[kind] & (1<<(ch-1)))
@@ -1212,10 +1220,10 @@ class DeviceSettingsPanel(QWidget):
                     field=self.channel_name_fields[kind,ch]
                     if not field.hasFocus():
                         field.setText(names.names[kind,ch])
-                box.setToolTip("Доступний фізичний канал" if hardware & (1 << (ch-1)) else "Фізичний канал недоступний")
+                box.setToolTip("Доступний фізичний канал" if available_hw & (1 << (ch-1)) else "Фізичний канал недоступний")
                 box.blockSignals(blocked)
             shown=sum(box.isChecked() for box in checks.values())
-            allowed=(hardware & ~self._power_hidden[kind] & 255).bit_count()
+            allowed=(available_hw & ~self._power_hidden[kind] & 255).bit_count()
             count=self.channel_header_counts[kind]
             if kind=="FAN":
                 count.setText(f"8 каналів · {shown} відображаються · {allowed} дозволено")

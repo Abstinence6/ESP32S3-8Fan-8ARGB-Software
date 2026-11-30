@@ -162,7 +162,7 @@ class ProfileOperation(QObject):
         else:
             # Read the whole physical mask, including hidden zones, to detect
             # a group or host stream that would otherwise affect hidden output.
-            hardware=self.shell.hardware_channel_mask
+            hardware=self.shell.hardware_argb_mask
             keys={("rgb",ch) for ch in range(1,9) if hardware&(1<<(ch-1))}
             self.tasks.append(("ARGBSTATE?",keys|{("rgb_end",0)}))
             self.with_temp=cap["temperature"]

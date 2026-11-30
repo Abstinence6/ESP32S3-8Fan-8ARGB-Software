@@ -482,13 +482,14 @@ class DashboardShell(QWidget):
         self._fan_statuses: dict[int, FanStatus] = {}
         self._cooling_sources: dict[int, tuple[FanHealth, float]] = {}
         self.hardware_channel_mask = 0xFF  # unknown firmware -> legacy 8-channel behavior
+        self.hardware_argb_mask = 0xFF
         self.installed_channel_mask = load_installed_mask(controller.settings)
         try:
             self.argb_installed_mask=validate_installed_mask(controller.settings.value(ARGB_INSTALLED_KEY,self.installed_channel_mask))
         except (ValueError,TypeError):
             self.argb_installed_mask=self.installed_channel_mask
         self.available_channel_mask = self.hardware_channel_mask & self.installed_channel_mask
-        self.available_argb_mask = self.hardware_channel_mask & self.argb_installed_mask
+        self.available_argb_mask = self.hardware_argb_mask & self.argb_installed_mask
         self._channel_mask_known = False
         self._last_fan_update: dict[int, float] = {}
         self._expired_fan_channels: set[int] = set()
@@ -1286,7 +1287,7 @@ class DashboardShell(QWidget):
         self._refresh_fan_name(self.controller.fan_box.currentData())
         self._refresh_argb_names()
         self._refresh_argb_targets()
-        self.device_settings.sync_installed_channels(self.installed_channel_mask, self.hardware_channel_mask, self.channel_names, self.argb_installed_mask)
+        self.device_settings.sync_installed_channels(self.installed_channel_mask, self.hardware_channel_mask, self.channel_names, self.argb_installed_mask, argb_hardware=self.hardware_argb_mask)
         self.case_layout.set_channel_names(self.channel_names)
 
     def _toggle_sources(self, checked: bool) -> None:
@@ -3353,6 +3354,7 @@ class DashboardShell(QWidget):
             self.summary_mqtt.setText("Не підключено")
             self._channel_mask_known = False
             self.hardware_channel_mask = 0xFF
+            self.hardware_argb_mask = 0xFF
             self.available_channel_mask = self.installed_channel_mask
             self.available_argb_mask = self.argb_installed_mask
             for labels in self.fan_cards.values():
@@ -3488,18 +3490,20 @@ class DashboardShell(QWidget):
         if getattr(self.controller,"tray_icon",None) is not None:
             self.controller._update_tray_tooltip()
 
-    def set_channel_mask(self, mask: int) -> None:
-        """Apply firmware-reported capabilities without changing the 8-channel protocol."""
-        if not isinstance(mask, int) or not 0 <= mask <= 0xFF:
+    def set_channel_mask(self, mask: int, argb_mask: int | None = None) -> None:
+        """Independent FAN and ARGB availability; old firmware uses one mask."""
+        argb_mask = mask if argb_mask is None else argb_mask
+        if not all(isinstance(value, int) and 0 <= value <= 0xFF for value in (mask, argb_mask)):
             return
         self._channel_mask_known = True
         self.hardware_channel_mask = mask
+        self.hardware_argb_mask = argb_mask
         self._apply_channel_masks()
 
     def _apply_channel_masks(self) -> None:
         self.available_channel_mask = self.hardware_channel_mask & self.installed_channel_mask
-        self.available_argb_mask = self.hardware_channel_mask & self.argb_installed_mask
-        self.device_settings.sync_installed_channels(self.installed_channel_mask, self.hardware_channel_mask, self.channel_names, self.argb_installed_mask)
+        self.available_argb_mask = self.hardware_argb_mask & self.argb_installed_mask
+        self.device_settings.sync_installed_channels(self.installed_channel_mask, self.hardware_channel_mask, self.channel_names, self.argb_installed_mask, argb_hardware=self.hardware_argb_mask)
         active = self.available_channel_mask.bit_count()
         self.sidebar_channel_hint.setText(f"{self.installed_channel_mask.bit_count()} FAN / {self.argb_installed_mask.bit_count()} ARGB")
         self.channel_availability.setText(f"Доступно {active}/8 каналів" if self.installed_channel_mask == 255 else f"Встановлено {self.installed_channel_mask.bit_count()}/8")

@@ -121,7 +121,7 @@ class ArgbStudioPanel(QGroupBox):
         if self.controller.bridge_checkbox.isChecked():
             self.stop();return
         cfg=self.active_config
-        hardware=self.controller.dashboard.hardware_channel_mask
+        hardware=self.controller.dashboard.hardware_argb_mask
         channels=[ch for ch in cfg["channels"] if hardware&(1<<(ch-1))]
         if not channels:
             self.stop();return

@@ -1,6 +1,6 @@
 """Optional peripheral UI capabilities; hardware support comes from ESP32."""
 PC_POWER = True
-LOCAL_ESP_SENSORS = False
+LOCAL_ESP_SENSORS = True  # use only after firmware capability discovery
 
 LOCAL_COMMANDS = frozenset(("HTEMP?", "HTLIST?", "HTSCAN", "HTMAP", "HTMAP?",
                             "HTMODE", "HTMODE?", "DS18B20", "DS18B20?", "NTC", "NTC?"))

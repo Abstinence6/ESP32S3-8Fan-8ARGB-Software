@@ -1,5 +1,7 @@
 # Optional PC PWR_SW / power-state control
 
+**Current firmware: see v62 runtime reassignment below. The compile-time instructions are retained for legacy builds.**
+
 The ESP32-S3 controller can optionally emulate the case power button without
 blocking fan PWM, temperature fail-safe, MQTT, OpenRGB or serial streaming.
 
@@ -68,3 +70,14 @@ Avoid exposing the MQTT broker to untrusted network clients.
 ## Desktop v60
 
 The Windows PC Power page is visible again. Power commands remain guarded by the reported PC state, connection, explicit confirmation and firmware protection. The GPIO workspace shows compiled PWR_SW and sense assignments from the VERSION response (older firmware may not report them). These pins are not runtime GPIO/NVS fields. A build with PC_POWER_ENABLED=0 reports disabled; no pin is auto-assigned. The default N16R8 R2 map consumes 24 permitted GPIOs and leaves at most GPIO38, which may have a board LED attached; there is no safe two-pin default. A different verified physical routing or additional hardware is required before enabling the feature. Local temperature sensor GPIO editors share the GPIO workspace; existing sensor feature flags are unchanged.
+
+## v62 — Reassign spare FAN/ARGB GPIO at runtime
+
+**OFF BY DEFAULT**, but no recompilation is needed on the new firmware. The GPIO editor can release unused FAN PWM/TACH pairs and individual ARGB outputs. Select "Не використовується" (wire value 0, never GPIO0), choose two distinct free PWR_SW / PLED pins, save, and verify readback. The entire map is validated and persisted atomically. The applied routing changes only on reboot. Physically disconnect the unused peripherals and wire the new isolated/level-shifted interface with power off. Never repurpose a pin on a connected fan driver or LED strip without checking the schematic.
+
+Example for the verified R2 logical pin list (not a wiring instruction): releasing FAN8 PWM GPIO14 and TACH GPIO13 permits those pins to be selected as PC roles, while ARGB8 remains independent. Releasing ARGB6 GPIO7 can make it available for DS18B20 or an ADC NTC, after reboot. DS18B20/NTC keep their separate existing validated NVS settings; use the firmware-reported available-pin lists after the saved map becomes active. NTC only accepts valid ADC GPIO1–18 excluding GPIO3. GPIO38 may have a board LED.
+
+New GPIO_ROLE_NVS=1 firmware accepts GPIO PC <power|0> <sense|0> within GPIO BEGIN/COMMIT. GPIO? returns GPIO PC followed by both saved pins; VERSION? reports actual applied pins plus independent FANMASK and ARGBMASK. CHMASK remains the conservative legacy intersection. Both PC pins must be unassigned or both assigned, and a FAN's PWM/TACH must be released together. Existing safety, pulse timing and confirmation remain. Sensor pins, active and saved maps, boot straps, flash/PSRAM, UART and USB are mutually checked. New N16R8 operational images include optional local sensor support, with no new automatic sensor assignments.
+
+PIN1 record v1 is read without migration; extended maps use v2 at the same CRC offset. Older firmware cannot interpret v2 and will fail closed. **Before any downgrade, disable/release auxiliary sensors, restore a complete compatible GPIO map and verify reboot with the new firmware.** A normal complete map is saved in legacy v1 format. Factory reset is refused while a sensor occupies a required default pin. Do not downgrade with repurposed wiring connected.
+

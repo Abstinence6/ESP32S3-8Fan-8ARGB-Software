@@ -98,6 +98,7 @@ class FanArgbWindow(QMainWindow):
         self._lan_target = None
         self._connection_unconfirmed = False
         self._version_received = False
+        self._local_sensor_capability = False
         self._lan_dialog = None
         self._lan_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="LANConnect")
         self._lan_future = None
@@ -799,6 +800,7 @@ class FanArgbWindow(QMainWindow):
         if not lan:self.settings.setValue("port", port_name)
         self._connection_unconfirmed = True
         self._version_received = False
+        self._local_sensor_capability = False
         self.connect_button.setText("Від'єднати")
         self.dashboard.set_connected(True, port_name)
         self.statusBar().showMessage(f"{port_name} відкрито; очікуємо відповідь ESP32")
@@ -979,7 +981,7 @@ class FanArgbWindow(QMainWindow):
         if features.PC_POWER:
             self.send("PC STATUS")
         self.send("MQTT?")
-        if features.LOCAL_ESP_SENSORS:
+        if features.LOCAL_ESP_SENSORS and self._local_sensor_capability:
             self.send("HTEMP?")
             self.send("HTLIST?")
         for ch in range(1, 9):
@@ -1015,7 +1017,7 @@ class FanArgbWindow(QMainWindow):
             if features.PC_POWER and self.dashboard.current_pc_state != "disabled":
                 self.send("PC STATUS")
             self.send("MQTT?")
-            if features.LOCAL_ESP_SENSORS:
+            if features.LOCAL_ESP_SENSORS and self._local_sensor_capability:
                 self.send("HTEMP?")
                 if self.dashboard.hardware_sensor.available or self.dashboard.hardware_sensor.ntc_supported:
                     self.send("HTLIST?")
@@ -1056,6 +1058,7 @@ class FanArgbWindow(QMainWindow):
         self.audio_supported = False
         self._connection_unconfirmed = False
         self._version_received = False
+        self._local_sensor_capability = False
         if manual:
             self._reconnect_armed = False
             self._lan_target = None
@@ -1335,9 +1338,15 @@ class FanArgbWindow(QMainWindow):
                 if maintenance.ota_supported:
                     self.send("OTA?")
                 if features.LOCAL_ESP_SENSORS:
+                    local = any(fields.get(key) == "1" for key in ("NTC_NVS", "DS18B20_NVS", "DS18B20"))
+                    discovered = local and not self._local_sensor_capability
+                    self._local_sensor_capability = local
                     self.dashboard.hardware_sensor.set_ntc_supported(fields.get("NTC_NVS") == "1")
                     self.dashboard.hardware_sensor.set_ds_supported(
                         fields.get("DS18B20_NVS") == "1", fields.get("DS18B20") == "1")
+                    if discovered:
+                        self.send("HTEMP?")
+                        self.send("HTLIST?")
                 self.dashboard.firmware_status.setText(
                     f"ESP32 firmware v{version} · "
                     + ("сумісна" if version >= 8 else "оновлення потрібне для налаштувань ESP32")
@@ -1346,7 +1355,9 @@ class FanArgbWindow(QMainWindow):
                 )
                 channel_mask = fields.get("CHMASK")
                 if channel_mask is not None:
-                    self.dashboard.set_channel_mask(int(channel_mask))
+                    self.dashboard.set_channel_mask(
+                        int(fields.get("FANMASK", channel_mask)),
+                        int(fields.get("ARGBMASK", channel_mask)))
                 serial_version = int(fields.get("SERIAL", 5))
                 self.dashboard.device_settings.set_fallback_supported(fields.get("FALLBACK_CH") == "1")
                 self.dashboard.device_settings.set_version(version, serial_version)
@@ -1363,9 +1374,12 @@ class FanArgbWindow(QMainWindow):
                 self.dashboard.temperature_argb.set_palette_supported(fields.get("TPAL_NVS") == "1")
                 self.dashboard.device_settings.gpio_dialog.set_supported(
                     fields.get("GPIO_NVS") == "1",
-                    n16r8=(fields.get("N16R8") == "1" and fields.get("CHMASK") == "255"),
+                    n16r8=(fields.get("N16R8") == "1" and
+                           (fields.get("N16R8_REROUTED", "1" if fields.get("CHMASK") == "255" else "0") == "1")),
                     prototype=fields.get("N16R8_PROTOTYPE") == "1",
                     prototype_revision=2 if fields.get("PROTO_REV") == "2" else 1,
+                    roles=fields.get("GPIO_ROLE_NVS") == "1",
+                    pc_defaults=(int(fields.get("PC_DEFAULT_PWR", "0")), int(fields.get("PC_DEFAULT_SENSE", "0"))),
                 )
                 self.pid_tune_supported = fields.get("PIDTUNE_NVS") == "1"
                 if self.pid_tune_dialog is not None:

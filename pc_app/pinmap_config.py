@@ -26,9 +26,11 @@ PROTOTYPE_DEFAULTS = {
 }
 
 
-def allowed_for_slot(pin: int, kind: str, channel: int, *, prototype: bool = False) -> bool:
+def allowed_for_slot(pin: int, kind: str, channel: int, *, prototype: bool = False, roles: bool = False) -> bool:
     if kind not in TYPES or not 1 <= channel <= 8 or type(pin) is not int:
         return False
+    if pin == 0 and roles:
+        return True
     if (not 0 <= pin <= 48 or pin in (0, 3, 19, 20, 43, 44, 45) or
             22 <= pin <= 32):
         return False
@@ -37,20 +39,49 @@ def allowed_for_slot(pin: int, kind: str, channel: int, *, prototype: bool = Fal
     return True
 
 
-def validate_map(pins: dict[str, tuple[int, ...] | list[int]], *, prototype: bool = False) -> None:
-    if set(pins) != set(TYPES):
-        raise ValueError("Потрібна карта PWM, TACH, ARGB")
+def allowed_pc_pin(pin: int, legacy: int = 0) -> bool:
+    return type(pin) is int and (
+        pin == 0 or pin == legacy or
+        (1 <= pin <= 18 and pin != 3) or pin == 21 or
+        38 <= pin <= 42 or pin in (47, 48)
+    )
+
+
+def validate_map(pins: dict[str, tuple[int, ...] | list[int]], *, prototype: bool = False,
+                 roles: bool = False, pc_defaults=(0, 0)) -> None:
+    expected = set(TYPES) | ({"PC"} if roles else set())
+    if set(pins) != expected:
+        raise ValueError("Потрібна повна карта GPIO")
     used: set[int] = set()
+    if roles:
+        if len(pins["PC"]) != 2:
+            raise ValueError("Потрібні два призначення PC Power")
+        power, sense = pins["PC"]
+        if bool(power) != bool(sense):
+            raise ValueError("PWR_SW та PLED потрібно призначити або вимкнути разом")
+        for pin, default in zip(pins["PC"], pc_defaults):
+            if not allowed_pc_pin(pin, default):
+                raise ValueError(f"PC Power: GPIO{pin} зарезервований")
+            if pin and pin in used:
+                raise ValueError(f"GPIO{pin} має два призначення")
+            if pin:
+                used.add(pin)
     for kind in TYPES:
         values = pins[kind]
         if len(values) != 8:
             raise ValueError(f"{kind}: потрібно 8 GPIO")
         for channel, pin in enumerate(values, 1):
-            if not allowed_for_slot(pin, kind, channel, prototype=prototype):
+            if not allowed_for_slot(pin, kind, channel, prototype=prototype, roles=roles):
                 raise ValueError(f"{kind} {channel}: GPIO{pin} недоступний або зарезервований")
+            if pin == 0:
+                continue
             if pin in used:
-                raise ValueError(f"GPIO{pin} призначений кільком виходам")
+                raise ValueError(f"GPIO{pin} призначений кільком функціям")
             used.add(pin)
+    if roles:
+        for ch, (pwm, tach) in enumerate(zip(pins["PWM"], pins["TACH"]), 1):
+            if bool(pwm) != bool(tach):
+                raise ValueError(f"FAN {ch}: PWM та TACH потрібно вимкнути разом")
 
 
 def default_map(*, n16r8: bool = False, prototype: bool = False, prototype_revision: int = 2) -> dict[str, list[int]]:

@@ -9,9 +9,9 @@ from PySide6.QtWidgets import (
 )
 
 try:
-    from .pinmap_config import TYPES, DEFAULTS, default_map, validate_map, allowed_for_slot
+    from .pinmap_config import TYPES, DEFAULTS, default_map, validate_map, allowed_for_slot, allowed_pc_pin
 except ImportError:
-    from pinmap_config import TYPES, DEFAULTS, default_map, validate_map, allowed_for_slot
+    from pinmap_config import TYPES, DEFAULTS, default_map, validate_map, allowed_for_slot, allowed_pc_pin
 
 
 class GpioSettingsDialog(QDialog):
@@ -25,6 +25,8 @@ class GpioSettingsDialog(QDialog):
         self._n16r8 = False
         self._prototype = False
         self._prototype_revision = 2
+        self._roles = False
+        self._pc_defaults = (0, 0)
         self._loaded = False
         self._loading = False
         self._dirty = False
@@ -61,12 +63,15 @@ class GpioSettingsDialog(QDialog):
             grid.addWidget(QLabel(str(ch)), ch, 0)
             for col, kind in enumerate(TYPES, 1):
                 box = QComboBox()
+                box.addItem("Не використовується", 0)
+                box.model().item(0).setEnabled(False)
                 for pin in range(49):
                     if allowed_for_slot(pin, kind, ch):
                         suffix = " · заводський ризик" if pin in (33, 34, 35, 36, 37, 46) else ""
                         box.addItem(f"GPIO{pin}{suffix}", pin)
                 box.setCurrentIndex(box.findData(DEFAULTS[kind][ch - 1]))
-                box.currentIndexChanged.connect(self._changed)
+                box.currentIndexChanged.connect(
+                    lambda _=0, k=kind, c=ch: self._channel_changed(k, c))
                 grid.addWidget(box, ch, col)
                 self.controls[(kind, ch)] = box
         scroller.setWidget(holder)
@@ -92,8 +97,17 @@ class GpioSettingsDialog(QDialog):
         self.pc_sense_pin = QLabel("—")
         pc_form.addRow("PWR_SW · вихід", self.pc_pwr_pin)
         pc_form.addRow("PLED / Sense · вхід", self.pc_sense_pin)
-        self.pc_pin_status = QLabel("Піни задаються під час компіляції прошивки. "
-                                    "Очікуємо інформацію від ESP32.")
+        self.pc_pin_controls = []
+        for role in ("PWR_SW · нове призначення", "PLED · нове призначення"):
+            box = QComboBox()
+            box.addItem("Не використовується", 0)
+            for pin in range(1, 49):
+                if allowed_pc_pin(pin):
+                    box.addItem(f"GPIO{pin}", pin)
+            box.currentIndexChanged.connect(self._changed)
+            self.pc_pin_controls.append(box)
+            pc_form.addRow(role, box)
+        self.pc_pin_status = QLabel("Очікуємо інформацію від ESP32.")
         self.pc_pin_status.setWordWrap(True)
         pc_form.addRow(self.pc_pin_status)
         self.pc_pin_refresh = QPushButton("Прочитати конфігурацію PC Power")
@@ -125,8 +139,12 @@ class GpioSettingsDialog(QDialog):
             detail = "Поточна прошивка не повідомляє призначення GPIO PC Power."
         else:
             detail = "Очікуємо інформацію від ESP32."
-        self.pc_pin_status.setText(detail + " PWR_SW / Sense задаються під час компіляції, "
-                                  "не записуються командою GPIO COMMIT.")
+        if fields.get("GPIO_ROLE_NVS") == "1":
+            detail += (" Вимкни PWM і TACH непотрібного FAN або окремий ARGB, "
+                       "вибери вільні GPIO, збережи карту. Застосування після reboot.")
+        else:
+            detail += " У старій прошивці PWR_SW / Sense задаються під час компіляції."
+        self.pc_pin_status.setText(detail)
 
     def _busy(self) -> bool:
         return self._reading or self._waiting_ack is not None or self._verify
@@ -138,6 +156,23 @@ class GpioSettingsDialog(QDialog):
         self.factory_button.setEnabled(ready and self._loaded)
         for box in self.controls.values():
             box.setEnabled(ready and self._loaded)
+        for box in self.pc_pin_controls:
+            box.setEnabled(ready and self._loaded and self._roles)
+        if self._roles and self._loaded:
+            self._refresh_pc_candidates()
+
+    def _refresh_pc_candidates(self):
+        taken = {box.currentData() for box in self.controls.values()}
+        # The selected pin stays visible if a conflicting draft is made,
+        # but the user cannot select other occupied pins.
+        for i, box in enumerate(self.pc_pin_controls):
+            other = self.pc_pin_controls[1 - i].currentData()
+            for index in range(box.count()):
+                pin = box.itemData(index)
+                usable = allowed_pc_pin(pin, self._pc_defaults[i]) and (
+                    not pin or pin == box.currentData() or
+                    (pin not in taken and pin != other))
+                box.model().item(index).setEnabled(usable)
 
     def set_connected(self, value: bool) -> None:
         self.connected = bool(value)
@@ -154,24 +189,46 @@ class GpioSettingsDialog(QDialog):
             self._n16r8 = False
             self._prototype = False
             self._prototype_revision = 2
+            self._roles = False
+            self._pc_defaults = (0, 0)
             self._dirty = False
             self.status.setText("ESP32 відключено — GPIO залишились у NVS.")
         self._update_buttons()
 
-    def set_supported(self, value: bool, *, n16r8: bool = False, prototype: bool = False, prototype_revision: int = 2) -> None:
+    def set_supported(self, value: bool, *, n16r8: bool = False, prototype: bool = False,
+                      prototype_revision: int = 2, roles: bool = False, pc_defaults=(0, 0)) -> None:
         self.supported = bool(value)
+        self._roles = bool(roles)
+        self._pc_defaults = tuple(pc_defaults)
+        for box, default in zip(self.pc_pin_controls, self._pc_defaults):
+            if default and box.findData(default) < 0:
+                box.addItem(f"GPIO{default} · заводський", default)
+            for i in range(box.count()):
+                box.model().item(i).setEnabled(allowed_pc_pin(box.itemData(i), default))
         self._n16r8 = bool(n16r8)
         self._prototype = bool(prototype)
         self._prototype_revision = prototype_revision
         for (kind, ch), box in self.controls.items():
             for i in range(box.count()):
-                box.model().item(i).setEnabled(allowed_for_slot(box.itemData(i), kind, ch, prototype=self._prototype))
+                box.model().item(i).setEnabled(allowed_for_slot(box.itemData(i), kind, ch, prototype=self._prototype, roles=self._roles))
         self.setWindowTitle(f"ESP32-S3 · GPIO · макет N16R8 R{self._prototype_revision}" if self._prototype else "ESP32-S3 · GPIO PWM / TACH / ARGB")
         if self.supported and self.connected:
             self.refresh()
         else:
             self.status.setText("Потрібна прошивка із GPIO_NVS=1.")
             self._update_buttons()
+
+    def _channel_changed(self, kind, ch):
+        if self._loading:
+            return
+        # A FAN uses PWM and TACH as one hardware channel. Release both
+        # pins at once; restoring requires selecting both real pins.
+        if self._roles and kind in ("PWM", "TACH") and self.controls[kind, ch].currentData() == 0:
+            other = self.controls["TACH" if kind == "PWM" else "PWM", ch]
+            blocked = other.blockSignals(True)
+            other.setCurrentIndex(other.findData(0))
+            other.blockSignals(blocked)
+        self._changed()
 
     def _changed(self, *_args) -> None:
         if not self._loading:
@@ -180,8 +237,11 @@ class GpioSettingsDialog(QDialog):
             self._update_buttons()
 
     def _map_from_controls(self) -> dict[str, list[int]]:
-        return {kind: [int(self.controls[(kind, ch)].currentData())
+        pins = {kind: [int(self.controls[(kind, ch)].currentData())
                        for ch in range(1, 9)] for kind in TYPES}
+        if self._roles:
+            pins["PC"] = [int(box.currentData()) for box in self.pc_pin_controls]
+        return pins
 
     def _load_controls(self, pins: dict[str, list[int]]) -> None:
         self._loading = True
@@ -192,6 +252,12 @@ class GpioSettingsDialog(QDialog):
                     index = box.findData(pins[kind][ch - 1])
                     if index < 0:
                         raise ValueError("Заборонений GPIO у відповіді ESP")
+                    box.setCurrentIndex(index)
+            if self._roles:
+                for box, pin in zip(self.pc_pin_controls, pins["PC"]):
+                    index = box.findData(pin)
+                    if index < 0:
+                        raise ValueError("Невідоме призначення GPIO PC Power")
                     box.setCurrentIndex(index)
         finally:
             self._loading = False
@@ -232,7 +298,7 @@ class GpioSettingsDialog(QDialog):
             return
         desired = self._map_from_controls()
         try:
-            validate_map(desired, prototype=self._prototype)
+            validate_map(desired, prototype=self._prototype, roles=self._roles, pc_defaults=self._pc_defaults)
         except ValueError as exc:
             self.status.setText(str(exc))
             return
@@ -244,7 +310,10 @@ class GpioSettingsDialog(QDialog):
             self, "Підтвердження фізичної GPIO-розводки",
             "Перевір: PWM відповідає розводці плати, драйвер забезпечує "
             "fail-ON, TACH і ARGB не конфліктують. Помилкові GPIO можуть "
-            "зупинити вентилятори! Після запису потрібен reboot. Продовжити?",
+            "зупинити вентилятори! Вимкнені канали мають бути фізично відключені. "
+            "PWR_SW/PLED підключай через відповідне узгодження/ізоляцію, "
+            "перепідключай проводи лише при вимкненому живленні. "
+            "Після запису потрібен reboot. Продовжити?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
         ) != QMessageBox.StandardButton.Yes:
             return
@@ -254,6 +323,9 @@ class GpioSettingsDialog(QDialog):
                 pin = desired[kind][ch - 1]
                 if pin != self._saved[kind][ch - 1]:
                     commands.append((f"GPIO {kind} {ch} {pin}", "OK GPIO_PIN"))
+        if self._roles and desired["PC"] != self._saved["PC"]:
+            power, sense = desired["PC"]
+            commands.append((f"GPIO PC {power} {sense}", "OK GPIO_PIN"))
         commands.append(("GPIO COMMIT", "OK GPIO_SAVED REBOOT_REQUIRED"))
         self._expected = desired
         self._operations = deque(commands)
@@ -271,6 +343,8 @@ class GpioSettingsDialog(QDialog):
             return
         # GPIO FACTORY restores firmware defaults, which differ on N16R8.
         self._expected = default_map(n16r8=self._n16r8, prototype=self._prototype, prototype_revision=self._prototype_revision)
+        if self._roles:
+            self._expected["PC"] = list(self._pc_defaults)
         self._operations = deque([("GPIO FACTORY", "OK GPIO_FACTORY REBOOT_REQUIRED")])
         self._send_next()
 
@@ -301,14 +375,16 @@ class GpioSettingsDialog(QDialog):
             if not self._reading:
                 return True
             try:
-                if set(self._reply) != set(TYPES):
+                keys = set(TYPES) | ({"PC"} if self._roles else set())
+                if set(self._reply) != keys:
                     raise ValueError("Неповна відповідь ESP")
-                validate_map(self._reply, prototype=self._prototype)
+                validate_map(self._reply, prototype=self._prototype, roles=self._roles,
+                             pc_defaults=self._pc_defaults)
                 marker = line.split("REBOOT=", 1)[1].strip()
                 if marker not in ("0", "1"):
                     raise ValueError("Некоректний reboot статус")
                 self.reboot_required = marker == "1"
-                result = {kind: list(self._reply[kind]) for kind in TYPES}
+                result = {kind: list(self._reply[kind]) for kind in keys}
                 if self._verify and result != self._expected:
                     raise ValueError("Прочитані GPIO не збігаються із записаними")
             except (ValueError, IndexError, KeyError) as exc:
@@ -328,12 +404,17 @@ class GpioSettingsDialog(QDialog):
                 ("Перезавантаж ESP32 для застосування!" if self.reboot_required
                  else "Застосовано."))
             self._update_buttons()
+            # The sensor candidate lists depend on BOTH the live and saved map.
+            sensor = getattr(getattr(self.controller, "dashboard", None), "hardware_sensor", None)
+            if self._roles and sensor is not None and sensor.ds_supported:
+                self.controller.send("DS18B20?")
             return True
         if line.startswith("GPIO "):
             if not self._reading:
                 return True
             parts = line.split()
-            if len(parts) != 10 or parts[1] not in TYPES:
+            if not ((len(parts) == 10 and parts[1] in TYPES) or
+                    (self._roles and len(parts) == 4 and parts[1] == "PC")):
                 self._fail("Некоректна відповідь GPIO")
                 return True
             try:

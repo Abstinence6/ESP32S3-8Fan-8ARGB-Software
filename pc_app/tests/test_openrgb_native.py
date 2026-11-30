@@ -53,6 +53,18 @@ class NativeOpenRGBTests(unittest.TestCase):
         finally:
             server.stop()
 
+    def test_reassigned_argb_zone_has_zero_pixels_and_no_frames(self):
+        counts = (2,2,2,2,2,0,2,2)
+        self.assertTrue(controller_description(counts, 1))
+        bridge = OpenRGBNativeServer()
+        bridge.led_counts = counts
+        bridge._colors = [bytearray(n*3) for n in counts]
+        bridge._enqueue(5, b"")
+        bridge._enqueue(6, b"\x01\x02\x03"*2)
+        self.assertEqual(bridge.read_latest(), {7:b"\x01\x02\x03"*2})
+        with self.assertRaises(ValueError):
+            controller_description((0,)*8, 1)
+
     def test_invalid_frames_do_not_enqueue_pixels(self):
         bridge = OpenRGBNativeServer()
         bridge.led_counts = (2,) * 8

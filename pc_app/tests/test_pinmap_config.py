@@ -60,6 +60,27 @@ class GpioMappingTests(unittest.TestCase):
         data["PWM"][0] = 18
         validate_map(data)
 
+    def test_release_fan_pair_and_assign_pc_gpio(self):
+        pins = default_map(prototype=True)
+        pins["PC"] = [14, 13]
+        with self.assertRaises(ValueError):
+            validate_map(pins, prototype=True, roles=True)
+        pins["PWM"][7] = 0
+        with self.assertRaises(ValueError):
+            validate_map(pins, prototype=True, roles=True)
+        pins["TACH"][7] = 0
+        validate_map(pins, prototype=True, roles=True)
+        self.assertEqual(pins["ARGB"][7], 12)
+        pins["PC"] = [14, 12]
+        with self.assertRaises(ValueError):
+            validate_map(pins, prototype=True, roles=True)
+        pins["ARGB"][7] = 0
+        validate_map(pins, prototype=True, roles=True)
+        for invalid in ([14,0],[14,14],[14,19],[14,35],[14,46]):
+            pins["PC"] = invalid
+            with self.assertRaises(ValueError):
+                validate_map(pins, prototype=True, roles=True)
+
     def test_all_24_signals_required(self):
         data = default_map()
         data["ARGB"].pop()
