@@ -1,5 +1,7 @@
 # ESP32-S3 8-Fan / 8-ARGB Controller
 
+**Hardware:** [актуальний імпорт Altium, KiCad та вебперегляд](hardware/README.md). Попередня Altium-плата є архівною; нова ревізія ще очікується.
+
 **Current distribution: N16R8 PROTOTYPE-R2 with DC PWM enabled.** The user's prototype power stage is reported verified. Only this 8-channel GPIO map is built and packaged automatically. GPIO17=PWM2, GPIO11=TACH2, GPIO18=ARGB2, GPIO8=ARGB7. The Windows companion and [prototype instructions](docs/N16R8_PROTOTYPE.md) apply to this target. Historical PCB/recovery builds remain available by explicit environment selection but are not distributed by routine CI. Physical validation applies to the user's tested hardware only.
 
 ## ESP32-S3 settings are managed from Windows (v8)
