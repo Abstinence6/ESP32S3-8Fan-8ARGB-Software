@@ -3490,6 +3490,28 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertEqual(results[4][2:],("verified-sha",2048))
         self.assertEqual(results[5][2:],("verified-sha",2048))
 
+    def test_latest_ota_worker_requires_fresh_compatible_network_challenge(self):
+        from unittest.mock import patch
+        from github_updates import FIRMWARE_TARGET, Release
+        from github_update_ui import LatestApplicationWorker
+        release=Release("v2.0.0","",{})
+        for target,limit,error,downloads in ((FIRMWARE_TARGET,4096,False,True),
+                                              ("wrong",4096,True,False),
+                                              (FIRMWARE_TARGET,1024,True,True)):
+            with self.subTest(target=target,limit=limit):
+                results=[]
+                worker=LatestApplicationWorker("","temp/firmware.bin",allow_unknown=True,ota_ip="192.168.1.230")
+                worker.outcome.connect(lambda *args:results.append(args))
+                with patch("github_update_ui.latest_release",return_value=release),patch("github_update_ui.probe_ota",return_value=("ab"*32,target,limit)) as probe,patch("github_update_ui.download_release",return_value=("verified-sha",2048)) as download:
+                    worker.run()
+                    probe.assert_called_once_with("192.168.1.230")
+                    self.assertEqual(download.called,downloads)
+                    self.assertEqual(bool(results[0][1]),error)
+        worker=LatestApplicationWorker("","temp/firmware.bin",allow_unknown=True,ota_ip="192.168.1.230")
+        with patch("github_update_ui.latest_release",return_value=release),patch("github_update_ui.probe_ota",side_effect=ValueError("offline")),patch("github_update_ui.download_release") as download:
+            worker.run()
+            download.assert_not_called()
+
     def test_legacy_firmware_without_release_allows_confirmed_application_update(self):
         from types import SimpleNamespace
         from unittest.mock import patch
@@ -3499,9 +3521,12 @@ class DashboardSmokeTests(unittest.TestCase):
         port=SimpleNamespace(port="COM23",is_lan=False)
         with patch.object(self.window,"port",port), patch("maintenance_ui.unprotect",return_value="test-key"), patch.object(QMessageBox,"warning",return_value=QMessageBox.StandardButton.No) as confirm, patch("maintenance_ui.LatestApplicationWorker") as worker:
             panel.set_device_version({"VERSION":"13","SERIAL":"8"})
-            panel.ota_supported=panel.ota_ready=panel.ota_enabled=True
-            panel.ota_target=FIRMWARE_TARGET;panel.ota_ip="192.168.1.230";panel.ota_active_offset=65536
-            panel.ota_dialog.ip.setText(panel.ota_ip)
+            # Exact legacy case: VERSION works but no serial OTA metadata.
+            panel.ota_dialog.ip.setText("192.168.1.230")
+            self.assertEqual(panel._latest_preflight("ota"),"192.168.1.230")
+            with self.assertRaises(ValueError):panel._latest_preflight("usb")
+            panel.handle_ota_line("OTA READY=1 ENABLED=1 TARGET="+FIRMWARE_TARGET+" IP=192.168.1.230 PORT=8765 ACTIVE=65536")
+            self.assertTrue(panel.ota_supported)
             self.assertEqual(panel._latest_preflight("ota"),panel.ota_ip)
             self.assertEqual(panel._latest_preflight("usb"),"COM23")
             panel.github_updates._checked(Release("v1.0.28","",{}),"")
@@ -3511,6 +3536,9 @@ class DashboardSmokeTests(unittest.TestCase):
             panel.ota_target="wrong"
             with self.assertRaises(ValueError):panel._latest_preflight("ota")
             panel.ota_target=FIRMWARE_TARGET
+            panel.ota_dialog.ip.setText("192.168.1.231")
+            with self.assertRaises(ValueError):panel._latest_preflight("ota")
+            panel.ota_dialog.ip.setText(panel.ota_ip)
             with patch.object(self.window.dashboard,"current_pc_state","on"):
                 with self.assertRaises(ValueError):panel._latest_preflight("ota")
             panel.clear_device()

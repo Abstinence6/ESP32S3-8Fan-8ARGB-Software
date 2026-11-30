@@ -1331,7 +1331,9 @@ class FanArgbWindow(QMainWindow):
                 maintenance.set_device_version(fields)
                 maintenance.ota_supported = fields.get("OTA_LAN") == "1"
                 maintenance.ota_active_offset = None
-                if maintenance.ota_supported:
+                # Older compatible builds may implement OTA? without an
+                # OTA_LAN flag. Discover serial slot evidence when available.
+                if maintenance.ota_supported or (version>=13 and "OTA_LAN" not in fields):
                     self.send("OTA?")
                 if features.LOCAL_ESP_SENSORS:
                     local = any(fields.get(key) == "1" for key in ("NTC_NVS", "DS18B20_NVS", "DS18B20"))

@@ -11,12 +11,14 @@ from PySide6.QtWidgets import (
 
 try:
     from .github_updates import (
-        PACKAGES, Release, download_release, latest_release, update_status,
+        PACKAGES, Release, download_release, latest_release, update_status, FIRMWARE_TARGET,
     )
+    from .lan_ota import probe_ota
 except ImportError:
     from github_updates import (
-        PACKAGES, Release, download_release, latest_release, update_status,
+        PACKAGES, Release, download_release, latest_release, update_status, FIRMWARE_TARGET,
     )
+    from lan_ota import probe_ota
 
 
 class ReleaseCheckWorker(QThread):
@@ -35,10 +37,11 @@ class LatestApplicationWorker(QThread):
     """Resolve one stable release and extract a verified application, never FULL."""
     outcome=Signal(object,str,str,int)
 
-    def __init__(self,current,destination,parent=None,*,allow_unknown=False):
+    def __init__(self,current,destination,parent=None,*,allow_unknown=False,ota_ip=None):
         super().__init__(parent)
         self.current=current;self.destination=destination
         self.allow_unknown=allow_unknown
+        self.ota_ip=ota_ip
 
     def run(self):
         try:
@@ -49,7 +52,14 @@ class LatestApplicationWorker(QThread):
                 return
             if state!="newer" and not (state=="unknown" and self.allow_unknown):
                 raise ValueError("Версію ESP32 не підтверджено; потрібна явна згода на заміну прошивки")
+            limit=None
+            if self.ota_ip is not None:
+                _,target,limit=probe_ota(self.ota_ip)
+                if target!=FIRMWARE_TARGET:
+                    raise ValueError("Несумісна OTA-ціль: "+target+"; очікується "+FIRMWARE_TARGET)
             digest,size=download_release(release,"firmware",self.destination,application=True)
+            if limit is not None and size>limit:
+                raise ValueError(f"Application BIN ({size} Б) не поміщається в OTA-слот ({limit} Б)")
             self.outcome.emit(release,"",digest,size)
         except (OSError,ValueError,TypeError,KeyError) as exc:
             self.outcome.emit(None,str(exc),"",0)
