@@ -27,6 +27,7 @@ class GpioSettingsDialog(QDialog):
         self._prototype_revision = 2
         self._roles = False
         self._pc_defaults = (0, 0)
+        self._sensor_pins: dict[str, int] = {}
         self._loaded = False
         self._loading = False
         self._dirty = False
@@ -95,8 +96,10 @@ class GpioSettingsDialog(QDialog):
         pc_form = QFormLayout(self.pc_pin_card)
         self.pc_pwr_pin = QLabel("—")
         self.pc_sense_pin = QLabel("—")
-        pc_form.addRow("PWR_SW · вихід", self.pc_pwr_pin)
-        pc_form.addRow("PLED / Sense · вхід", self.pc_sense_pin)
+        pc_form.addRow("PWR_SW · активний вихід", self.pc_pwr_pin)
+        pc_form.addRow("PLED / Sense · активний вхід", self.pc_sense_pin)
+        self.pc_saved_pins = QLabel("—")
+        pc_form.addRow("Збережено у NVS", self.pc_saved_pins)
         self.pc_pin_controls = []
         for role in ("PWR_SW · нове призначення", "PLED · нове призначення"):
             box = QComboBox()
@@ -119,15 +122,27 @@ class GpioSettingsDialog(QDialog):
 
     def mount_sensor_gpio(self, sensor, enabled: bool) -> None:
         self.layout().addWidget(sensor.take_gpio_cards(enabled))
+        if enabled:
+            sensor.gpio_pin_confirmed.connect(self._observe_sensor_pin)
+
+    def _observe_sensor_pin(self, role: str, pin: int) -> None:
+        """Only verified ESP32 sensor readback owns a GPIO, never UI drafts."""
+        if not self.connected or role not in ("DS18B20", "NTC"):
+            return
+        if pin:
+            self._sensor_pins[role] = pin
+        else:
+            self._sensor_pins.pop(role, None)
+        self._update_buttons()
 
     def set_pc_pin_info(self, fields=None) -> None:
-        """Display compiled assignments, never simulate a writable NVS map."""
+        """Display applied assignments from VERSION, not the saved/draft map."""
         fields = fields or {}
         for key, label in (("PC_PWR_GPIO",self.pc_pwr_pin),
                            ("PC_SENSE_GPIO",self.pc_sense_pin)):
             try:
                 pin = int(fields[key])
-                label.setText(f"GPIO{pin}" if 0 <= pin <= 48 else "Не призначено")
+                label.setText(f"GPIO{pin}" if 1 <= pin <= 48 else "Не призначено")
             except (ValueError, KeyError, TypeError):
                 label.setText("—")
         capability = fields.get("PC_POWER")
@@ -169,16 +184,22 @@ class GpioSettingsDialog(QDialog):
             other = self.pc_pin_controls[1 - i].currentData()
             for index in range(box.count()):
                 pin = box.itemData(index)
-                usable = allowed_pc_pin(pin, self._pc_defaults[i]) and (
+                sensor_owner = next((role for role, used in self._sensor_pins.items()
+                                     if used == pin), None)
+                usable = not sensor_owner and allowed_pc_pin(pin, self._pc_defaults[i]) and (
                     not pin or pin == box.currentData() or
                     (pin not in taken and pin != other))
-                box.model().item(index).setEnabled(usable)
+                item = box.model().item(index)
+                item.setEnabled(usable)
+                item.setToolTip(f"Зайнято: {sensor_owner}" if sensor_owner else "")
 
     def set_connected(self, value: bool) -> None:
         self.connected = bool(value)
         self.pc_pin_refresh.setEnabled(self.connected)
         if not value:
             self.set_pc_pin_info()
+            self._sensor_pins.clear()
+            self.pc_saved_pins.setText("—")
             self._timer.stop()
             self._reading = False
             self._waiting_ack = None
@@ -199,6 +220,8 @@ class GpioSettingsDialog(QDialog):
                       prototype_revision: int = 2, roles: bool = False, pc_defaults=(0, 0)) -> None:
         self.supported = bool(value)
         self._roles = bool(roles)
+        if not self._roles:
+            self.pc_saved_pins.setText("—")
         self._pc_defaults = tuple(pc_defaults)
         for box, default in zip(self.pc_pin_controls, self._pc_defaults):
             if default and box.findData(default) < 0:
@@ -302,6 +325,12 @@ class GpioSettingsDialog(QDialog):
         except ValueError as exc:
             self.status.setText(str(exc))
             return
+        if self._roles:
+            assigned = {pin for pins in desired.values() for pin in pins if pin}
+            for role, pin in self._sensor_pins.items():
+                if pin in assigned:
+                    self.status.setText(f"GPIO{pin} зайнятий {role}. Спочатку звільни контакт у налаштуваннях датчика.")
+                    return
         if desired == self._saved:
             self._dirty = False
             self._update_buttons()
@@ -400,6 +429,9 @@ class GpioSettingsDialog(QDialog):
             except ValueError as exc:
                 self._fail(str(exc))
                 return True
+            if self._roles:
+                self.pc_saved_pins.setText(" / ".join(
+                    f"GPIO{pin}" if pin else "Не призначено" for pin in result["PC"]))
             self.status.setText("GPIO збережено в ESP32. " +
                 ("Перезавантаж ESP32 для застосування!" if self.reboot_required
                  else "Застосовано."))

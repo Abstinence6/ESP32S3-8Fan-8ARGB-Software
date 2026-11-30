@@ -24,6 +24,7 @@ _UNCHECKED = "Не опитано — підключіть ESP32-S3 і пере�
 class HardwareSensorPanel(QGroupBox):
     support_changed = Signal(bool)
     probes_changed = Signal()
+    gpio_pin_confirmed = Signal(str, int)
 
     def __init__(self, controller):
         super().__init__("Датчики ESP32-S3 · DS18B20 / NTC")
@@ -302,6 +303,7 @@ class HardwareSensorPanel(QGroupBox):
         self._fill_gpio(self.ds_gpio, allowed, selected)
         self._fill_gpio(self.ntc_gpio, adc, self.ntc_gpio.currentData(), adc=True)
         self.ds_confirmed = pin
+        self.gpio_pin_confirmed.emit("DS18B20", pin)
         self.ds_gpio.setEnabled(True)
         if pending is not None and pin != pending:
             return True
@@ -366,6 +368,7 @@ class HardwareSensorPanel(QGroupBox):
         if not self.ntc_supported or self.ntc_gpio.findData(values[0]) < 0:
             return True
         self.ntc_gpio.setCurrentIndex(self.ntc_gpio.findData(values[0]))
+        self.gpio_pin_confirmed.emit("NTC", values[0])
         for field, value in zip(self.ntc_fields, values[1:]):
             field.setValue(value)
         expected, self.ntc_pending = self.ntc_pending, None

@@ -41,3 +41,7 @@ The separate ESP32 sensors tab is merged into GPIO. The existing sensor configur
 ## v62 — runtime auxiliary GPIO roles
 
 The GPIO workspace allows unused FAN PWM/TACH pairs and ARGB outputs to be released independently. PWR_SW/PLED are editable on firmware advertising GPIO_ROLE_NVS=1. The saved and active maps remain separate until reboot. The existing local sensor editors can use released pins after reboot, and firmware validation prevents competing roles. PC actions remain disabled until both pins are applied and state is known. Older firmware keeps read-only PC pin fields. See PC_POWER.md for electrical constraints, NVS and downgrade precautions.
+
+### v62 GPIO UX parity
+
+The PC Power GPIO editor separates applied pins (VERSION readback), confirmed saved NVS pins (GPIO readback) and editable draft values. Confirmed DS18B20/NTC assignments are excluded from PC pin choices; if sensor readback conflicts with an existing draft, the draft remains visible and the GUI rejects the write before sending GPIO BEGIN. Unsaved sensor choices do not release a pin. Disconnect clears the sensor evidence. Firmware still validates all GPIO roles and remains authoritative. No automatic reboot or change to firmware commands is introduced.
