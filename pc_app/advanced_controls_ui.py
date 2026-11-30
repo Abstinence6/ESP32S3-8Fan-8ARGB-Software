@@ -202,7 +202,7 @@ class PcStandbyPanel(QGroupBox):
         cfg=(self.mode.currentIndex(),self.timeout.value(),self.cooldown.value(),targets or 3)
         if cfg==self.confirmed:return
         if cfg[0] in (1,3) and cfg[3]&2:
-            if QMessageBox.question(self,"Перевір PLED","Підтверди, що фізичний PLED коректно показує живлення ПК, включно зі сном. Від'єднаний або неправильно підключений PLED може помилково означати OFF. Після затримки ESP32 довіряє цьому сигналу, навіть якщо ПК перестав надсилати температури. Продовжити?")!=QMessageBox.StandardButton.Yes:return
+            if QMessageBox.question(self,"Перевір PLED","Підтверди, що фізичний PLED коректно показує живлення ПК, включно зі сном. Від'єднаний або неправильно підключений PLED може помилково означати OFF. Після затримки ESP32 довіряє цьому сигналу, навіть якщо ПК перестав надсилати температури. Продовжити?",QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)!=QMessageBox.StandardButton.Yes:return
         self._request("ack",cfg,pc_standby_command(*cfg))
 
     def handle_line(self,line):
