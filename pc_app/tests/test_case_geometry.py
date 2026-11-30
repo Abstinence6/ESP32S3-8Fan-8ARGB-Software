@@ -102,7 +102,7 @@ class TestGeometry(unittest.TestCase):
         model.set_strip(7,True)
         model.configure_strip(7,[811,11,4],[0,0,0])
         self.assertFalse(model.fits(model.strip_box(7)))
-        self.assertEqual(model.strip(7)['size'],[811,11,4])
+        self.assertEqual(model.strip(7)['size'],[811,12,5])
         model.resize([900,250,500],SIZES)
         self.assertTrue(model.fits(model.strip_box(7)))
         self.assertEqual(CaseGeometry.loads(model.dumps(),SIZES).dumps(),model.dumps())
@@ -110,6 +110,29 @@ class TestGeometry(unittest.TestCase):
         self.assertIsNone(model.strip(3))
         self.assertIsNotNone(model.strip(7))
         self.assertEqual(model.argb_center(3),model.fan(3)['xyz'])
+
+    def test_bar_lengths_vary_but_cross_section_is_fixed(self):
+        model=CaseGeometry.load('',LEGACY,SIZES)
+        for ch,length in ((1,90),(2,273),(3,811)):
+            model.set_strip(ch,True)
+            model.configure_strip(ch,[length,12,5],[0,0,0])
+            self.assertEqual(model.strip(ch)['size'],[length,12,5])
+        raw=json.loads(model.dumps())
+        # Existing backups may contain independently chosen width/thickness.
+        raw['strips'][0]['size']=[90,25,9]
+        raw['strips'][1]['size']=[273,2,1]
+        raw['strips'][1]['rotation']=[0,90,0]
+        before=raw['strips'][2]['xyz']
+        migrated=CaseGeometry.loads(json.dumps(raw),SIZES)
+        self.assertEqual(migrated.strip(1)['size'],[90,12,5])
+        self.assertEqual(migrated.strip(2)['size'],[273,12,5])
+        self.assertEqual(migrated.strip(2)['rotation'],[0,90,0])
+        self.assertEqual(migrated.strip(3)['size'],[811,12,5])
+        self.assertEqual(migrated.strip(3)['xyz'],before)
+        self.assertEqual(CaseGeometry.loads(migrated.dumps(),SIZES).dumps(),migrated.dumps())
+        migrated.configure_strip(1,[150,44,30],[0,0,0])
+        self.assertEqual(migrated.strip(1)['size'],[150,12,5])
+        self.assertEqual(migrated.strip(2)['size'],[273,12,5])
 
     def test_invalid_extended_geometry(self):
         model=CaseGeometry.load('',LEGACY,SIZES);model.set_strip(1,True)

@@ -8,11 +8,13 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QFormLayout,
     QComboBox, QSpinBox, QLabel, QDialog, QDialogButtonBox, QCheckBox, QSizePolicy)
 try:
     from .case_geometry import (PLANES, PLANE_LABELS, VIEW_LABELS, VIEW_DIRECTIONS,
-                                VIEW_AXES, FREE_MOUNTS, STRIP_LIMITS, box_edges, depth, hull, project)
+                                VIEW_AXES, FREE_MOUNTS, STRIP_LENGTH_MAX, STRIP_WIDTH,
+                                STRIP_THICKNESS, box_edges, depth, hull, project)
     from .case_layout import FIRST_SPATIAL
 except ImportError:
     from case_geometry import (PLANES, PLANE_LABELS, VIEW_LABELS, VIEW_DIRECTIONS,
-                               VIEW_AXES, FREE_MOUNTS, STRIP_LIMITS, box_edges, depth, hull, project)
+                               VIEW_AXES, FREE_MOUNTS, STRIP_LENGTH_MAX, STRIP_WIDTH,
+                                STRIP_THICKNESS, box_edges, depth, hull, project)
     from case_layout import FIRST_SPATIAL
 
 
@@ -321,8 +323,17 @@ class CasePlacementControls(QWidget):
         layout.addWidget(self.rotation_row)
         self.size_row=QWidget();size_layout=QVBoxLayout(self.size_row)
         size_layout.setContentsMargins(0,0,0,0);size_layout.setSpacing(3)
-        size_layout.addWidget(QLabel("Розміри планки · Д × Ш × Т"))
-        self.strip_size=self._fields(size_layout,("Д","Ш","Т"),STRIP_LIMITS,1," мм","Розмір планки",self._size_changed)
+        length_row=QHBoxLayout();length_row.addWidget(QLabel("Довжина планки"))
+        self.strip_length=QSpinBox()
+        self.strip_length.setRange(1,STRIP_LENGTH_MAX)
+        self.strip_length.setSuffix(" мм")
+        self.strip_length.setAccessibleName("Довжина планки ARGB")
+        self.strip_length.setKeyboardTracking(False)
+        self.strip_length.editingFinished.connect(self._size_changed)
+        length_row.addWidget(self.strip_length,1);size_layout.addLayout(length_row)
+        cross_section=QLabel(f"Однакова ширина {STRIP_WIDTH} мм · товщина {STRIP_THICKNESS} мм")
+        cross_section.setWordWrap(True);cross_section.setProperty("role","minor")
+        size_layout.addWidget(cross_section)
         layout.addWidget(self.size_row)
         self.air_row=QWidget();row=QHBoxLayout(self.air_row);row.setContentsMargins(0,0,0,0)
         row.addWidget(QLabel("Потік"))
@@ -393,7 +404,7 @@ class CasePlacementControls(QWidget):
                 spin.setEnabled(i!=fixed)
             for spin,value in zip(self.rotation,entry["rotation"]):spin.setValue(value)
             if is_strip:
-                for spin,value in zip(self.strip_size,entry["size"]):spin.setValue(value)
+                self.strip_length.setValue(entry["size"][0])
                 vertices=model.strip_box(ch)
                 detail="DIN — зелена позначка. Кількість LED береться з каналу ARGB."
             else:
@@ -444,7 +455,7 @@ class CasePlacementControls(QWidget):
     def _size_changed(self):
         if self._loading or self.owner.loading or self.object_kind!="strip":return
         ch=self.owner.selected;model=self.owner.physical_geometry
-        model.configure_strip(ch,[s.value() for s in self.strip_size],model.strip(ch)["rotation"])
+        model.configure_strip(ch,[self.strip_length.value(),STRIP_WIDTH,STRIP_THICKNESS],model.strip(ch)["rotation"])
         self.owner._physical_changed()
 
     def _air_changed(self):

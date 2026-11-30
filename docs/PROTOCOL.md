@@ -99,8 +99,11 @@ and preview; numeric fields allow precise placement.
 
 Each installed ARGB channel may be shown as a ring on its corresponding
 fan or as one independent rectangular bar. A bar retains its own XYZ
-coordinates, global rotations and arbitrary integer length/width (1–1000 mm)
-and thickness (1–100 mm). The fan on the same numbered FAN output remains
+coordinates, global rotations and an arbitrary integer length (1–1000 mm).
+All bars share a 12 mm width and 5 mm thickness; existing valid v2 records
+are normalized to that cross-section on load without changing their length
+or rotation. Position is clamped only if needed for the new dimensions.
+The fan on the same numbered FAN output remains
 independently positionable. The existing LED count, channel colors, group
 order and identification commands are reused; the green marker indicates
 the DIN end, and first-pixel calibration illuminates the first bar LED.

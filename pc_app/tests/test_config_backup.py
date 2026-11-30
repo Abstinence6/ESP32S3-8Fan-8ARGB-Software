@@ -58,7 +58,7 @@ class BackupTests(unittest.TestCase):
         geometry.mount(2,"cpu",140)
         geometry.rotate_fan(2,[12,90,20],140)
         geometry.set_strip(2,True)
-        geometry.configure_strip(2,[277,14,6],[0,90,0])
+        geometry.configure_strip(2,[277,12,5],[0,90,0])
         source=Settings({"caseGeometryV1":geometry.dumps(),"caseFanSizesV1":str(sizes)})
         destination=Settings()
         self.assertEqual(restore_settings(destination,export_settings(source)),2)

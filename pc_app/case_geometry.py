@@ -16,8 +16,12 @@ PLANE_LABELS = {"front": "Перед", "rear": "Зад", "top": "Верх", "bot
                 "side": "Бічна панель", "tray": "Панель за платою",
                 "cpu": "Кулер CPU", "free": "Вільне розміщення"}
 FREE_MOUNTS = ("cpu", "free")
-DEFAULT_STRIP_SIZE = (200, 12, 5)
-STRIP_LIMITS = (1000, 1000, 100)
+STRIP_LENGTH_MAX = 1000
+STRIP_WIDTH = 12
+STRIP_THICKNESS = 5
+DEFAULT_STRIP_SIZE = (200, STRIP_WIDTH, STRIP_THICKNESS)
+# Validate legacy v2 records before normalizing their cross-section.
+STRIP_LIMITS = (STRIP_LENGTH_MAX, 1000, 100)
 VIEWS = ("iso", "side", "front", "top")
 VIEW_LABELS = {"iso": "Ізометрія", "side": "Збоку", "front": "Спереду", "top": "Зверху"}
 VIEW_DIRECTIONS = {"iso": (1, -1, 1), "side": (0, -1, 0), "front": (1, 0, 0), "top": (0, 0, 1)}
@@ -46,10 +50,12 @@ def _vector(values, low, high):
 
 
 def _strip_size(values):
-    values=_vector(values,1,1000)
+    values=_vector(values,1,STRIP_LENGTH_MAX)
     if any(v>hi for v,hi in zip(values,STRIP_LIMITS)):
         raise ValueError("Invalid ARGB bar dimensions")
-    return values
+    # Keep the existing record format for backups and migration. All bars
+    # share one physical cross-section; the only variable size is length.
+    return [values[0],STRIP_WIDTH,STRIP_THICKNESS]
 
 
 def rotate_vector(vector, angles):
