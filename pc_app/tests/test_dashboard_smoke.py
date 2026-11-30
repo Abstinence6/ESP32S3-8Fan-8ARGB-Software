@@ -2002,6 +2002,35 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertTrue(board.group_tiles[0].isChecked())
             send.assert_not_called()
 
+    def test_only_primary_curve_controls_are_visible(self):
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QMessageBox
+        shell = self.window.dashboard
+        shell.set_connected(True, "COM5")
+        shell.set_channel_mask(255)
+        shell.show_page("fans")
+        self.window.show()
+        shell.advanced_fan_toggle.setChecked(True)
+        self.app.processEvents()
+        for widget in (self.window.secondary_checkbox, self.window.dual_checkbox,
+                       self.window.secondary_source_box):
+            self.assertTrue(widget.isHidden())
+        self.assertFalse(self.window._active_curve_key()[1])
+        ch = self.window.current_fan
+        with patch.object(self.window, "send", return_value=True) as send:
+            self.window.handle_line(f"CONFIG {ch} TYPE=3 PPR=2 CRIT=90 STALL=0 PID=0 DUAL=1")
+            self.assertFalse(shell.single_curve_button.isHidden())
+            send.assert_not_called()
+            with patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.No):
+                shell.single_curve_button.click()
+            send.assert_not_called()
+            with patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Yes):
+                shell.single_curve_button.click()
+            send.assert_any_call(f"DUAL {ch} 0")
+            send.assert_any_call(f"CONFIG {ch}")
+            self.window.handle_line(f"CONFIG {ch} TYPE=3 PPR=2 CRIT=90 STALL=0 PID=0 DUAL=0")
+            self.assertTrue(shell.single_curve_button.isHidden())
+
     def test_individual_fallback_range_write_and_readback(self):
         from unittest.mock import patch
         from PySide6.QtWidgets import QMessageBox

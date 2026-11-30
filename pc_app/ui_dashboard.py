@@ -44,7 +44,7 @@ from protocol import FanStatus
 from PySide6.QtWidgets import (
     QBoxLayout, QButtonGroup, QCheckBox, QComboBox, QFrame, QGridLayout, QGroupBox, QHBoxLayout,
     QLabel, QLayout, QPushButton, QProgressBar, QRadioButton, QScrollArea, QSplitter, QColorDialog,
-    QStackedWidget, QVBoxLayout, QWidget, QDialog, QLineEdit, QListWidget,
+    QStackedWidget, QVBoxLayout, QWidget, QDialog, QLineEdit, QListWidget, QMessageBox,
     QListWidgetItem, QSizePolicy, QTabWidget, QToolButton, QStyle, QApplication, QDialogButtonBox,
 )
 
@@ -1626,7 +1626,21 @@ class DashboardShell(QWidget):
         ))
         regulation_actions.removeWidget(self.controller.pid_checkbox)
         _move_controls(regulation_actions, tuning_layout)
-        tuning_layout.addWidget(self.controller.secondary_checkbox)
+        # The desktop exposes only the primary temperature curve. Retain the
+        # underlying widgets and protocol handlers for old firmware/readback.
+        # Never disable an existing safety configuration as a side effect of
+        # opening this page or connecting a controller.
+        for legacy in (self.controller.secondary_checkbox,
+                       self.controller.dual_checkbox,
+                       self.controller.secondary_source_box):
+            tuning_layout.removeWidget(legacy)
+            legacy.setParent(self)
+            legacy.hide()
+        self.single_curve_button = QPushButton("Перейти на одну криву")
+        self.single_curve_button.setToolTip("Лише для FAN зі старим активним режимом DUAL.")
+        self.single_curve_button.clicked.connect(self._disable_legacy_dual)
+        self.single_curve_button.hide()
+        editor_layout.addWidget(self.single_curve_button)
         tuning_layout.addWidget(preset_panel)
         type_apply = next(
             (button for button in toolbar.findChildren(QPushButton)
@@ -1652,7 +1666,7 @@ class DashboardShell(QWidget):
             Qt.ToolButtonStyle.ToolButtonTextOnly
         )
         self.advanced_fan_toggle.setToolTip(
-            "PID, два датчики температури та RPM"
+            "PID, профілі та RPM"
         )
         side.addWidget(self.advanced_fan_toggle)
         side.addWidget(tuning)
@@ -1876,9 +1890,30 @@ class DashboardShell(QWidget):
         # Group box titles treat a single ampersand as a mnemonic.
         self.fan_history_panel.setTitle(history_title.replace("&", "&&"))
 
+    def _disable_legacy_dual(self) -> None:
+        controller = self.controller
+        channel = controller.current_fan
+        if (not self.is_connected or self._demo or not self.is_channel_available(channel)
+                or not controller.fan_dual_enabled[channel]):
+            return
+        if QMessageBox.warning(
+            self, "Одна температурна крива",
+            f"FAN {channel:02d}: ESP32 більше не враховуватиме другу температурну криву. "
+            "Перевір, що основне джерело та його крива достатні для охолодження під навантаженням.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        controller.toggle_dual(False)
+
     def _refresh_curve_operating_point(self) -> None:
         controller = self.controller
         channel, secondary = controller._active_curve_key()
+        if hasattr(self, "single_curve_button"):
+            self.single_curve_button.setVisible(bool(
+                self.is_connected and not self._demo and self.is_channel_available(channel)
+                and controller.fan_dual_enabled[channel]
+            ))
         status = self._fan_statuses.get(channel)
         live, model = controller.curve_live_point, controller.curve_model_point
         live.hide()
