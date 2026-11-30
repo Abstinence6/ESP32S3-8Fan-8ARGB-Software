@@ -52,7 +52,7 @@ class DashboardSmokeTests(unittest.TestCase):
         from main import FanArgbWindow
         # Retain coverage of dormant optional peripheral editors as well as
         # the production configuration in its own test below.
-        if self._testMethodName != "test_optional_peripherals_disabled_in_production":
+        if self._testMethodName not in ("test_optional_peripherals_disabled_in_production", "test_render_preview"):
             for name in ("PC_POWER", "LOCAL_ESP_SENSORS"):
                 patcher = patch("feature_flags." + name, True)
                 patcher.start()
@@ -1198,6 +1198,8 @@ class DashboardSmokeTests(unittest.TestCase):
         case._load()
         case.select_fan(3)
         for key in ("overview", "fans", "sensors", "argb", "pc", "esp32", "service", "logs", "case"):
+            if key not in self.window.dashboard.page_index:
+                continue
             self.window.dashboard.show_page(key)
             if key=="argb":case.select_fan(3)
             elif key=="case":
@@ -2144,6 +2146,63 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertIn("збережено на ПК",panel.channel_batch_status["ARGB"].text())
             send.assert_not_called()
 
+    def test_v57_network_cards_and_game_sync(self):
+        from unittest.mock import patch
+        import json
+        from game_sync import KEY
+        shell=self.window.dashboard
+        panel=shell.device_settings
+        service=self.window.game_sync
+        service.timer.stop()
+        self.window.show()
+        shell.show_page("argb")
+        shell.argb_workspace_tabs.setCurrentIndex(1)
+        self.app.processEvents()
+        self.assertTrue(shell.sdk_host.isReadOnly())
+        self.assertEqual(shell.sdk_host.text(),"127.0.0.1")
+        self.assertTrue(shell.game_sync_panel.isVisible())
+        with patch.object(self.window,"send",return_value=True) as send:
+            shell.sdk_port.setValue(6751)
+            shell.sdk_apply.click()
+            self.assertEqual(self.window.openrgb_native.port,6751)
+            self.assertEqual(int(self.window.settings.value("openRgbSdkPortV57")),6751)
+            self.assertFalse(shell.native_checkbox.isChecked())
+            with patch.object(self.window,"port",object()), \
+                 patch.object(self.window,"led_counts",[30]*8), \
+                 patch.object(self.window.openrgb_native,"start") as start, \
+                 patch.object(self.window.openrgb_native,"stop") as stop:
+                shell.native_checkbox.setChecked(True)
+                start.assert_called_once_with([30]*8)
+                self.assertIn("6751",shell.sdk_status.text())
+                shell.sdk_port.setValue(6752)
+                shell.sdk_apply.click()
+                self.assertEqual(self.window.openrgb_native.port,6752)
+                self.assertEqual(start.call_count,2)
+                self.assertTrue(stop.called)
+                shell.native_checkbox.setChecked(False)
+            self.assertFalse(shell.ddp_indicator.isEnabled())
+            panel.handle_line("WIFI_CONFIG ENABLED=1 CONNECTED=1 SSID_HEX=54657374 PASSWORD_SET=1 IP=192.168.1.10")
+            self.assertTrue(shell.ddp_indicator.isChecked())
+            self.assertIn("192.168.1.10",shell.ddp_status.text())
+            panel.handle_line("WIFI_CONFIG ENABLED=0 CONNECTED=0 SSID_HEX=- PASSWORD_SET=0 IP=-")
+            self.assertFalse(shell.ddp_indicator.isChecked())
+            self.assertIn("вимкнено",shell.ddp_status.text())
+            game=shell.game_sync_panel
+            game.enabled.setChecked(True)
+            game.adapter.setCurrentIndex(game.adapter.findData("process"))
+            game.exe.setText("example.exe")
+            game.group.setCurrentIndex(1)
+            game.theme.setCurrentText("blue")
+            game.apply_button.click()
+            self.assertEqual(service.config["executable"],"example.exe")
+            self.assertEqual(service.config["slot"],2)
+            self.assertEqual(service.config["theme"],"blue")
+            self.assertTrue(json.loads(str(self.window.settings.value(KEY)))["enabled"])
+            self.assertTrue(game.isVisible())
+            self.window.open_game_sync()
+            self.assertEqual(shell.argb_workspace_tabs.currentIndex(),1)
+            send.assert_not_called()
+
     def test_v57_firmware_and_console_layout(self):
         from unittest.mock import patch
         from PySide6.QtCore import QRect
@@ -2515,7 +2574,16 @@ class DashboardSmokeTests(unittest.TestCase):
         shell.show_page("esp32")
         self.assertTrue(shell.device_settings.tabs.currentWidget().isAncestorOf(shell.hardware_sensor))
         self.assertFalse(shell.hardware_sensor.isEnabled())
-        self.assertTrue(shell.hardware_sensor.tabs.isTabVisible(shell.hardware_sensor.ntc_tab))
+        self.window.show()
+        self.app.processEvents()
+        panel=shell.hardware_sensor
+        self.assertTrue(panel.disabled_cards.isVisible())
+        self.assertTrue(panel.ds_card.isAncestorOf(panel.ds_gpio))
+        self.assertTrue(panel.ntc_card.isAncestorOf(panel.ntc_gpio))
+        self.assertTrue(panel.ds_gpio.isVisible())
+        self.assertTrue(panel.ntc_gpio.isVisible())
+        self.assertFalse(panel.ntc_gpio.isEnabled())
+        self.assertFalse(panel.tabs.isVisible())
         self.assertTrue(shell.temperature_source_button.isHidden())
         with patch.object(self.window, "send", return_value=True) as send:
             with patch.object(self.window, "port", object()):

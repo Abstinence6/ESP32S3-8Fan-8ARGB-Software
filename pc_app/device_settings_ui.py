@@ -1346,6 +1346,9 @@ class DeviceSettingsPanel(QWidget):
             self._budget_current = None
             self._budget_reload = False
             self.wifi_config.clear()
+            shell=getattr(self.controller,"dashboard",None)
+            if shell is not None:
+                shell.set_network_wifi_state(None)
             self.mqtt_config.clear()
             self._wifi_dirty = False
             self._mqtt_dirty = False
@@ -1856,6 +1859,9 @@ class DeviceSettingsPanel(QWidget):
             self._fail("Некоректна відповідь Wi-Fi від ESP32")
             return
         self.wifi_config = new
+        shell=getattr(self.controller,"dashboard",None)
+        if shell is not None:
+            shell.set_network_wifi_state(new)
         self._wifi_known = True
         self._update_buttons()
         self._mark_ready_if_initial_read()

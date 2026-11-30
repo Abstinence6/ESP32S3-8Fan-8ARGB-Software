@@ -4,15 +4,17 @@ from __future__ import annotations
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
-    QMessageBox, QPushButton, QVBoxLayout,
+    QMessageBox, QPushButton, QVBoxLayout, QFrame,
 )
 
 try:
+    from .responsive_layout import ActionFlowLayout
     from .autostart import (
         build_install_script, build_remove_script, current_task,
         invoke_uac, packaged_executable,
     )
 except ImportError:
+    from responsive_layout import ActionFlowLayout
     from autostart import (
         build_install_script, build_remove_script, current_task,
         invoke_uac, packaged_executable,
@@ -31,7 +33,9 @@ class DesktopSettingsPanel(QGroupBox):
         self.check_updates = QPushButton("Перевірити оновлення")
         self.check_updates.setToolTip("Перевірити нову версію FanARGBControl для Windows на GitHub Releases")
         self.check_updates.clicked.connect(self._check_updates)
-        layout.addWidget(self.check_updates)
+        update_row=ActionFlowLayout()
+        update_row.addWidget(self.check_updates)
+        layout.addLayout(update_row)
         self.smoothing = QCheckBox("Згладжувати зниження температури (підвищення — негайно)")
         self.smoothing.setChecked(_enabled(controller.settings.value("smoothTemperatures", "true")))
         self.smoothing.toggled.connect(
@@ -61,28 +65,32 @@ class DesktopSettingsPanel(QGroupBox):
         )
         note.setWordWrap(True)
         note.setMinimumWidth(0)
-        layout.addWidget(note)
-        row = QHBoxLayout()
+        line=QFrame()
+        line.setFrameShape(QFrame.Shape.HLine)
+        layout.addWidget(line)
+        form=QFormLayout()
         self.start_mode = QComboBox()
         self.start_mode.addItem("Інтерфейс (GUI)", "gui")
         self.start_mode.addItem("Фоновий агент (без вікна)", "agent")
-        row.addWidget(self.start_mode)
-        install = QPushButton("Увімкнути автозапуск (адмін)…")
-        install.clicked.connect(self._install)
-        row.addWidget(install)
-        remove = QPushButton("Вимкнути автозапуск…")
-        remove.clicked.connect(self._remove)
-        row.addWidget(remove)
-        layout.addLayout(row)
-        state_row = QHBoxLayout()
+        self.start_mode.setToolTip(note.text())
+        note.deleteLater()
+        form.addRow("Режим автозапуску",self.start_mode)
+        layout.addLayout(form)
+        self.autostart_actions=ActionFlowLayout()
+        self.install_start_button = QPushButton("Увімкнути автозапуск (адмін)…")
+        self.install_start_button.clicked.connect(self._install)
+        self.remove_start_button = QPushButton("Вимкнути автозапуск…")
+        self.remove_start_button.clicked.connect(self._remove)
+        self.check_start_button = QPushButton("Перевірити")
+        self.check_start_button.clicked.connect(self._refresh)
+        for button in (self.install_start_button,self.remove_start_button,self.check_start_button):
+            self.autostart_actions.addWidget(button)
+        layout.addLayout(self.autostart_actions)
         self.start_status = QLabel("Статус не перевірено")
+        self.start_status.setProperty("role","minor")
         self.start_status.setWordWrap(True)
         self.start_status.setMinimumWidth(0)
-        state_row.addWidget(self.start_status, 1)
-        check = QPushButton("Перевірити")
-        check.clicked.connect(self._refresh)
-        state_row.addWidget(check)
-        layout.addLayout(state_row)
+        layout.addWidget(self.start_status)
 
     def _check_updates(self) -> None:
         updater = getattr(self.controller, "startup_updater", None)

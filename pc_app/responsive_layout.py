@@ -1,6 +1,6 @@
 """A native, height-for-width action row, wrapping only when space runs out."""
 from PySide6.QtCore import QRect, QSize, Qt
-from PySide6.QtWidgets import QLayout
+from PySide6.QtWidgets import QLayout, QWidget, QBoxLayout, QSizePolicy
 
 
 class ActionFlowLayout(QLayout):
@@ -76,3 +76,34 @@ class ActionFlowLayout(QLayout):
             x += width + space
             line_height = max(line_height, height)
         return y + line_height
+
+
+class ResponsiveCardPair(QWidget):
+    """Two cards side by side at desktop widths, stacked on narrow windows."""
+
+    def __init__(self, first, second, parent=None, *, spacing=12):
+        super().__init__(parent)
+        self.cards = (first, second)
+        self.row = QBoxLayout(QBoxLayout.Direction.TopToBottom, self)
+        self.row.setContentsMargins(0, 0, 0, 0)
+        self.row.setSpacing(spacing)
+        for card in self.cards:
+            card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+            self.row.addWidget(card, 1)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+
+    def arrange(self):
+        required = 2 * max(card.minimumSizeHint().width() for card in self.cards) + self.row.spacing()
+        direction = (QBoxLayout.Direction.LeftToRight if self.width() >= required
+                     else QBoxLayout.Direction.TopToBottom)
+        if direction != self.row.direction():
+            self.row.setDirection(direction)
+            self.updateGeometry()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.arrange()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.arrange()

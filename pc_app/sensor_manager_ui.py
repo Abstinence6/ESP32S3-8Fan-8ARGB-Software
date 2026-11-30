@@ -15,6 +15,12 @@ except ImportError:
                            sensor_helper_task_status)
 
 
+try:
+    from .responsive_layout import ActionFlowLayout
+except ImportError:
+    from responsive_layout import ActionFlowLayout
+
+
 class SensorManagerPanel(QGroupBox):
     def __init__(self, controller):
         super().__init__("Датчики ПК")
@@ -44,7 +50,7 @@ class SensorManagerPanel(QGroupBox):
         self.helper_status = QLabel("Привілейований помічник: перевірка…")
         self.helper_status.setWordWrap(True)
         self.helper_status.setMinimumWidth(0)
-        helper_row = QHBoxLayout()
+        helper_row = ActionFlowLayout()
         helper_row.addWidget(self.force_scan_button)
         self.install_helper_button = QPushButton("Встановити / оновити помічник (UAC)")
         self.install_helper_button.clicked.connect(self.install_helper)
@@ -52,7 +58,6 @@ class SensorManagerPanel(QGroupBox):
         self.remove_helper_button = QPushButton("Видалити помічник")
         self.remove_helper_button.clicked.connect(self.remove_helper)
         helper_row.addWidget(self.remove_helper_button)
-        helper_row.addStretch(1)
         root.addLayout(helper_row)
         root.addWidget(self.helper_status)
         self.helper_timer = QTimer(self)

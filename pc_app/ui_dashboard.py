@@ -37,6 +37,8 @@ from device_settings_ui import DeviceSettingsPanel
 from diagnostics_ui import DiagnosticPanel
 from diagnostics import FanHealth
 from sensor_manager_ui import SensorManagerPanel
+from responsive_layout import ResponsiveCardPair, ActionFlowLayout
+from game_sync_ui import GameSyncDialog
 from fan_animation import FanRotor
 from v28_widgets import FanChannelTile, LedRing
 from channel_names_ui import ChannelNames, ChannelTitle, plain_tooltip
@@ -46,6 +48,7 @@ from PySide6.QtWidgets import (
     QLabel, QLayout, QPushButton, QProgressBar, QRadioButton, QScrollArea, QSplitter, QColorDialog,
     QStackedWidget, QVBoxLayout, QWidget, QDialog, QLineEdit, QListWidget, QMessageBox,
     QListWidgetItem, QSizePolicy, QTabWidget, QToolButton, QStyle, QApplication, QDialogButtonBox,
+    QFormLayout, QSpinBox,
 )
 
 
@@ -217,6 +220,14 @@ _NAV_PATHS = {
     "link": '<path d="m10 13 4-4M8 16l-1 1a4 4 0 0 1-6-6l4-4a4 4 0 0 1 6 0m2 10a4 4 0 0 0 6 0l4-4a4 4 0 0 0-6-6l-1 1"/>',
     "chart": '<path d="M3 3v18h18M6 16l5-6 4 4 6-8"/>',
     "layers": '<path d="m12 3 10 6-10 6L2 9Zm-10 11 10 6 10-6"/>',
+    "save": '<path d="M4 3h14l3 3v15H3V3Zm3 0v7h10V3M7 21v-7h10v7"/>',
+    "check": '<path d="m5 12 4 4L19 6"/>',
+    "off": '<path d="M12 2v10m-5.5-7a9 9 0 1 0 11 0"/>',
+    "file": '<path d="M5 3h9l5 5v13H5ZM14 3v6h5M8 14h8m-8 3h8"/>',
+    "back": '<path d="m8 6-5 5 5 5M3 11h12a5 5 0 0 1 0 10"/>',
+    "usb": '<path d="M12 22V3m-3 3 3-3 3 3M12 14 6 8m0 0v-3m6 12 6-5m0 0V9"/><circle cx="6" cy="4" r="1.5"/><rect x="16" y="6" width="4" height="4"/>',
+    "trash": '<path d="M4 6h16M9 6V3h6v3m-9 0 1 15h10l1-15M10 10v7m4-7v7"/>',
+    "copy": '<rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V3H3v13h5"/>',
 }
 
 def _nav_icon(key,color):
@@ -812,6 +823,29 @@ class DashboardShell(QWidget):
             ):
                 for index, icon in enumerate(icons):
                     tabs.setTabIcon(index, _nav_icon(icon, color))
+            panel=self.device_settings
+            buttons=[
+                (panel.channel_read_buttons["FAN"],"refresh"),(panel.channel_read_buttons["ARGB"],"refresh"),
+                (panel.channel_save_buttons["FAN"],"save"),(panel.channel_save_buttons["ARGB"],"save"),
+                (panel.argb_names_save,"save"),(panel.fan_pwm_refresh,"refresh"),(panel.fan_pwm_save,"save"),
+                (self.sdk_apply,"check"),(self.network_wifi_button,"wifi"),
+                (self.network_refresh_button,"refresh"),(self.controller.openrgb_reference_button,"file"),
+                (self.settings_panel.check_updates,"refresh"),(self.settings_panel.install_start_button,"check"),
+                (self.settings_panel.remove_start_button,"off"),(self.settings_panel.check_start_button,"refresh"),
+                (self.sensor_manager.force_scan_button,"refresh"),(self.sensor_manager.install_helper_button,"service"),
+                (self.sensor_manager.remove_helper_button,"trash"),(self.console_clear_button,"trash"),
+            ]
+            ota=self.maintenance_panel.ota_dialog
+            buttons.extend(((ota.pair_button,"usb"),(ota.disable_button,"off"),(ota.probe_button,"refresh"),
+                (ota.download_button,"file"),(ota.rollback,"back"),(ota.upload,"wifi"),(ota.choose_button,"file")))
+            if self.game_sync_panel is not None:
+                buttons.extend(((self.game_sync_panel.apply_button,"save"),
+                    (self.game_sync_panel.export_button,"file"),(self.game_sync_panel.copy_button,"copy")))
+            for button,icon in buttons:
+                primary=button.property("role")=="primary"
+                ink=("#101318" if dark else "#ffffff") if primary else color
+                button.setIcon(_nav_icon(icon,ink))
+                button.setIconSize(QSize(15,15))
 
     def _toggle_dashboard_theme(self) -> None:
         self.apply_dashboard_theme("light" if self.dashboard_theme == "dark" else "dark")
@@ -2348,39 +2382,74 @@ class DashboardShell(QWidget):
         quick.setParent(self)
         quick.hide()
 
+        # v57 network workspace: real SDK listener, host bridge, and the
+        # Wi-Fi receiver that is configured by the existing ESP32 protocol.
         openrgb = QWidget()
         openrgb_layout = QVBoxLayout(openrgb)
         openrgb_layout.setContentsMargins(0, 0, 0, 0)
         openrgb_layout.setSpacing(12)
-        native = QFrame()
-        native.setObjectName("quietCard")
-        native_layout = QVBoxLayout(native)
-        native_layout.setContentsMargins(17, 15, 17, 15)
+        self.sdk_card = QGroupBox("OpenRGB → ESP32")
+        native_layout = QVBoxLayout(self.sdk_card)
         native_layout.setSpacing(8)
-        native_layout.addWidget(_label("OPENRGB SDK", "sectionLabel"))
-        self.native_checkbox = QCheckBox("Native OpenRGB SDK · 8 зон")
+        self.native_checkbox = QCheckBox("Підключити OpenRGB")
         self.native_checkbox.toggled.connect(self.controller.toggle_native_openrgb)
         native_layout.addWidget(self.native_checkbox)
-        native_layout.addWidget(_label(
-            "Локальний сервер 127.0.0.1:6743. У OpenRGB увімкни Remote SDK server.",
-            "minor", True,
-        ))
-        openrgb_layout.addWidget(native)
-        rgb_box.setTitle("E1.31 / DDP · USB-міст і параметри передачі")
-        for label in rgb_box.findChildren(QLabel):
-            label.setWordWrap(True)
-            label.setMinimumWidth(0)
-        openrgb_layout.addWidget(rgb_box)
-        note = QFrame()
-        note.setObjectName("quietCard")
-        foot = QVBoxLayout(note)
-        foot.setContentsMargins(17, 14, 17, 14)
-        foot.addWidget(_label(
-            "Вісім E1.31 Universes (1–8) → 8 зон, DMX Start 1. "
-            "Для прямого Wi-Fi E1.31/DDP відкрий налаштування ESP32.",
-            "minor", True,
-        ))
-        openrgb_layout.addWidget(note)
+        form = QFormLayout()
+        self.sdk_host = QLineEdit(self.controller.openrgb_native.host)
+        self.sdk_host.setReadOnly(True)
+        self.sdk_host.setToolTip("OpenRGB SDK є локальним сервером без автентифікації; доступ із LAN не дозволено.")
+        self.sdk_port = QSpinBox()
+        self.sdk_port.setRange(1,65535)
+        self.sdk_port.setValue(self.controller.openrgb_native.port)
+        form.addRow("Сервер",self.sdk_host)
+        form.addRow("Порт SDK",self.sdk_port)
+        native_layout.addLayout(form)
+        flow = QHBoxLayout()
+        flow.addWidget(_label("OpenRGB","labelTitle"))
+        flow.addWidget(_label("→","minor"))
+        flow.addWidget(_label("USB / LAN · 8 зон","labelTitle"),1)
+        native_layout.addLayout(flow)
+        self.sdk_status = _label("Вимкнено","minor",True)
+        native_layout.addWidget(self.sdk_status)
+        self.sdk_apply = QPushButton("Підключити / застосувати")
+        self.sdk_apply.setProperty("role","primary")
+        self.sdk_apply.clicked.connect(self.controller.apply_openrgb_settings)
+        native_layout.addWidget(self.sdk_apply,alignment=Qt.AlignmentFlag.AlignLeft)
+        native_layout.addStretch(1)
+
+        self.network_card=QGroupBox("Мережеві кадри")
+        network_layout=QVBoxLayout(self.network_card)
+        self.controller.bridge_checkbox.setText("E1.31 → USB / LAN")
+        network_layout.addWidget(self.controller.bridge_checkbox)
+        network_layout.addWidget(self.controller.bridge_status)
+        self.ddp_indicator=QCheckBox("DDP / LAN")
+        self.ddp_indicator.setEnabled(False)
+        self.ddp_indicator.setToolTip("Індикатор Wi-Fi: прошивка запускає DDP і прямий E1.31 разом; окремої команди вмикання DDP немає.")
+        network_layout.addWidget(self.ddp_indicator)
+        self.ddp_status=_label("Стан Wi-Fi ESP32 ще не зчитано","minor",True)
+        network_layout.addWidget(self.ddp_status)
+        detail=_label("DDP · UDP 4048; E1.31 · UDP 5568. Зовнішні кадри мають таймаут; аварійний захист і ліміт струму залишаються активними.","minor",True)
+        network_layout.addWidget(detail)
+        network_actions=ActionFlowLayout()
+        self.network_wifi_button=self.controller.network_wifi_button
+        self.network_wifi_button.setText("Налаштувати Wi-Fi…")
+        self.network_refresh_button=QPushButton("Оновити стан")
+        self.network_refresh_button.clicked.connect(self.refresh_network_state)
+        network_actions.addWidget(self.network_wifi_button)
+        network_actions.addWidget(self.network_refresh_button)
+        network_actions.addWidget(self.controller.openrgb_reference_button)
+        network_layout.addLayout(network_actions)
+        network_layout.addStretch(1)
+        self.rgb_network_pair=ResponsiveCardPair(self.sdk_card,self.network_card)
+        openrgb_layout.addWidget(self.rgb_network_pair)
+        self.game_sync_card=QGroupBox("Ігрова синхронізація")
+        self.game_sync_layout=QVBoxLayout(self.game_sync_card)
+        openrgb_layout.addWidget(self.game_sync_card)
+        self.game_sync_panel=None
+        # Keep the old container owned; its real controls are now mounted
+        # in these cards and its other legacy actions are detached below.
+        rgb_box.setParent(self)
+        rgb_box.hide()
         sync_page = _ActiveTabPage()
         sync_layout = QVBoxLayout(sync_page)
         sync_layout.setContentsMargins(0, 10, 0, 0)
@@ -2445,6 +2514,42 @@ class DashboardShell(QWidget):
             self.case_layout.select_fan(ch)
         elif self.is_argb_available(ch):
             self.zone_box.setCurrentIndex(ch-1)
+
+    def mount_game_sync(self, service):
+        if self.game_sync_panel is not None:
+            return
+        self.game_sync_panel=GameSyncDialog(service,self.game_sync_card,embedded=True)
+        self.game_sync_layout.addWidget(self.game_sync_panel)
+        self.game_sync_panel.show()
+        self._refresh_navigation_icons()
+
+    def refresh_network_state(self):
+        panel=self.device_settings
+        if not self.controller.port or not panel.connected:
+            self.set_network_wifi_state(None)
+            return
+        if (panel._active is not None or panel._verify is not None
+                or panel._row_batch_kind is not None or panel._power_pending is not None
+                or self.profile_operation.busy):
+            self.ddp_status.setText("Дочекайся завершення поточної операції ESP32.")
+            return
+        if self.controller.send("WIFI CONFIG?"):
+            self.ddp_indicator.setChecked(False)
+            self.ddp_status.setText("Очікуємо стан Wi-Fi від ESP32…")
+
+    def set_network_wifi_state(self, state):
+        # This is verified Wi-Fi configuration, not proof of incoming UDP.
+        online=bool(state and state.get("enabled") and state.get("connected"))
+        self.ddp_indicator.setChecked(online)
+        if not state:
+            text="Стан Wi-Fi ESP32 невідомий"
+        elif online:
+            text=f"Wi-Fi підключено · {state.get('ip','—')} · останнє зчитування ESP32"
+        elif state.get("enabled"):
+            text="Wi-Fi налаштовано, очікує підключення"
+        else:
+            text="Wi-Fi вимкнено · прямі мережеві кадри недоступні"
+        self.ddp_status.setText(text)
 
     def _refresh_argb_zone_tiles(self) -> None:
         selected = self.zone_box.currentData()
@@ -2873,9 +2978,7 @@ class DashboardShell(QWidget):
             notice_layout.addWidget(_label("Локальні датчики вимкнено","labelTitle",True))
             notice_layout.addWidget(_label("DS18B20 / NTC недоступні у поточній конфігурації проєкту.", "minor",True))
             ll.addWidget(notice)
-            self.hardware_sensor.setEnabled(False)
-            self.hardware_sensor.tabs.setTabVisible(self.hardware_sensor.ntc_tab,True)
-            self.hardware_sensor.tabs.setTabVisible(self.hardware_sensor.tabs.indexOf(self.hardware_sensor.graph_box),False)
+            self.hardware_sensor.present_disabled_cards()
         ll.addWidget(self.hardware_sensor)
         ll.addStretch(1)
         self._local_sensor_page=local

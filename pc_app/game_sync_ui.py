@@ -4,14 +4,16 @@ import json
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from PySide6.QtCore import QObject,QTimer,Signal
+from PySide6.QtCore import QObject,QTimer,Signal,Qt
 from PySide6.QtWidgets import QDialog,QVBoxLayout,QFormLayout,QLabel,QLineEdit,QCheckBox,QComboBox,QPushButton,QFileDialog,QDialogButtonBox,QMessageBox,QApplication
 try:
     from .game_sync import KEY,THEMES,loads,default_config,command,token,config_text,EventReceiver
     from .application_profiles import scan_processes
+    from .responsive_layout import ActionFlowLayout
 except ImportError:
     from game_sync import KEY,THEMES,loads,default_config,command,token,config_text,EventReceiver
     from application_profiles import scan_processes
+    from responsive_layout import ActionFlowLayout
 
 class GameSync(QObject):
     changed=Signal(str)
@@ -51,7 +53,7 @@ class GameSync(QObject):
     def handle_line(self,line):
         if line.startswith("ERR FXGAME"):
             self.active=None;self.last_attempt=time.monotonic()
-            self.message("Група неактивна або команда відхилена; запусти групу в Макеті ПК")
+            self.message("Група неактивна або команда відхилена; запусти групу в розділі Підсвітка")
             return True
         if line.startswith("OK FXGAME "):
             if self.active:self.message("Ігрова сцена підтверджена · "+self.active[1])
@@ -89,12 +91,18 @@ class GameSync(QObject):
         self.executor.shutdown(wait=False,cancel_futures=True)
 
 class GameSyncDialog(QDialog):
-    def __init__(self,service,parent=None):
+    def __init__(self,service,parent=None,*,embedded=False):
         super().__init__(parent);self.service=service
+        self.embedded=embedded
+        if embedded:
+            self.setWindowFlags(Qt.WindowType.Widget)
+        else:
+            self.setMinimumWidth(490)
         self.setWindowTitle("Ігрова синхронізація")
-        self.setMinimumWidth(490)
         outer=QVBoxLayout(self)
-        note=QLabel("Потрібна активна ARGB-група з вкладки «Макет ПК». Ефект тимчасовий, без запису NVS; після виходу з гри або втрати подій ESP32 повертає базову сцену. Без ін'єкцій у процес гри.")
+        if embedded:
+            outer.setContentsMargins(0,0,0,0)
+        note=QLabel("Потрібна активна ARGB-група в розділі «Підсвітка». Ефект тимчасовий, без запису NVS; після виходу з гри або втрати подій ESP32 повертає базову сцену.")
         note.setWordWrap(True);outer.addWidget(note)
         cfg=service.config
         self.enabled=QCheckBox("Увімкнути ігрову синхронізацію");self.enabled.setChecked(cfg["enabled"]);outer.addWidget(self.enabled)
@@ -105,17 +113,29 @@ class GameSyncDialog(QDialog):
         self.adapter.setCurrentIndex(self.adapter.findData(cfg["adapter"]));form.addRow("Джерело:",self.adapter)
         self.group=QComboBox()
         for i in range(1,9):self.group.addItem(f"Група {i}",i)
-        self.group.setCurrentIndex(cfg["slot"]-1);form.addRow("ARGB:",self.group)
-        self.theme=QComboBox();self.theme.addItems(list(THEMES));self.theme.setCurrentText(cfg["theme"]);form.addRow("Профіль процесу:",self.theme)
+        self.group.setCurrentIndex(cfg["slot"]-1);form.addRow("Група ARGB:",self.group)
+        self.theme=QComboBox();self.theme.addItems(list(THEMES));self.theme.setCurrentText(cfg["theme"]);form.addRow("Профіль:",self.theme)
         outer.addLayout(form)
         self.adapter.currentIndexChanged.connect(self._adapter_changed)
         self._adapter_changed()
-        export=QPushButton("Експорт конфігурації CS2 GSI…");export.clicked.connect(self.export_cfg);outer.addWidget(export)
-        copy=QPushButton("Скопіювати токен локальних подій");copy.clicked.connect(lambda:QApplication.clipboard().setText(token(service.controller.settings)));outer.addWidget(copy)
+        actions=ActionFlowLayout()
+        self.export_button=QPushButton("Експорт CS2 GSI…")
+        self.export_button.clicked.connect(self.export_cfg)
+        actions.addWidget(self.export_button)
+        self.copy_button=QPushButton("Скопіювати токен HTTP")
+        self.copy_button.clicked.connect(lambda:QApplication.clipboard().setText(token(service.controller.settings)))
+        actions.addWidget(self.copy_button)
+        if embedded:
+            self.apply_button=QPushButton("Застосувати")
+            self.apply_button.setProperty("role","primary")
+            self.apply_button.clicked.connect(self.save)
+            actions.addWidget(self.apply_button)
+        outer.addLayout(actions)
         self.status=QLabel(service.status);self.status.setWordWrap(True);outer.addWidget(self.status)
         service.changed.connect(self.status.setText)
-        footer=QDialogButtonBox(QDialogButtonBox.StandardButton.Save|QDialogButtonBox.StandardButton.Cancel)
-        footer.accepted.connect(self.save);footer.rejected.connect(self.reject);outer.addWidget(footer)
+        if not embedded:
+            footer=QDialogButtonBox(QDialogButtonBox.StandardButton.Save|QDialogButtonBox.StandardButton.Cancel)
+            footer.accepted.connect(self.save);footer.rejected.connect(self.reject);outer.addWidget(footer)
     def _adapter_changed(self):
         self.theme.setEnabled(self.adapter.currentData()=="process")
         if self.adapter.currentData()=="cs2":self.exe.setText("cs2.exe")
@@ -130,4 +150,12 @@ class GameSyncDialog(QDialog):
                    adapter=self.adapter.currentData(),slot=self.group.currentData(),theme=self.theme.currentText())
         try:self.service.configure(value)
         except (ValueError,TypeError) as exc:QMessageBox.warning(self,"Ігрова синхронізація",str(exc));return
-        self.accept()
+        if self.embedded:
+            self.status.setText(self.service.status)
+        else:
+            self.accept()
+
+    def reject(self):
+        # Escape in an embedded editor must not make the settings card vanish.
+        if not self.embedded:
+            super().reject()

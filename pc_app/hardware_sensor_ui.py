@@ -12,6 +12,12 @@ from PySide6.QtWidgets import (
 )
 
 
+try:
+    from .responsive_layout import ResponsiveCardPair
+except ImportError:
+    from responsive_layout import ResponsiveCardPair
+
+
 _UNCHECKED = "Не опитано — підключіть ESP32-S3 і перевірте підтримку локальних датчиків."
 
 
@@ -149,6 +155,43 @@ class HardwareSensorPanel(QGroupBox):
         self.graph.addLegend()
         graph_layout.addWidget(self.graph)
         self.tabs.addTab(self.graph_box, "Графіки")
+
+    def present_disabled_cards(self) -> None:
+        """Present the real dormant inputs without the active discovery UI."""
+        if hasattr(self, "disabled_cards"):
+            return
+        self.setTitle("Локальні датчики · вимкнено в main")
+        root = self.layout()
+        self.ds_card = QGroupBox("DS18B20 · 1-Wire")
+        self.ntc_card = QGroupBox("NTC · ADC")
+        # Reparent the original editors; their validated ranges and signals
+        # remain available in the enabled-peripheral build.
+        for card, box in ((self.ds_card,self.ds_box),(self.ntc_card,self.ntc_box)):
+            self.tabs.removeTab(self.tabs.indexOf(box))
+            target=QVBoxLayout(card)
+            target.addWidget(box)
+            box.show()
+            form=box.layout()
+            # Only the GPIO and parameter fields are needed in this
+            # disabled workspace; other actions and notes stay dormant.
+            keep={self.ds_gpio} if box is self.ds_box else {self.ntc_gpio,*self.ntc_fields}
+            for row in range(form.rowCount()-1,-1,-1):
+                item=form.itemAt(row,QFormLayout.ItemRole.FieldRole)
+                field=item.widget() if item is not None else None
+                if field not in keep:
+                    form.setRowVisible(row,False)
+        for index in range(root.count()):
+            item=root.itemAt(index)
+            if item.widget() is not None:
+                item.widget().hide()
+            elif item.layout() is not None:
+                for sub in range(item.layout().count()):
+                    widget=item.layout().itemAt(sub).widget()
+                    if widget is not None:widget.hide()
+        self.disabled_cards=ResponsiveCardPair(self.ds_card,self.ntc_card)
+        root.addWidget(self.disabled_cards)
+        self.disabled_cards.show()
+        self.setEnabled(False)
 
     def set_ds_supported(self, supported: bool, legacy_enabled: bool = False) -> None:
         if self.ds_supported == supported:

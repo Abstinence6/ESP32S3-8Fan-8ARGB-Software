@@ -45,7 +45,7 @@ from lan_control import open_buffered_lan, usb_only, address as lan_address
 from lan_control_ui import LanDialog
 from serial_tx import SerialTransmitter
 from rgb_stream import AdaptiveRgbStream
-from openrgb_native import OpenRGBNativeServer
+from openrgb_native import OpenRGBNativeServer, PORT as OPENRGB_PORT
 from port_recovery import (PortRecovery, SerialHeartbeat, LAST_CONNECTION_KEY,
                            AUTO_CONNECT_KEY, auto_connect_enabled,
                            encode_last_connection, decode_last_connection)
@@ -67,7 +67,7 @@ from application_profiles import (
     runtime_commands, scan_processes,
 )
 from application_profiles_ui import ApplicationProfilesDialog
-from game_sync_ui import GameSync,GameSyncDialog
+from game_sync_ui import GameSync
 from pid_autotune_ui import PidAutotuneDialog
 from telemetry_store import TelemetryStore
 from sensor_pipeline import (
@@ -181,11 +181,18 @@ class FanArgbWindow(QMainWindow):
         self._last_hwtemp_line = ""
         self.temperature_future: Future | None = None
         self.sacn = E131Listener()
-        self.openrgb_native = OpenRGBNativeServer()
+        try:
+            sdk_port=int(self.settings.value("openRgbSdkPortV57",OPENRGB_PORT))
+            if not 1<=sdk_port<=65535:
+                raise ValueError("SDK port")
+        except (ValueError,TypeError):
+            sdk_port=OPENRGB_PORT
+        self.openrgb_native = OpenRGBNativeServer(port=sdk_port)
         self.rgb_stream = AdaptiveRgbStream()
         self.sacn_forwarded = 0
         self._build_ui()
         self.game_sync = GameSync(self)
+        self.dashboard.mount_game_sync(self.game_sync)
         self._setup_tray()
         self.refresh_ports()
         self._update_auto_connect_hint()
@@ -611,6 +618,8 @@ class FanArgbWindow(QMainWindow):
         ):
             button = QPushButton(label)
             button.clicked.connect(handler)
+            if handler == self.export_openrgb_reference:
+                self.openrgb_reference_button=button
             config_files.addWidget(button)
         rgb_layout.addLayout(config_files)
         hardware_rgb = QHBoxLayout()
@@ -625,6 +634,7 @@ class FanArgbWindow(QMainWindow):
         hardware_rgb.addWidget(budget_button)
         wifi_button = QPushButton("Wi-Fi / E1.31 / DDP…")
         wifi_button.clicked.connect(self.configure_wifi)
+        self.network_wifi_button=wifi_button
         hardware_rgb.addWidget(wifi_button)
         rgb_layout.addLayout(hardware_rgb)
         e131_row = QHBoxLayout()
@@ -2346,7 +2356,10 @@ class FanArgbWindow(QMainWindow):
         self.log(f"Fan Health FAN {self.current_fan}: еталон скинуто")
 
     def open_game_sync(self) -> None:
-        if self.game_sync is not None:GameSyncDialog(self.game_sync,self).exec()
+        if self.game_sync is not None:
+            self.dashboard.show_page("argb")
+            self.dashboard.argb_workspace_tabs.setCurrentIndex(1)
+            self.dashboard.game_sync_panel.exe.setFocus()
 
     def open_application_profiles(self) -> None:
         self.dashboard._open_device_tab("apps")
@@ -2728,15 +2741,31 @@ class FanArgbWindow(QMainWindow):
         self.dashboard._open_device_tab("wifi")
         self.dashboard.device_settings.wifi_ssid.setFocus()
 
+    def apply_openrgb_settings(self) -> None:
+        shell=self.dashboard
+        port=shell.sdk_port.value()
+        if shell.native_checkbox.isChecked():
+            if port != self.openrgb_native.port:
+                self.openrgb_native.stop()
+                self.toggle_native_openrgb(True)
+            else:
+                shell.sdk_status.setText(f"SDK слухає 127.0.0.1:{port}")
+        else:
+            self.openrgb_native.port=port
+            self.settings.setValue("openRgbSdkPortV57",port)
+            shell.sdk_status.setText(f"Порт {port} збережено на ПК · SDK вимкнено")
+
     def toggle_native_openrgb(self, enabled: bool) -> None:
         self.rgb_stream.reset()
         if enabled and self.dashboard.temperature_argb.active:
             self.dashboard.temperature_argb.stop()
         if not enabled:
             self.openrgb_native.stop()
+            self.dashboard.sdk_status.setText("Вимкнено")
             return
         if not self.port or self.led_counts is None:
             self.log("Native OpenRGB: підключи ESP та дочекайся LEDCOUNTS")
+            self.dashboard.sdk_status.setText("Підключи ESP32 та дочекайся LEDCOUNTS.")
             box = self.dashboard.native_checkbox
             box.blockSignals(True)
             box.setChecked(False)
@@ -2746,11 +2775,18 @@ class FanArgbWindow(QMainWindow):
             self.bridge_checkbox.setChecked(False)
         if self.dashboard.studio.active:
             self.dashboard.studio.stop()
+        port=self.dashboard.sdk_port.value()
         try:
+            if self.openrgb_native.port!=port:
+                self.openrgb_native.stop()
+                self.openrgb_native.port=port
             self.openrgb_native.start(self.led_counts)
+            self.settings.setValue("openRgbSdkPortV57",port)
             self.dashboard.clear_argb_preview()
-            self.log("OpenRGB SDK: 127.0.0.1:6743, один контролер із 8 зонами")
+            self.dashboard.sdk_status.setText(f"SDK слухає 127.0.0.1:{port}")
+            self.log(f"OpenRGB SDK: 127.0.0.1:{port}, один контролер із 8 зонами")
         except (OSError, ValueError) as exc:
+            self.dashboard.sdk_status.setText(f"SDK не запущено: {exc}")
             self.log(f"OpenRGB SDK: {exc}")
             box = self.dashboard.native_checkbox
             box.blockSignals(True)
