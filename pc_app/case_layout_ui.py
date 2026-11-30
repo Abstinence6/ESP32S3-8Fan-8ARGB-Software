@@ -615,17 +615,43 @@ class CaseLayoutPanel(QWidget):
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.group_name=QLineEdit();self.group_name.setMaxLength(48);self.group_name.editingFinished.connect(self._rename_group)
         form.addRow("Назва",self.group_name)
+        # A single full-width catalog. Headers are not selectable; the
+        # preset identity is itemData, independent of header/row ordering.
         self.effect_preset=QComboBox()
-        self.effect_preset.addItem("Власна комбінація")
-        for name,_,_ in GROUP_PRESETS:self.effect_preset.addItem(name)
-        self.effect_preset.activated.connect(self._select_preset)
-        form.addRow("Готовий ефект",self.effect_preset)
-        self.layout=QComboBox();self.layout.addItems(LAYOUTS);form.addRow("Геометрія ефекту",self.layout)
-        self.effect=QComboBox();self.effect.addItems(MODES);form.addRow("Ефект",self.effect)
+        self.effect_preset.setAccessibleName("Ефект групи")
+        self.effect_preset.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.effect_preset.setMinimumContentsLength(12)
+        self._manual_effect=False
+        for spatial,title in ((False,"Групові ефекти"),(True,"Просторові ефекти")):
+            self.effect_preset.addItem(title)
+            header=self.effect_preset.model().item(self.effect_preset.count()-1)
+            header.setEnabled(False)
+            font=header.font();font.setBold(True);header.setFont(font)
+            for i,(name,layout,_) in enumerate(GROUP_PRESETS,1):
+                if (layout>=FIRST_SPATIAL)==spatial:
+                    self.effect_preset.addItem(name.split(" · ",1)[-1].capitalize(),i)
+        self.effect_preset.insertSeparator(self.effect_preset.count())
+        self.effect_preset.addItem("Власний ефект…",0)
+        self.effect_preset.activated.connect(self._activate_effect_choice)
+        form.addRow(_label("Ефект","labelTitle"))
+        form.addRow(self.effect_preset)
+        self.manual_effect_panel=QWidget()
+        manual=QVBoxLayout(self.manual_effect_panel);manual.setContentsMargins(0,2,0,2);manual.setSpacing(4)
+        self.layout=QComboBox();self.layout.addItems(LAYOUTS)
+        self.layout.setAccessibleName("Розподіл LED")
+        self.layout.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.layout.setMinimumContentsLength(12)
+        manual.addWidget(_label("Розподіл LED"));manual.addWidget(self.layout)
+        self.effect=QComboBox();self.effect.addItems(MODES)
+        self.effect.setAccessibleName("Алгоритм")
+        manual.addWidget(_label("Алгоритм"));manual.addWidget(self.effect)
+        self.manual_effect_panel.hide()
+        form.addRow(self.manual_effect_panel)
         self.geometry_hint=_label("")
         self.geometry_hint.setWordWrap(True)
         form.addRow(self.geometry_hint)
         self.gap=QSpinBox();self.gap.setRange(0,64);form.addRow("Проміжок",self.gap)
+        self.gap_label=form.labelForField(self.gap)
         speed_row=QHBoxLayout()
         self.speed=QSlider(Qt.Orientation.Horizontal);self.speed.setRange(1,10)
         self.speed.setAccessibleName("Швидкість групового ефекту")
@@ -793,7 +819,7 @@ class CaseLayoutPanel(QWidget):
         self.colors=[list(g["primary"]),list(g["secondary"])]
         self.reverse.setChecked(bool(g["reverse"]&(1<<(self.selected-1))))
         self.loading=False
-        self._sync_preset()
+        self._sync_preset(reset_manual=True)
         self._update_swatches()
         self._draw_links()
         self._update_inspector()
@@ -998,8 +1024,17 @@ class CaseLayoutPanel(QWidget):
         color=QColorDialog.getColor(QColor(*self.colors[i]),self)
         if color.isValid():self.colors[i]=[color.red(),color.green(),color.blue()];self._changed();self._update_swatches()
 
+    def _activate_effect_choice(self,row):
+        preset=self.effect_preset.itemData(row)
+        if preset is not None:self._select_preset(preset)
+
     def _select_preset(self,index):
-        if self.loading or not index:return
+        if self.loading:return
+        self._manual_effect=index==0
+        if self._manual_effect:
+            # Opening custom controls does not change the current scene.
+            self._sync_preset()
+            return
         _,layout,mode=GROUP_PRESETS[index-1]
         self.loading=True
         try:
@@ -1008,11 +1043,14 @@ class CaseLayoutPanel(QWidget):
         finally:self.loading=False
         self._changed()
 
-    def _sync_preset(self):
+    def _sync_preset(self,reset_manual=False):
         pair=(self.layout.currentIndex(),self.effect.currentIndex()+1)
-        index=next((i for i,(_,layout,mode) in enumerate(GROUP_PRESETS,1)
+        preset=next((i for i,(_,layout,mode) in enumerate(GROUP_PRESETS,1)
                     if (layout,mode)==pair),0)
-        self.effect_preset.setCurrentIndex(index)
+        if reset_manual:self._manual_effect=not bool(preset)
+        elif not preset:self._manual_effect=True
+        self.effect_preset.setCurrentIndex(self.effect_preset.findData(0 if self._manual_effect else preset))
+        self.manual_effect_panel.setVisible(self._manual_effect)
 
     def _changed(self,*args):
         if self.loading or not hasattr(self,"colors"):return
@@ -1274,12 +1312,14 @@ class CaseLayoutPanel(QWidget):
         layout=self._current()["layout"]
         supported=layout<=self.max_layout
         self.gap.setEnabled(layout<8)
+        self.gap.setVisible(layout<8)
+        self.gap_label.setVisible(layout<8)
         if layout>=FIRST_SPATIAL:
-            detail="Спільне поле X/Y · кожен LED має свою точку. Перемісти кільце на макеті; застосуй для запису координат в ESP32."
+            detail="Просторовий · координати LED на макеті"
         elif layout>=8:
-            detail="Ціле кільце — один крок групового ефекту; порядок каналів важливий."
+            detail="Груповий · ціле кільце — один крок"
         else:
-            detail=""
+            detail="Груповий · порядок каналів"
         if not supported:
             detail+=(" " if detail else "")+"Потрібна прошивка з FXLAYOUT; доступний локальний preview."
         self.geometry_hint.setText(detail)

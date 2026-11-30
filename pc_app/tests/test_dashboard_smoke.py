@@ -3137,6 +3137,34 @@ class DashboardSmokeTests(unittest.TestCase):
             self.window.port=None
             panel.set_supported(False)
 
+    def test_group_effect_catalog_has_one_visible_selector_and_custom_editor(self):
+        from unittest.mock import patch
+        from case_layout import GROUP_PRESETS
+        panel=self.window.dashboard.case_layout
+        with patch.object(self.window,"send",return_value=True) as send:
+            panel.edit_group(1)
+            self.assertTrue(panel.manual_effect_panel.isHidden())
+            group=panel._current()
+            initial=(group["layout"],group["mode"])
+            panel._activate_effect_choice(panel.effect_preset.findData(0))
+            self.assertFalse(panel.manual_effect_panel.isHidden())
+            self.assertEqual(initial,(group["layout"],group["mode"]))
+            panel.layout.setCurrentIndex(15)
+            panel.effect.setCurrentIndex(5)
+            self.assertEqual((group["layout"],group["mode"]),(15,6))
+            self.assertEqual(panel.effect_preset.currentData(),0)
+            panel._load()
+            self.assertFalse(panel.manual_effect_panel.isHidden())
+            preset=next(i for i,(_,l,m) in enumerate(GROUP_PRESETS,1) if (l,m)==(12,2))
+            panel._activate_effect_choice(panel.effect_preset.findData(preset))
+            self.assertEqual((group["layout"],group["mode"]),(12,2))
+            self.assertTrue(panel.manual_effect_panel.isHidden())
+            self.assertTrue(panel.gap.isHidden())
+            self.assertEqual(panel.effect_preset.currentData(),preset)
+            panel._load()
+            self.assertTrue(panel.manual_effect_panel.isHidden())
+            send.assert_not_called()
+
     def test_spatial_group_presets_and_coordinate_verification(self):
         from unittest.mock import patch
         from case_layout import GROUP_PRESETS
