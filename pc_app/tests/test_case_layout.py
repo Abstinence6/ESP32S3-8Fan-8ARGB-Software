@@ -64,3 +64,42 @@ class CaseLayoutTests(unittest.TestCase):
         r=parse_group("FXGROUP ID=1 ACTIVE=3 BOOT=1 LAYOUT=0 GAP=0 REVERSE=0 MODE=5 SPEED=3 BRIGHT=64 DIR=0 R1=20,160,255 R2=255,50,140 CHANNELS=2,1 ANGLES=0,90,0,0,0,0,0,0")
         self.assertEqual(r[1]["channels"],[2,1])
         self.assertEqual(r[2][1],90)
+
+    def test_spatial_geometry_order_and_readback(self):
+        from pc_app.case_layout import spatial_led_index, parse_group_geometry
+        d=loads("");g=d["groups"][0]
+        g.update(channels=[1,2],layout=11,mode=1,bright=255,primary=[0,0,0],secondary=[255,0,0])
+        d["positions"][0]=[100,200,0]
+        d["positions"][1]=[400,200,0]
+        before=preview_group(g,d["positions"],[12]*8,0)
+        self.assertLess(before[1][0][0],before[2][0][0])
+        self.assertGreater(before[1][3][0],before[1][9][0])
+        g["channels"].reverse()
+        self.assertEqual(before,preview_group(g,d["positions"],[12]*8,0))
+        d["positions"][0][0]=200
+        after=preview_group(g,d["positions"],[12]*8,0)
+        self.assertGreater(after[1][0][0],before[1][0][0])
+        self.assertEqual(after[2],before[2])
+        d["positions"][0][2]=90
+        self.assertEqual(after,preview_group(g,d["positions"],[12]*8,0))
+        self.assertGreater(spatial_led_index(11,[200,200],3,12),spatial_led_index(11,[200,200],9,12))
+        xy=[p[:2] for p in d["positions"]]
+        cmd=group_command(1,g,d["positions"]).split()
+        self.assertEqual(list(map(int,cmd[-16:])),[v for p in xy for v in p])
+        line="FXGROUP ID=1 ACTIVE=3 BOOT=0 LAYOUT=11 GAP=0 REVERSE=0 MODE=1 SPEED=3 BRIGHT=255 DIR=0 R1=0,0,0 R2=255,0,0 CHANNELS=2,1 ANGLES=90,0,0,0,0,0,0,0"
+        with self.assertRaises((ValueError,KeyError)):parse_group(line)
+        line+=" XY="+",".join(str(v) for p in xy for v in p)
+        self.assertEqual(parse_group_geometry(line),xy)
+        self.assertEqual(parse_group(line)[1]["layout"],11)
+        with self.assertRaises(ValueError):group_command(1,g,[[0,0,0]]*8)
+
+    def test_extended_group_mappings_and_all_spatial_modes(self):
+        d=loads("");g=d["groups"][0]
+        g.update(channels=[1,2,3],mode=1,bright=255,primary=[0,0,0],secondary=[255,0,0])
+        for layout in range(8,19):
+            g["layout"]=layout
+            frames=preview_group(g,d["positions"],[30]*8,2.0)
+            self.assertEqual(set(frames),{1,2,3})
+            self.assertTrue(all(len(row)==12 for row in frames.values()))
+            if layout<11:
+                self.assertTrue(all(len(set(row))==1 for row in frames.values()))

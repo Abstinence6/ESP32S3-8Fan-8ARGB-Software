@@ -5,8 +5,7 @@ The ninth desktop page (Ctrl+9) shows a schematic 2D PC case. Drag eight numbere
 fans; select a fan and rotate 0–359 degrees using the angle field, ±90 buttons,
 or Shift+mouse wheel. The angle is a cyclic LED offset rounded down to a whole
 physical pixel, not fan RPM or airflow. The amber marker indicates the reference
-position. Coordinates are PC-only; the selected group order, LED angles, reversal,
-layout mode, virtual gap and effect are sent to ESP32 by explicit Apply.
+position. Legacy layouts send the selected group order, LED angles, reversal, layout mode, virtual gap and effect by explicit Apply. Spatial layouts additionally transmit all eight ring-center X/Y positions.
 The ordered list supports drag reorder and sorting by x/y coordinates.
 The preview is illustrative; actual LED counts come from ESP32, and hardware
 current limit and fault overlays always take precedence.
@@ -66,3 +65,11 @@ telemetry, logging and safeguards remain intact. The diagnostic service can
 show all physical channels on demand, including hidden ones. Firmware-wide
 operations and external Home Assistant/OpenRGB clients retain their existing
 physical eight-channel protocol. Layout changes are a desktop-only update.
+
+## Spatial and expanded group effects
+
+The new firmware advertises `FXLAYOUT=18`. Existing IDs 0–7 and the 18 effect patterns are unchanged. Choose a mapping and then any effect, colors, speed, brightness and direction. New ring mappings (8–10) use equal steps by group order, alternating whole rings, or center-out by ring order. Spatial mappings (11–18) are horizontal, vertical, two diagonals, radial from case center, angular around case center, diamond distance, and a continuous two-axis grid. Spatial mapping does not depend on group order or virtual gap.
+
+Each physical ring is modeled as a circle of radius 24 case units on the existing 555 × 493 side-elevation canvas. For each actual LED count, the controller computes its location from the center, logical LED index, ring rotation and group reversal. The strip's independent hardware reversal is applied by the existing output stage. Preview colors are sampled at fixed visible locations, so moving a ring changes the field at that ring, not at the others. This is a 2D circular-ring approximation; arbitrary strip paths and true 3D coordinates are not represented. Preview animation/brightness is illustrative, not measured optical output.
+
+`FXGROUP SET` retains its original arguments. For layouts >=11 it additionally requires eight X/Y pairs after the eight angles, all bounded to the canvas margins (40..515, 40..453). Readback adds `XY=x1,y1,...,x8,y8` only for spatial layouts. Apply/Save verifies all coordinates before saving. Named RGB profiles preserve geometry; older firmware is not sent unsupported layouts. ESP32 renders autonomously, including opt-in boot, without Windows or continuous RGB streaming. All frames still pass through existing current-limit and warning-overlay logic. NVS group records migrate on read from GRP1 to GRP2 in RAM, and the first explicit group save writes GRP2. Older firmware safely ignores the newer record, so export or restore compatible scenes before downgrading. No flash writes occur during rendering or dragging.

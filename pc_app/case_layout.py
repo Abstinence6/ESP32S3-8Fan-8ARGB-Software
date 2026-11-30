@@ -12,7 +12,13 @@ except ImportError:
 # Keep the wire/NVS layout IDs unchanged. Strip (0) is continuous per-pixel
 # sequencing; Sequential (3) intentionally uses one sample per whole ring.
 LAYOUTS = ("Послідовно", "Паралельно", "Зсув фази", "По кільцях",
-           "Парні / непарні", "Назустріч", "Від центру", "До центру")
+           "Парні / непарні", "Назустріч", "Від центру", "До центру",
+           "Група · рівні кроки", "Група · чергування кілець", "Група · від центру",
+           "Простір · горизонталь", "Простір · вертикаль", "Простір · діагональ ↘",
+           "Простір · діагональ ↙", "Простір · радіальна хвиля",
+           "Простір · обертання", "Простір · ромб", "Простір · 2D сітка")
+FIRST_SPATIAL = 11
+MAX_LAYOUT = len(LAYOUTS)-1
 KEY = "caseLayoutV1"
 INSTALLED_KEY = "installedChannelMaskV1"
 
@@ -35,7 +41,7 @@ def load_installed_mask(settings):
         return 255
 
 # v28 side elevation: 391 x 325 chassis plus a full fan-sized perimeter.
-# Coordinates are desktop-only; the firmware receives angles, never X/Y.
+# Spatial layouts transmit X/Y in the same case units; legacy layouts send only angles.
 CASE_W, CASE_H, FAN_SIZE, GRID = 555, 493, 63, 10
 MIN_X, MAX_X, MIN_Y, MAX_Y = 40, CASE_W-40, 40, CASE_H-40
 DEFAULT_POSITIONS = ((320,40,0),(240,40,0),(514,163,0),(514,245,0),
@@ -64,7 +70,7 @@ def validate_group(group):
     if not isinstance(channels,list) or len(channels)>8 or any(type(c) is not int or not 1<=c<=8 for c in channels) or len(set(channels))!=len(channels):
         raise ValueError("Invalid channel order")
     result["channels"]=list(channels)
-    for key,lo,hi in (("layout",0,7),("gap",0,64),("reverse",0,255),("mode",1,len(MODES)),
+    for key,lo,hi in (("layout",0,MAX_LAYOUT),("gap",0,64),("reverse",0,255),("mode",1,len(MODES)),
                       ("speed",1,10),("bright",0,255),("direction",0,1),("fade",0,10000)):
         _int(group[key],lo,hi)
     if result["reverse"] & ~sum(1<<(c-1) for c in channels):
@@ -104,6 +110,22 @@ def dumps(data):
     result=loads(json.dumps(data))
     return json.dumps(result,separators=(",",":"))
 
+def validate_geometry(xy):
+    if not isinstance(xy,list) or len(xy)!=8 or any(not isinstance(p,list) or len(p)!=2 for p in xy):
+        raise ValueError("Invalid spatial coordinates")
+    return [[_int(p[0],MIN_X,MAX_X),_int(p[1],MIN_Y,MAX_Y)] for p in xy]
+
+
+def parse_group_geometry(line):
+    fields=dict(t.split("=",1) for t in line.split()[1:])
+    if int(fields["LAYOUT"])<FIRST_SPATIAL:
+        return None
+    values=[int(x) for x in fields["XY"].split(",")]
+    if len(values)!=16:
+        raise ValueError("Incomplete spatial coordinates")
+    return validate_geometry([values[i:i+2] for i in range(0,16,2)])
+
+
 def group_command(slot,group,positions,available=255):
     _int(slot,1,8)
     g=validate_group(group)
@@ -115,6 +137,9 @@ def group_command(slot,group,positions,available=255):
         raise ValueError("Invalid angles")
     values=[slot,g["layout"],g["gap"],g["fade"],g["reverse"],g["mode"],
             *g["primary"],*g["secondary"],g["speed"],g["bright"],g["direction"],len(ch),*ch,*angles]
+    if g["layout"]>=FIRST_SPATIAL:
+        xy=validate_geometry([list(p[:2]) for p in positions])
+        values.extend(v for p in xy for v in p)
     return "FXGROUP SET "+" ".join(map(str,values))
 
 def parse_group(line):
@@ -132,7 +157,39 @@ def parse_group(line):
     angles=[_int(int(x),0,359) for x in fields["ANGLES"].split(",")]
     if len(angles)!=8:
         raise ValueError("Invalid angles")
+    if group["layout"]>=FIRST_SPATIAL:
+        parse_group_geometry(line)
     return slot,validate_group(group),angles,_int(int(fields["ACTIVE"]),0,255)
+
+def spatial_index(layout,x,y):
+    """Shared projection of an absolute case point to a 0..255 field."""
+    dx,dy=x-CASE_W/2,y-CASE_H/2
+    if layout==11:u=x/CASE_W
+    elif layout==12:u=y/CASE_H
+    elif layout==13:u=(x+y)/(CASE_W+CASE_H)
+    elif layout==14:u=(CASE_W-x+y)/(CASE_W+CASE_H)
+    elif layout==15:u=math.hypot(dx,dy)/math.hypot(CASE_W/2,CASE_H/2)
+    elif layout==16:u=(math.atan2(dx,-dy)/math.tau)%1
+    elif layout==17:u=(abs(dx)/(CASE_W/2)+abs(dy)/(CASE_H/2))/2
+    elif layout==18:
+        a,b=x*3/CASE_W,y*3/CASE_H
+        u=(1-abs(2*(a%1)-1))*(1-abs(2*(b%1)-1))
+    else:raise ValueError("Invalid spatial layout")
+    return int(max(0,min(1,u))*255+.5)
+
+
+def ring_index(layout,index,count):
+    if count<=1:return 0
+    p=index*255//(count-1)
+    if layout==9:return 255 if index%2 else 0
+    if layout==10:return abs(2*p-255)
+    return p
+
+
+def spatial_led_index(layout,center,pixel,count):
+    a=math.tau*pixel/count
+    return spatial_index(layout,center[0]+24*math.sin(a),center[1]-24*math.cos(a))
+
 
 def preview_group(group, positions, counts, seconds):
     """Illustrative desktop preview; actual brightness also depends on ESP budget."""
@@ -146,6 +203,23 @@ def preview_group(group, positions, counts, seconds):
     def image(length):
         return render_effect(mode,length,seconds,tuple(g["primary"]),tuple(g["secondary"]),
                              g["bright"],g["speed"]/5,virtual=True)
+    if g["layout"]>=8:
+        layout=g["layout"]
+        # The map displays fixed physical positions. Rotation/reversal remap
+        # hardware addresses, not the light field itself.
+        if layout>=FIRST_SPATIAL:
+            validate_geometry([list(p[:2]) for p in positions])
+        raw=image(256)
+        result={}
+        for index,(c,n) in enumerate(zip(ch,sizes)):
+            pixels=[]
+            for i in range(12):
+                pos=(spatial_led_index(layout,positions[c-1],i*n//12,n)
+                     if layout>=FIRST_SPATIAL else ring_index(layout,index,len(ch)))
+                if g["direction"]:pos=255-pos
+                pixels.append(tuple(raw[pos*3:pos*3+3]))
+            result[c]=pixels
+        return result
     images={total:image(total)}
     longest=max(sizes)
     result={}; offset=0

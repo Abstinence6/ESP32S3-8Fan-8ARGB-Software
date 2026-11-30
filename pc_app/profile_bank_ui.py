@@ -72,7 +72,7 @@ class ProfileOperation(QObject):
     def capabilities(self):
         s=self.shell;c=self.controller
         return dict(gains=c.pid_tune_supported,assist=c.cooling_assist_supported,
-                    groups=s.case_layout.supported,fx=s.native_effects.supported,
+                    groups=s.case_layout.supported,group_layout_max=s.case_layout.max_layout,fx=s.native_effects.supported,
                     fxmax=s.native_effects.max_mode,rfx=s.reactive_argb.supported,
                     audio=s.audio_reactive.supported,temperature=s.temperature_argb.supported,
                     palette=s.temperature_argb.palette_supported,temp_full=c.targb_full_supported)
@@ -329,6 +329,12 @@ class ProfileOperation(QObject):
                 for ch in entry["config"]["channels"]:
                     if ch not in self.targets:continue
                     case.data["positions"][ch-1][2]=entry["angles"][ch-1]
+                    if "geometry" in entry:
+                        xy=entry["geometry"][ch-1]
+                        case.data["positions"][ch-1][:2]=xy
+                        case.loading=True
+                        try:case.fans[ch].setPos(*xy)
+                        finally:case.loading=False
                     case.fans[ch].angle=entry["angles"][ch-1]
                     case.fans[ch].update()
             c.settings.setValue("caseGroupNamesV28",json.dumps(case.group_names,ensure_ascii=False))

@@ -19,9 +19,9 @@ from PySide6.QtWidgets import (QWidget,QHBoxLayout,QVBoxLayout,QFormLayout,QGrap
     QFrame,QGridLayout,QSizePolicy,QDialog,QDialogButtonBox,QLineEdit,QInputDialog,QSlider,
     QBoxLayout,QStyledItemDelegate,QStyle)
 try:
-    from .case_layout import (KEY,LAYOUTS,MODES,DEFAULT_POSITIONS,CASE_W,CASE_H,FAN_SIZE,GRID,clamp_position,loads,dumps,group_command,parse_group,preview_group)
+    from .case_layout import (KEY,LAYOUTS,FIRST_SPATIAL,MAX_LAYOUT,MODES,DEFAULT_POSITIONS,CASE_W,CASE_H,FAN_SIZE,GRID,clamp_position,loads,dumps,group_command,parse_group,parse_group_geometry,preview_group)
 except ImportError:
-    from case_layout import (KEY,LAYOUTS,MODES,DEFAULT_POSITIONS,CASE_W,CASE_H,FAN_SIZE,GRID,clamp_position,loads,dumps,group_command,parse_group,preview_group)
+    from case_layout import (KEY,LAYOUTS,FIRST_SPATIAL,MAX_LAYOUT,MODES,DEFAULT_POSITIONS,CASE_W,CASE_H,FAN_SIZE,GRID,clamp_position,loads,dumps,group_command,parse_group,parse_group_geometry,preview_group)
 
 # Chassis follows the current theme; ring artwork retains its contrast.
 ACCENT = "#6bbdff"
@@ -394,6 +394,7 @@ class CaseLayoutPanel(QWidget):
         super().__init__()
         self.controller=controller
         self.supported=False
+        self.max_layout=7
         self.identify_supported=False
         self._identify_channel=None
         self._identify_started=None
@@ -614,8 +615,11 @@ class CaseLayoutPanel(QWidget):
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.group_name=QLineEdit();self.group_name.setMaxLength(48);self.group_name.editingFinished.connect(self._rename_group)
         form.addRow("Назва",self.group_name)
-        self.layout=QComboBox();self.layout.addItems(LAYOUTS);form.addRow("Режим",self.layout)
+        self.layout=QComboBox();self.layout.addItems(LAYOUTS);form.addRow("Геометрія ефекту",self.layout)
         self.effect=QComboBox();self.effect.addItems(MODES);form.addRow("Ефект",self.effect)
+        self.geometry_hint=_label("")
+        self.geometry_hint.setWordWrap(True)
+        form.addRow(self.geometry_hint)
         self.gap=QSpinBox();self.gap.setRange(0,64);form.addRow("Проміжок",self.gap)
         speed_row=QHBoxLayout()
         self.speed=QSlider(Qt.Orientation.Horizontal);self.speed.setRange(1,10)
@@ -1166,8 +1170,9 @@ class CaseLayoutPanel(QWidget):
         self._draw_links()
         self._update_inspector()
 
-    def set_supported(self,value):
+    def set_supported(self,value,max_layout=7):
         self.supported=value
+        self.max_layout=max(7,min(MAX_LAYOUT,int(max_layout))) if value else 7
         if not value:
             self.pending=None
             self.active_masks.clear()
@@ -1243,7 +1248,20 @@ class CaseLayoutPanel(QWidget):
 
     def _buttons(self):
         ready=self.supported and self.pending is None and bool(self.controller.port)
-        for b in (self.apply,self.save):b.setEnabled(ready and bool(self._visible_channels()))
+        layout=self._current()["layout"]
+        supported=layout<=self.max_layout
+        self.gap.setEnabled(layout<8)
+        if layout>=FIRST_SPATIAL:
+            detail="Спільне поле X/Y · кожен LED має свою точку. Перемісти кільце на макеті; застосуй для запису координат в ESP32."
+        elif layout>=8:
+            detail="Ціле кільце — один крок групового ефекту; порядок каналів важливий."
+        else:
+            detail=""
+        if not supported:
+            detail+=(" " if detail else "")+"Потрібна прошивка з FXLAYOUT; доступний локальний preview."
+        self.geometry_hint.setText(detail)
+        self.geometry_hint.setVisible(bool(detail))
+        for b in (self.apply,self.save):b.setEnabled(ready and supported and bool(self._visible_channels()))
         for b in (self.read,self.stop):b.setEnabled(ready)
         self.group.setEnabled(self.pending is None)
         self._refresh_group_buttons()
@@ -1261,6 +1279,8 @@ class CaseLayoutPanel(QWidget):
     def _apply(self,persist):
         if not self.supported or self.pending is not None or not self.controller.port:return
         self._changed()
+        if self._current()["layout"]>self.max_layout:
+            self.status.setText("Потрібна нова прошивка з FXLAYOUT");return
         try: cmd=group_command(self.slot,self._effective_group(),self.data["positions"],self.mask)
         except ValueError as exc:self.status.setText(str(exc));return
         shell=self.controller.dashboard
@@ -1316,7 +1336,9 @@ class CaseLayoutPanel(QWidget):
                 self.controller.send(f"FXGROUP? {slot}")
             return True
         if not line.startswith("FXGROUP ID="):return False
-        try: slot,g,angles,active=parse_group(line)
+        try:
+            slot,g,angles,active=parse_group(line)
+            geometry=parse_group_geometry(line)
         except (ValueError,KeyError,TypeError):return True
         self.active_masks[slot]=active
         if not self.pending or self.pending[1]!=slot:return True
@@ -1326,6 +1348,8 @@ class CaseLayoutPanel(QWidget):
             wanted=expected["groups"][slot-1]
             matches=all(g[k]==wanted[k] for k in g if k not in ("fade","boot"))
             matches=matches and all(angles[c-1]==expected["positions"][c-1][2] for c in wanted["channels"])
+            if wanted["layout"]>=FIRST_SPATIAL:
+                matches=matches and geometry==[p[:2] for p in expected["positions"]]
             matches=matches and active==sum(1<<(c-1) for c in wanted["channels"])
             if not matches or (phase=="saved" and g["boot"]!=wanted["boot"]):
                 self._timeout();self.status.setText("Readback не збігається з чернеткою");return True
@@ -1339,9 +1363,15 @@ class CaseLayoutPanel(QWidget):
             if slot==self.slot:
                 g["fade"]=self._current()["fade"]
                 self.data["groups"][slot-1]=g
-                for c in g["channels"]:
-                    self.data["positions"][c-1][2]=angles[c-1]
-                    self.fans[c].angle=angles[c-1];self.fans[c].update()
+                self.loading=True
+                try:
+                    for c in g["channels"]:
+                        self.data["positions"][c-1][2]=angles[c-1]
+                        if geometry is not None:
+                            self.data["positions"][c-1][:2]=geometry[c-1]
+                            self.fans[c].setPos(*geometry[c-1])
+                        self.fans[c].angle=angles[c-1];self.fans[c].update()
+                finally:self.loading=False
                 self._load();self.select_fan(self.selected,activate=False);self.save_local()
             self.status.setText(f"ESP32: група {slot} · активна маска {active}")
         self.pending=None;self._buttons()

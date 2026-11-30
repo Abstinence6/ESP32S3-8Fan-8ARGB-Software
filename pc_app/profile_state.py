@@ -13,7 +13,7 @@ try:
     from .cooling_assist import CoolingAssistConfig, parse_assist_reply, make_assist_command
     from .native_effects_protocol import parse_fx_line, make_fx_set
     from .reactive_argb import ReactiveScene, parse_readback, make_set, validate_slot
-    from .case_layout import parse_group, validate_group, group_command
+    from .case_layout import parse_group, validate_group, group_command, parse_group_geometry, validate_geometry, FIRST_SPATIAL
     from .temperature_argb import ZoneTemperatureConfig, OFF
     from .temperature_palette import parse_palette_reply, make_palette_command, validate_palette
     from .device_config_protocol import decode_value, encode_value
@@ -23,7 +23,7 @@ except ImportError:
     from cooling_assist import CoolingAssistConfig, parse_assist_reply, make_assist_command
     from native_effects_protocol import parse_fx_line, make_fx_set
     from reactive_argb import ReactiveScene, parse_readback, make_set, validate_slot
-    from case_layout import parse_group, validate_group, group_command
+    from case_layout import parse_group, validate_group, group_command, parse_group_geometry, validate_geometry, FIRST_SPATIAL
     from temperature_argb import ZoneTemperatureConfig, OFF
     from temperature_palette import parse_palette_reply, make_palette_command, validate_palette
     from device_config_protocol import decode_value, encode_value
@@ -110,8 +110,11 @@ def group_entry(v):
     mask=sum(1<<(ch-1) for ch in g["channels"])
     active=integer(v["active"],0,255)
     if active&~mask:raise ValueError("Некоректна активна маска групи")
-    return {"name":string(v["name"],48),"config":g,"angles":[integer(x,0,359) for x in angles],
+    result={"name":string(v["name"],48),"config":g,"angles":[integer(x,0,359) for x in angles],
             "active":active}
+    if g["layout"]>=FIRST_SPATIAL:
+        result["geometry"]=validate_geometry(v["geometry"])
+    return result
 
 
 def studio(v):
@@ -275,7 +278,10 @@ class Readbacks:
                     secondary=[int(x) for x in fields["R2"].split(",")],boot=bool(integer(int(fields["BOOT"]),0,1))))
             elif line.startswith("FXGROUP ID="):
                 slot,g,angles,active=parse_group(line)
-                self.values["group",slot]={"config":g,"angles":angles,"active":active}
+                entry={"config":g,"angles":angles,"active":active}
+                geometry=parse_group_geometry(line)
+                if geometry is not None:entry["geometry"]=geometry
+                self.values["group",slot]=entry
             elif line.startswith("TARGB CH="):
                 ch=integer(int(fields["CH"]),1,8)
                 self._temperature[ch]=dict(source=decode_value(fields["SOURCE_HEX"],95),group_ids=[],
@@ -419,6 +425,8 @@ def rgb_plan(current,desired,targets,cap):
         if (old_members|new_members)&~mask:
             raise ValueError(f"Група ARGB {i} містить приховані або недоступні канали")
         if not cap.get("groups"):raise ValueError("Потрібна прошивка з FXGROUP")
+        if new and new["config"]["layout"]>cap.get("group_layout_max",7):
+            raise ValueError("Потрібна прошивка з FXLAYOUT")
         changed.append((i,old,new))
         merged["groups"][i-1]=copy.deepcopy(new)
     # Disable old boot memberships before starting different groups.
@@ -436,7 +444,8 @@ def rgb_plan(current,desired,targets,cap):
                 merged["groups"][i-1]=dormant
             continue
         g=new["config"]
-        pos=[[0,0,a] for a in new["angles"]]
+        xy=new.get("geometry",[[0,0] for _ in range(8)])
+        pos=[[*p,a] for p,a in zip(xy,new["angles"])]
         ops.append((group_command(i,g,pos,mask),"OK FXGROUP"))
         ops.append((f"FXGROUP SAVE {i} {int(g['boot'])}","OK FXGROUP"))
         if not new["active"]:ops.append((f"FXGROUP STOP {i}","OK FXGROUP"))
