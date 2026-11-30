@@ -26,29 +26,32 @@ PROTOTYPE_DEFAULTS = {
 }
 
 
-def allowed_for_slot(pin: int, kind: str, channel: int, *, prototype: bool = False, roles: bool = False) -> bool:
+def allowed_for_slot(pin: int, kind: str, channel: int, *, prototype: bool = False, roles: bool = False, uart_free: bool = False) -> bool:
     if kind not in TYPES or not 1 <= channel <= 8 or type(pin) is not int:
         return False
     if pin == 0 and roles:
         return True
-    if (not 0 <= pin <= 48 or pin in (0, 3, 19, 20, 43, 44, 45) or
-            22 <= pin <= 32):
+    if (not 0 <= pin <= 48 or pin in (0, 3, 19, 20, 45) or
+            (pin in (43, 44) and not uart_free) or 22 <= pin <= 32):
         return False
     if 33 <= pin <= 37 or pin == 46:
         return not prototype and pin == DEFAULTS[kind][channel - 1]
     return True
 
 
-def allowed_pc_pin(pin: int, legacy: int = 0) -> bool:
-    return type(pin) is int and (
-        pin == 0 or pin == legacy or
-        (1 <= pin <= 18 and pin != 3) or pin == 21 or
-        38 <= pin <= 42 or pin in (47, 48)
-    )
+def allowed_pc_pin(pin: int, legacy: int = 0, *, uart_free: bool = False,
+                   sense: bool = False) -> bool:
+    if type(pin) is not int:
+        return False
+    if pin in (43, 44):
+        return uart_free and (pin == 44 or sense)
+    return (pin == 0 or pin == legacy or
+            (1 <= pin <= 18 and pin != 3) or pin == 21 or
+            38 <= pin <= 42 or pin in (47, 48))
 
 
 def validate_map(pins: dict[str, tuple[int, ...] | list[int]], *, prototype: bool = False,
-                 roles: bool = False, pc_defaults=(0, 0)) -> None:
+                 roles: bool = False, pc_defaults=(0, 0), uart_free: bool = False) -> None:
     expected = set(TYPES) | ({"PC"} if roles else set())
     if set(pins) != expected:
         raise ValueError("Потрібна повна карта GPIO")
@@ -59,8 +62,8 @@ def validate_map(pins: dict[str, tuple[int, ...] | list[int]], *, prototype: boo
         power, sense = pins["PC"]
         if bool(power) != bool(sense):
             raise ValueError("PWR_SW та PLED потрібно призначити або вимкнути разом")
-        for pin, default in zip(pins["PC"], pc_defaults):
-            if not allowed_pc_pin(pin, default):
+        for i, (pin, default) in enumerate(zip(pins["PC"], pc_defaults)):
+            if not allowed_pc_pin(pin, default, uart_free=uart_free, sense=i == 1):
                 raise ValueError(f"PC Power: GPIO{pin} зарезервований")
             if pin and pin in used:
                 raise ValueError(f"GPIO{pin} має два призначення")
@@ -71,7 +74,7 @@ def validate_map(pins: dict[str, tuple[int, ...] | list[int]], *, prototype: boo
         if len(values) != 8:
             raise ValueError(f"{kind}: потрібно 8 GPIO")
         for channel, pin in enumerate(values, 1):
-            if not allowed_for_slot(pin, kind, channel, prototype=prototype, roles=roles):
+            if not allowed_for_slot(pin, kind, channel, prototype=prototype, roles=roles, uart_free=uart_free):
                 raise ValueError(f"{kind} {channel}: GPIO{pin} недоступний або зарезервований")
             if pin == 0:
                 continue

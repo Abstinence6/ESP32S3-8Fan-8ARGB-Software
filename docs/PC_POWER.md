@@ -86,3 +86,7 @@ PIN1 record v1 is read without migration; extended maps use v2 at the same CRC o
 ## Desktop navigation — MQTT power control
 
 The standalone PC Power tab has been removed. Configure PWR_SW/PLED in Settings → GPIO and MQTT in Settings → MQTT / HA. With verified wiring, both pins applied after reboot, an ESP32 powered even while the PC is off, and an active broker connection, Home Assistant Discovery exposes the PC Power On button. Alternatively publish ON to the actual device base topic followed by /pc/set (retain=false); /pc/state reports ON, OFF or unknown. No running Windows application is required. The existing firmware state and busy interlocks, MQTT Discovery and serial diagnostics are unchanged. Do not retain power commands.
+
+
+### Native USB UART0 pin reuse (GPIO_UART_FREE=1)
+The Native USB application allows GPIO43 and GPIO44 as runtime digital pins. UART builds still reserve both. The default R2 map is unchanged: PWR_SW=38 and PLED=44 can be assigned together without releasing a FAN/ARGB channel. GPIO43 may be selected for PLED but never for PWR_SW because boot ROM/bootloader UART TX can drive it before the application's open-drain initialization. Use only after checking that no USB-UART bridge or other circuit drives these pins. GPIO43 external circuitry must tolerate boot TX activity; use suitable isolation/series protection for inputs. NTC cannot use either pin (no ADC). All active/saved map and sensor collision checks remain in force. Reverting to older firmware requires restoring a compatible pin map first.

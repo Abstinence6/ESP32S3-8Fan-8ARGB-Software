@@ -8,8 +8,11 @@ and use it as a local or backup input for any of its eight fan curves.
 Disabled by default. In the Windows **Датчики → DS18B20** tab, select a
 physically **unallocated, verified 3.3 V GPIO** and save it to ESP32 NVS.
 The firmware supplies a list of safe, unused candidates from the active
-and saved fan/ARGB maps. On the default N16R8 Prototype R2 this is GPIO38
-(if no other circuitry on your board occupies it). Check the onboard LED
+and saved fan/ARGB maps. On the default N16R8 Prototype R2, GPIO38 and,
+with GPIO_UART_FREE=1 (Native USB), GPIO43/44 are candidates if unoccupied.
+GPIO43 transmits UART boot logs; verify the OneWire bus tolerates this
+activity without contention. GPIO43/44 have no ADC and cannot host NTC.
+UART builds keep both reserved. Check the onboard LED
 and all additional wiring first. Legacy compile-time defaults remain
 supported; a saved runtime setting takes precedence.
 

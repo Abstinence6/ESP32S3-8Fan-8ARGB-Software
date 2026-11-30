@@ -1,6 +1,6 @@
 import unittest
 from pc_app.pinmap_config import (
-    DEFAULTS, N16R8_DEFAULTS, allowed_for_slot, default_map, validate_map,
+    DEFAULTS, N16R8_DEFAULTS, allowed_for_slot, allowed_pc_pin, default_map, validate_map,
 )
 
 
@@ -46,6 +46,27 @@ class GpioMappingTests(unittest.TestCase):
         for pin in (0, 3, 19, 20, 22, 25, 27, 31, 35, 43, 44, 45, 46, 49):
             self.assertFalse(allowed_for_slot(pin, "PWM", 1))
         self.assertTrue(allowed_for_slot(18, "PWM", 1))
+
+    def test_uart_pins_require_native_usb_capability(self):
+        for pin in (43,44):
+            for kind in ("PWM","TACH","ARGB"):
+                self.assertFalse(allowed_for_slot(pin,kind,1))
+                self.assertTrue(allowed_for_slot(pin,kind,1,prototype=True,uart_free=True))
+            self.assertFalse(allowed_pc_pin(pin))
+        self.assertFalse(allowed_pc_pin(43,uart_free=True))
+        self.assertTrue(allowed_pc_pin(43,uart_free=True,sense=True))
+        self.assertTrue(allowed_pc_pin(44,uart_free=True))
+        self.assertTrue(allowed_pc_pin(44,uart_free=True,sense=True))
+        pins=default_map(prototype=True);pins["PC"]=[38,44]
+        validate_map(pins,prototype=True,roles=True,uart_free=True)
+        self.assertTrue(all(p for kind in ("PWM","TACH","ARGB") for p in pins[kind]))
+        with self.assertRaises(ValueError):validate_map(pins,prototype=True,roles=True)
+        pins["PC"]=[43,44]
+        with self.assertRaises(ValueError):validate_map(pins,prototype=True,roles=True,uart_free=True)
+        pins["PC"]=[38,43];pins["ARGB"][0]=44
+        validate_map(pins,prototype=True,roles=True,uart_free=True)
+        pins["ARGB"][1]=43
+        with self.assertRaises(ValueError):validate_map(pins,prototype=True,roles=True,uart_free=True)
 
     def test_duplicates_and_invalid_channels_rejected(self):
         data = default_map()
