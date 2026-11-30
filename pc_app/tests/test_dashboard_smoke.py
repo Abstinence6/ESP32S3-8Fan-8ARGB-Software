@@ -3156,6 +3156,43 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertIn("немає підтвердження",panel.identify_status.text())
             self.assertEqual(send.call_count,2)
 
+    def test_case_first_led_calibration_and_physical_fan_size(self):
+        from unittest.mock import patch
+        panel=self.window.dashboard.case_layout
+        self.window.dashboard.set_connected(True,"COM5")
+        panel.select_fan(4)
+        with patch.object(self.window,"port",object()),patch.object(self.window,"send",return_value=True) as send:
+            panel.set_identify_supported(True)
+            self.assertFalse(panel.calibration_button.isEnabled())
+            panel.set_calibration_supported(True)
+            self.assertTrue(panel.calibration_button.isEnabled())
+            panel.calibration_button.click()
+            send.assert_called_once_with("LEDCAL 4 1")
+            self.assertFalse(panel._identify_on)
+            self.window.handle_line("OK LEDCAL CH=3 ON=1")
+            self.assertFalse(panel._identify_on)
+            self.window.handle_line("OK LEDCAL CH=4 ON=1")
+            self.assertTrue(panel._identify_on)
+            self.assertFalse(panel.identify_button.isEnabled())
+            panel.select_fan(5)
+            panel.calibration_button.click()
+            self.assertEqual(send.call_args.args[0],"LEDCAL 4 0")
+            self.window.handle_line("OK LEDCAL CH=4 ON=0")
+            self.assertIsNone(panel._identify_channel)
+            panel.calibration_button.click()
+            self.window.handle_line("OK LEDCAL CH=5 ON=1")
+            with patch("case_layout_ui.time.monotonic",return_value=panel._identify_started+60.1):panel._tick_identify()
+            self.assertIsNone(panel._identify_channel)
+            send.reset_mock()
+            panel.select_fan(4)
+            panel.fan_size.setCurrentIndex(panel.fan_size.findData(120))
+            before=panel.fans[4].boundingRect().width()
+            panel.fan_size.setCurrentIndex(panel.fan_size.findData(140))
+            self.assertAlmostEqual(panel.fans[4].boundingRect().width()/before,140/120)
+            self.assertEqual(panel.fans[4].diameter,140)
+            self.assertTrue(panel.scene.sceneRect().contains(panel.fans[4].sceneBoundingRect()))
+            send.assert_not_called()
+
     def test_v28_workspace_health_and_local_curve_readout(self):
         from unittest.mock import patch
         shell = self.window.dashboard

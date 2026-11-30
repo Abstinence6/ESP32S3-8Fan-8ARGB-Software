@@ -87,10 +87,25 @@ def load_installed_mask(settings):
 
 # v28 side elevation: 391 x 325 chassis plus a full fan-sized perimeter.
 # Spatial layouts transmit X/Y in the same case units; legacy layouts send only angles.
-CASE_W, CASE_H, FAN_SIZE, GRID = 555, 493, 63, 10
+CASE_W, CASE_H, FAN_SIZE, GRID = 555, 493, 120, 10
+FAN_SIZES_MM = (80, 92, 120, 140)
+# The artwork's mATX board is 244 units wide: one scene unit per mm.
+# Expand only the visible viewport; wire coordinates and bounds remain v2.
+FAN_VIEW_MARGIN = 48
 MIN_X, MAX_X, MIN_Y, MAX_Y = 40, CASE_W-40, 40, CASE_H-40
-DEFAULT_POSITIONS = ((320,40,0),(240,40,0),(514,163,0),(514,245,0),
-                     (514,327,0),(160,40,0),(41,185,0),(278,453,0))
+LEGACY_DEFAULT_POSITIONS = ((320,40,0),(240,40,0),(514,163,0),(514,245,0),
+                            (514,327,0),(160,40,0),(41,185,0),(278,453,0))
+DEFAULT_POSITIONS = ((400,40,0),(275,40,0),(514,165,0),(514,290,0),
+                     (514,415,0),(150,40,0),(41,185,0),(278,453,0))
+
+def load_fan_sizes(settings):
+    try:
+        values=json.loads(str(settings.value("caseFanSizesV1","[]")))
+        if isinstance(values,list) and len(values)==8 and all(type(v) is int and v in FAN_SIZES_MM for v in values):
+            return values
+    except (ValueError,TypeError):
+        pass
+    return [FAN_SIZE]*8
 
 def clamp_position(x, y, snap=False):
     if snap:

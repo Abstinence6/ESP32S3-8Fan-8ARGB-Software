@@ -44,8 +44,11 @@ class CaseLayoutTests(unittest.TestCase):
         d=loads("")
         self.assertEqual(d["version"],2)
         self.assertEqual((CASE_W, CASE_H),(555,493))
-        self.assertGreaterEqual(82,FAN_SIZE)
-        self.assertEqual(d["positions"][0],[320,40,0])
+        self.assertEqual(FAN_SIZE,120)
+        self.assertEqual(d["positions"][0],[400,40,0])
+        for a,b in ((0,1),(1,5),(2,3),(3,4)):
+            p,q=d['positions'][a],d['positions'][b]
+            self.assertGreaterEqual(max(abs(p[0]-q[0]),abs(p[1]-q[1])),FAN_SIZE)
         self.assertEqual(clamp_position(-10,999),(40,453))
         legacy=dict(version=1,positions=[[320,200,90] for _ in range(8)],groups=d["groups"])
         legacy["groups"][0]["channels"]=[6,3,7]

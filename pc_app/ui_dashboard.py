@@ -850,7 +850,7 @@ class DashboardShell(QWidget):
                     label.setPixmap(_nav_icon(key,color).pixmap(18,18))
             app_panel=self.application_profiles_panel
             buttons=[
-                (self.case_layout.identify_button,"bolt"),
+                (self.case_layout.identify_button,"bolt"),(self.case_layout.calibration_button,"bolt"),
                 (app_panel.add_button,"plus"),
                 (app_panel.simulate_button,"bolt"),(app_panel.save_button,"save"),
                 (panel.refresh_button,"refresh"),(panel.wifi_save,"save"),

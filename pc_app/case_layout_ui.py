@@ -19,9 +19,9 @@ from PySide6.QtWidgets import (QWidget,QHBoxLayout,QVBoxLayout,QFormLayout,QGrap
     QFrame,QGridLayout,QSizePolicy,QDialog,QDialogButtonBox,QLineEdit,QInputDialog,QSlider,
     QBoxLayout,QStyledItemDelegate,QStyle)
 try:
-    from .case_layout import (KEY,LAYOUTS,FIRST_SPATIAL,MAX_LAYOUT,GROUP_PRESETS,MODES,DEFAULT_POSITIONS,CASE_W,CASE_H,FAN_SIZE,GRID,clamp_position,loads,dumps,group_command,parse_group,parse_group_geometry,preview_group)
+    from .case_layout import (KEY,LAYOUTS,FIRST_SPATIAL,MAX_LAYOUT,GROUP_PRESETS,MODES,DEFAULT_POSITIONS,LEGACY_DEFAULT_POSITIONS,CASE_W,CASE_H,FAN_SIZE,FAN_SIZES_MM,FAN_VIEW_MARGIN,load_fan_sizes,GRID,clamp_position,loads,dumps,group_command,parse_group,parse_group_geometry,preview_group)
 except ImportError:
-    from case_layout import (KEY,LAYOUTS,FIRST_SPATIAL,MAX_LAYOUT,GROUP_PRESETS,MODES,DEFAULT_POSITIONS,CASE_W,CASE_H,FAN_SIZE,GRID,clamp_position,loads,dumps,group_command,parse_group,parse_group_geometry,preview_group)
+    from case_layout import (KEY,LAYOUTS,FIRST_SPATIAL,MAX_LAYOUT,GROUP_PRESETS,MODES,DEFAULT_POSITIONS,LEGACY_DEFAULT_POSITIONS,CASE_W,CASE_H,FAN_SIZE,FAN_SIZES_MM,FAN_VIEW_MARGIN,load_fan_sizes,GRID,clamp_position,loads,dumps,group_command,parse_group,parse_group_geometry,preview_group)
 
 # Chassis follows the current theme; ring artwork retains its contrast.
 ACCENT = "#6bbdff"
@@ -187,8 +187,14 @@ class FanItem(QGraphicsObject):
         self.setZValue(2)
         self.setToolTip(f"FAN / ARGB {ch} · перетягни, Shift+колесо — обертання")
 
+    @property
+    def diameter(self):
+        return self.owner.fan_sizes[self.channel-1]
+
     def boundingRect(self):
-        return QRectF(-38,-38,76,76)
+        # Includes the selection stroke, number label and route badge.
+        half=52*self.diameter/86
+        return QRectF(-half,-half,2*half,2*half)
 
     def itemChange(self,change,value):
         if change==QGraphicsItem.GraphicsItemChange.ItemPositionChange and self.scene():
@@ -219,7 +225,7 @@ class FanItem(QGraphicsObject):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         selected=self.isSelected() and not self.owner.group_editor_active
         p.save()
-        p.scale(FAN_SIZE/86,FAN_SIZE/86)
+        p.scale(self.diameter/86,self.diameter/86)
         p.setPen(Qt.PenStyle.NoPen);p.setBrush(QColor(0,0,0,85))
         p.drawRoundedRect(QRectF(-43,-41,86,86),10,10)
         p.setPen(_pen(ACCENT if selected else self.group_color or "#506276",1.7 if selected else 1))
@@ -229,11 +235,18 @@ class FanItem(QGraphicsObject):
             p.drawRoundedRect(QRectF(-46,-46,92,92),11,11)
         counts = self.owner.controller.led_counts
         count = counts[self.channel-1] if counts and len(counts)==8 else 24
-        paint_ring(p, QRectF(-42,-42,84,84), self.preview, count=count,
+        colors=self.preview
+        if (self.owner._identify_channel == self.channel and self.owner._identify_on
+                and self.owner._identify_mode=="calibration"):
+            # Only the physical start LED in the ring preview. Angle locates DIN.
+            n=max(1,min(32,int(count)))
+            colors=[(0,0,0)]*n
+            colors[round(self.angle*n/360)%n]=(255,255,255)
+        paint_ring(p, QRectF(-42,-42,84,84), colors, count=count,
                    angle=self.angle, leds=bool(self.owner.installed_mask & (1 << (self.channel-1))))
         # ACK-triggered identification illustration is separate from the
         # effect draft. It must never alter the stored or requested colors.
-        if self.owner._identify_channel == self.channel and self.owner._identify_on:
+        if self.owner._identify_channel == self.channel and self.owner._identify_on and self.owner._identify_mode=="blink":
             p.setPen(_pen("#ffffff",3.5));p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawEllipse(QRectF(-35,-35,70,70))
             p.setPen(_pen("#ffffff",1.7))
@@ -397,6 +410,9 @@ class CaseLayoutPanel(QWidget):
         self.max_layout=7
         self.max_pattern=4
         self.identify_supported=False
+        self.calibration_supported=False
+        self._identify_mode=None
+        self._identify_stopping=False
         self._identify_channel=None
         self._identify_started=None
         self._identify_requested=0.0
@@ -424,6 +440,12 @@ class CaseLayoutPanel(QWidget):
             self.group_names=[f"Група {i:02d}" for i in range(1,9)]
         try: self.data=loads(str(controller.settings.value(KEY,"")))
         except (ValueError,TypeError): self.data=loads("")
+        self.fan_sizes=load_fan_sizes(controller.settings)
+        # Migrate only the untouched legacy default positions, preserving angles
+        # and all manually arranged layouts. The scene is purely local until Apply.
+        if [p[:2] for p in self.data["positions"]]==[list(p[:2]) for p in LEGACY_DEFAULT_POSITIONS]:
+            for p,new in zip(self.data["positions"],DEFAULT_POSITIONS):p[:2]=new[:2]
+            controller.settings.setValue(KEY,dumps(self.data))
         self.installed_mask=255
         self.fan_installed_mask=255
         self.channel_names=None
@@ -453,7 +475,8 @@ class CaseLayoutPanel(QWidget):
         self.route=QCheckBox("Порядок LED",self);self.route.setChecked(True)
         for control in (self.appearance,self.snap,self.route):control.hide()
         self._draft_preview_widget=None
-        self.scene=QGraphicsScene(0,0,CASE_W,CASE_H,self)
+        self.scene=QGraphicsScene(-FAN_VIEW_MARGIN,-FAN_VIEW_MARGIN,
+                                  CASE_W+2*FAN_VIEW_MARGIN,CASE_H+2*FAN_VIEW_MARGIN,self)
         self.backdrop=CaseBackdrop();self.backdrop.grid=self.snap_enabled;self.scene.addItem(self.backdrop)
         self.appearance.currentIndexChanged.connect(self._appearance_changed)
         self.snap.toggled.connect(self._snap_changed)
@@ -488,6 +511,11 @@ class CaseLayoutPanel(QWidget):
         self.identify_button.clicked.connect(self._identify)
         self.identify_button.setEnabled(False)
         legend.addWidget(self.identify_button)
+        self.calibration_button=QPushButton("Калібрування")
+        self.calibration_button.setToolTip("Перший фізичний LED білий, решта вимкнені · до 60 с · без запису в NVS")
+        self.calibration_button.clicked.connect(self._calibrate_first)
+        self.calibration_button.setEnabled(False)
+        legend.addWidget(self.calibration_button)
         canvas_box.addLayout(legend)
         self.identify_status=_label('')
         self.identify_status.hide()
@@ -566,6 +594,12 @@ class CaseLayoutPanel(QWidget):
         angle_row.addWidget(self.angle_slider,1)
         angle_row.addWidget(self.angle)
         fan_box.addLayout(angle_row)
+        size_row=QHBoxLayout();size_row.addWidget(_label("Розмір вентилятора"))
+        self.fan_size=QComboBox();self.fan_size.setAccessibleName("Фізичний розмір вентилятора")
+        for size in FAN_SIZES_MM:self.fan_size.addItem(f"{size} мм",size)
+        self.fan_size.setCurrentIndex(self.fan_size.findData(self.fan_sizes[self.selected-1]))
+        self.fan_size.currentIndexChanged.connect(self._fan_size_changed)
+        size_row.addWidget(self.fan_size,1);fan_box.addLayout(size_row)
         # A single angle control matches the approved layout. Shift+wheel
         # and the numeric spinbox remain available for exact adjustment.
         self.rotate_buttons=[]
@@ -1087,12 +1121,26 @@ class CaseLayoutPanel(QWidget):
         self.loading=False
         self.save_local();self._draw_links();self._update_inspector()
 
+    def _fan_size_changed(self):
+        if self.loading:return
+        size=self.fan_size.currentData()
+        ch=self.selected
+        if size not in FAN_SIZES_MM or size==self.fan_sizes[ch-1]:return
+        item=self.fans[ch]
+        item.prepareGeometryChange()
+        self.fan_sizes[ch-1]=size
+        self.controller.settings.setValue("caseFanSizesV1",json.dumps(self.fan_sizes))
+        item.update();self._draw_links();self._update_inspector()
+
     def _update_inspector(self):
         if self.loading or not hasattr(self,"membership"):return
         present=bool((self.installed_mask|self.fan_installed_mask)&(1<<(self.selected-1)))
         member=self.selected in self._visible_channels()
         available=bool(self.installed_mask&self.mask&(1<<(self.selected-1)))
-        for w in (self.angle,self.angle_slider,*self.rotate_buttons):w.setEnabled(present)
+        for w in (self.angle,self.angle_slider,self.fan_size,*self.rotate_buttons):w.setEnabled(present)
+        self.fan_size.blockSignals(True)
+        self.fan_size.setCurrentIndex(self.fan_size.findData(self.fan_sizes[self.selected-1]))
+        self.fan_size.blockSignals(False)
         self.inspector_title.setText(f"FAN / ARGB {self.selected:02d}" if present else "FAN / ARGB")
         self.target_title.setText(("Група · "+self.group_names[self.slot-1]) if self.group_editor_active
                                   else (f"ARGB {self.selected:02d}" if present else "ARGB"))
@@ -1161,9 +1209,12 @@ class CaseLayoutPanel(QWidget):
             if length<4:continue
             ux,uy=dx/length,dy/length
             # Stop at the frame rather than drawing over the LED ring.
-            inset=min((FAN_SIZE/2)/max(abs(ux),abs(uy)),length*.40)
-            start=QPointF(p.x()+ux*inset,p.y()+uy*inset)
-            finish=QPointF(q.x()-ux*inset,q.y()-uy*inset)
+            edge=max(abs(ux),abs(uy))
+            inset_a=self.fans[a].diameter/(2*edge)
+            inset_b=self.fans[b].diameter/(2*edge)
+            if length-inset_a-inset_b<10:continue
+            start=QPointF(p.x()+ux*inset_a,p.y()+uy*inset_a)
+            finish=QPointF(q.x()-ux*inset_b,q.y()-uy*inset_b)
             pen=QPen(QColor(color),1.4,Qt.PenStyle.DashLine)
             line=self.scene.addLine(start.x(),start.y(),finish.x(),finish.y(),pen)
             line.setZValue(1);line.setAcceptedMouseButtons(Qt.MouseButton.NoButton);self.links.append(line)
@@ -1253,16 +1304,33 @@ class CaseLayoutPanel(QWidget):
             self.pending=None
             self.active_masks.clear()
             self.identify_supported=False
+            self.calibration_supported=False
             self._clear_identify()
             self.identify_status.hide()
         self._buttons()
 
     def set_identify_supported(self, value):
         self.identify_supported=bool(value)
-        if not value:
+        if not value and self._identify_mode=="blink":
             self._clear_identify()
             self.identify_status.hide()
         self._buttons()
+
+    def set_calibration_supported(self,value):
+        self.calibration_supported=bool(value)
+        if not value and self._identify_mode=="calibration":
+            self._clear_identify();self.identify_status.hide()
+        self._buttons()
+
+    def _identify_available(self,ch):
+        supported=self.calibration_supported if self._identify_mode=="calibration" else self.identify_supported
+        return supported and bool(self.controller.port) and bool(self.mask & self.installed_mask & (1<<(ch-1)))
+
+    def _can_calibrate(self):
+        if self._identify_mode=="calibration":
+            return bool(self.controller.port and self.calibration_supported and self._identify_started is not None and not self._identify_stopping)
+        return (self.calibration_supported and bool(self.controller.port) and self.pending is None
+                and self._identify_channel is None and bool(self.mask & self.installed_mask & (1<<(self.selected-1))))
 
     def _can_identify(self):
         return (self.identify_supported and bool(self.controller.port) and
@@ -1274,6 +1342,8 @@ class CaseLayoutPanel(QWidget):
         self.identify_timer.stop()
         self._identify_channel=None
         self._identify_started=None
+        self._identify_mode=None
+        self._identify_stopping=False
         self._identify_on=False
         if ch in self.fans:
             self.fans[ch].update()
@@ -1283,7 +1353,7 @@ class CaseLayoutPanel(QWidget):
         if ch is None:
             self.identify_timer.stop()
             return
-        if not self.identify_supported or not self.controller.port or not (self.mask & self.installed_mask & (1 << (ch-1))):
+        if not self._identify_available(ch):
             self._clear_identify()
             self._buttons()
             return
@@ -1295,6 +1365,14 @@ class CaseLayoutPanel(QWidget):
                 self._buttons()
             return
         elapsed=now-self._identify_started
+        if self._identify_mode=="calibration":
+            if elapsed>=60:
+                self._clear_identify();self._show_identify_status("Калібрування завершено · 60 с");self._buttons()
+            elif self._identify_stopping and now-self._identify_requested>=3:
+                self._identify_stopping=False
+                self._show_identify_status("Зупинку не підтверджено · повтори або дочекайся 60 с")
+                self._buttons()
+            return
         if elapsed>=1.5:
             self._clear_identify()
             self._buttons()
@@ -1307,6 +1385,7 @@ class CaseLayoutPanel(QWidget):
     def _identify(self):
         if not self._can_identify():return
         ch=self.selected
+        self._identify_mode="blink"
         self._identify_channel=ch
         self._identify_requested=time.monotonic()
         self._show_identify_status(f"ARGB {ch:02d} · очікуємо підтвердження ESP32")
@@ -1316,6 +1395,22 @@ class CaseLayoutPanel(QWidget):
             self._clear_identify()
             self._show_identify_status(f"ARGB {ch:02d} · команда не надіслана")
             self._buttons()
+
+    def _calibrate_first(self):
+        if not self._can_calibrate():return
+        stopping=self._identify_mode=="calibration"
+        ch=self._identify_channel if stopping else self.selected
+        if not stopping:
+            self._identify_mode="calibration"
+            self._identify_channel=ch
+        self._identify_stopping=stopping
+        self._identify_requested=time.monotonic()
+        self._show_identify_status(f"ARGB {ch:02d} · очікуємо підтвердження калібрування")
+        self.identify_timer.start();self._buttons()
+        if not self.controller.send(f"LEDCAL {ch} {0 if stopping else 1}"):
+            if not stopping:self._clear_identify()
+            else:self._identify_stopping=False
+            self._show_identify_status("Калібрування: команда не надіслана");self._buttons()
 
     def _show_identify_status(self,text):
         self.status.setText(text)
@@ -1354,11 +1449,13 @@ class CaseLayoutPanel(QWidget):
         for b in (self.read,self.stop):b.setEnabled(ready)
         self.group.setEnabled(self.pending is None)
         self._refresh_group_buttons()
-        if self._identify_channel is not None and (not self.identify_supported or not self.controller.port or
-                not (self.mask & self.installed_mask & (1 << (self._identify_channel-1)))):
+        if self._identify_channel is not None and not self._identify_available(self._identify_channel):
             self._clear_identify()
         self.identify_button.setText(f"Блимнути ARGB {self.selected:02d}")
         self.identify_button.setEnabled(self._can_identify())
+        self.calibration_button.setEnabled(self._can_calibrate())
+        self.calibration_button.setText(f"Завершити ARGB {self._identify_channel:02d}" if self._identify_mode=="calibration" else "Калібрування")
+        self.calibration_button.setToolTip("Перший фізичний LED · білий · до 60 с" if self.calibration_supported else "Потрібне оновлення прошивки з підтримкою LEDCAL")
         self.identify_button.setToolTip(
             "Ідентифікація триває" if self._identify_channel is not None else
             "Потрібні з'єднання та підтримка IDENTIFY у прошивці" if not self.identify_supported or not self.controller.port else
@@ -1400,19 +1497,37 @@ class CaseLayoutPanel(QWidget):
         self.pending=None;self._buttons();self.status.setText("Немає підтвердження ESP32; зчитай стан перед повтором")
 
     def handle_line(self,line):
+        if line.startswith("OK LEDCAL CH="):
+            fields=dict(x.split("=",1) for x in line.split() if "=" in x)
+            try:ch=int(fields["CH"]);on=int(fields["ON"])
+            except (KeyError,ValueError):return True
+            if self._identify_mode!="calibration" or ch!=self._identify_channel:return True
+            if on==1 and self._identify_started is None and not self._identify_stopping:
+                self._identify_started=time.monotonic();self._identify_on=True
+                self.fans[ch].update()
+                self._show_identify_status(f"ARGB {ch:02d} · LED 1 білий · до 60 с")
+            elif on==0 and self._identify_started is not None:
+                self._clear_identify();self._show_identify_status(f"ARGB {ch:02d} · калібрування завершено")
+            self._buttons();return True
+        if line.startswith("ERR LEDCAL"):
+            if self._identify_mode=="calibration":
+                if self._identify_started is None:self._clear_identify()
+                else:self._identify_stopping=False
+                self._show_identify_status(line);self._buttons()
+            return True
         if line.startswith("OK IDENTIFY CH="):
             try:
                 ch=int(line.split("=")[-1])
             except ValueError:
                 return True
-            if ch == self._identify_channel and self._identify_started is None:
+            if self._identify_mode=="blink" and ch == self._identify_channel and self._identify_started is None:
                 self._identify_started=time.monotonic()
                 self._identify_on=True
                 self.fans[ch].update()
                 self._show_identify_status(f"ESP32 підтвердив індикацію ARGB {ch:02d} · три спалахи")
             return True
         if line.startswith("ERR IDENTIFY"):
-            if self._identify_channel is not None and self._identify_started is None:
+            if self._identify_mode=="blink" and self._identify_channel is not None and self._identify_started is None:
                 self._clear_identify()
                 self._show_identify_status("Індикація недоступна: " + line)
                 self._buttons()

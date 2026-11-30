@@ -48,6 +48,21 @@ All regular commands and responses are single-line ASCII, except for multiple-li
 
 Temperatures must be integers from 0 to 1250 (0.0–125.0 °C). Each curve has five temperature points in 0–125 °C, strictly ascending, and PWM 0–100%, nondecreasing. NVS is written for explicit configuration changes or completed calibration, never by streaming temperatures or `STATUS`.
 
+## Temporary ARGB first-pixel calibration
+
+`VERSION?` advertises `LEDCAL=1`. `LEDCAL <channel> 1` displays only the
+first physical LED of the selected strip in white at identification brightness,
+independent of `REVERSE`; `LEDCAL <channel> 0` restores the underlying scene.
+Replies are `OK LEDCAL CH=<1..8> ON=<0|1>`. The overlay expires after 60 seconds,
+is not stored in NVS and does not modify RGB mode, brightness or effects.
+Safety warning overlays and the global lighting/standby gates retain priority.
+`IDENTIFY` still blinks the entire selected strip. Only one identification
+or calibration overlay can be active at a time.
+
+The PC case map uses a common visual scale (one unit per mm of its reference
+mATX drawing); fan frame sizes 80/92/120/140 mm are local visual settings,
+not a firmware geometry or GPIO change.
+
 ## Runtime fan PWM frequency
 
 `VERSION?` advertises `FAN_PWM_NVS=1` when these commands are supported and

@@ -1392,6 +1392,7 @@ class FanArgbWindow(QMainWindow):
                 self.dashboard.native_effects.set_supported(fields.get("FX") == "1")
                 self.dashboard.case_layout.set_supported(fields.get("FXGROUP") == "1", int(fields.get("FXLAYOUT","7")), int(fields.get("FXMAX","4")))
                 self.dashboard.case_layout.set_identify_supported(fields.get("IDENTIFY") == "1")
+                self.dashboard.case_layout.set_calibration_supported(fields.get("LEDCAL") == "1")
                 self.argb_fade_supported = fields.get("FXFADE") == "1"
                 if self.game_sync is not None:self.game_sync.set_supported(fields.get("FXGAME")=="1")
                 self.dashboard.case_layout.set_mask(self.dashboard.available_argb_mask)
