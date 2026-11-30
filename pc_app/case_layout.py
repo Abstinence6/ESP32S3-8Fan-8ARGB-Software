@@ -255,6 +255,8 @@ def preview_group(group, positions, counts, seconds):
     total=sum(sizes)+g["gap"]*(len(ch)-1)
     mode=MODES[g["mode"]-1]
     def image(length):
+        if g["mode"]>=19:
+            return render_native_field(mode,seconds,g["primary"],g["secondary"],g["bright"],g["speed"],count=length)
         return render_effect(mode,length,seconds,tuple(g["primary"]),tuple(g["secondary"]),
                              g["bright"],g["speed"]/5,virtual=True)
     if g["layout"]>=8:
