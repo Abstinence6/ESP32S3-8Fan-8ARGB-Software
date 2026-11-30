@@ -121,7 +121,7 @@ rear mounting area, with CPU socket, RAM and GPU following the same origin.
 The nominal front/top PSU envelope is 86 x 150 x 140 mm; the position is
 illustrative, not verified against a measured chassis.
 
-Physical placements are stored locally as caseGeometryV1, separate from
+Physical placements are cached locally as caseGeometryV1 and synchronized with ESP32 when META_NVS is supported, separate from
 caseLayoutV1 (the existing firmware-compatible XY effect geometry).
 The physical schema v2 migrates v1 records without losing existing mounts
 or positions; new rotation and bar fields are independent and included in
@@ -138,6 +138,40 @@ size, theme and chassis geometry; movable fan and ARGB objects remain drawn
 separately and selectable. The artwork is illustrative, not a CAD measurement.
 The 2.5D canvas is a schematic, not a
 collision/airflow simulation or an optical measurement.
+
+## Portable desktop hardware metadata (META_NVS=1)
+
+ESP32 stores a single versioned CRC32-protected compressed snapshot in
+`case-meta-v1/snapshot`, up to 4096 bytes (uncompressed desktop limit 16 KiB).
+The allowlist contains physical dimensions and XYZ placements, fan sizes,
+ARGB bars, XY/group drafts, group/channel names, local installed FAN/ARGB
+masks, FAN group membership, Custom curve templates and diagnostic RPM
+references. These are editor/diagnostic data, not native cooling settings.
+All normal firmware settings remain independent. No Wi-Fi passwords, MQTT
+credentials, host sensor routes, app rules, executable paths or telemetry
+history are included. The controller never executes the opaque payload.
+
+- `META?` -> `META STATE <size> <crc32-decimal>` (0 0 = empty).
+- `META READ <crc> <offset>` -> `META DATA <crc> <offset> <hex>` (up to 96 bytes).
+- `META BEGIN <base-crc> <size> <new-crc>` -> `META ACK <new-crc> 0`.
+- `META CHUNK <new-crc> <offset> <hex>` -> `META ACK <new-crc> <next-offset>`.
+- `META COMMIT <new-crc>` -> `OK META_SAVED <new-crc>`.
+- `META CANCEL <new-crc>` aborts matching staging. Inactivity >15 s expires it.
+- Failure: `ERR META invalid/conflict/NVS`. A stale base CRC prevents overwrites.
+  No flash writes before COMMIT; incomplete/invalid uploads preserve the last
+  valid record. Identical payloads skip NVS writes. All request lines fit 240 bytes.
+
+Desktop discovers the capability in VERSION?, reads the controller on
+connection, checks checksum and validates the whole payload before restoring
+editor state. The first migration into an empty ESP requires **Save to ESP**.
+Once synchronized, desktop changes are saved after 2 s of inactivity and
+at least 15 s between automatic writes. Success requires COMMIT acknowledgement
+and state readback. Offline edits after a prior sync require explicit read/save
+choice instead of a silent overwrite. Previous local metadata is retained for
+recovery when a different device snapshot is loaded. Older firmware and
+disconnected operation retain the local cache. Runtime effects, active curves
+and GPIO assignments are not changed by loading metadata. The existing LAN
+transport trust model also applies to these commands.
 
 ## Runtime fan PWM frequency
 

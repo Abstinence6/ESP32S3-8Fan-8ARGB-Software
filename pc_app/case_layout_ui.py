@@ -494,6 +494,19 @@ class CaseLayoutPanel(QWidget):
         canvas_box.addLayout(view_row)
         self.geometry_note=_label("")
         canvas_box.addWidget(self.geometry_note)
+        self.meta_status=_label("Макет: локальний кеш")
+        self.meta_status.setWordWrap(True)
+        canvas_box.addWidget(self.meta_status)
+        meta_row=QHBoxLayout()
+        self.meta_read=QPushButton("Зчитати ESP")
+        self.meta_save=QPushButton("Зберегти в ESP")
+        self.meta_previous=QPushButton("Попередній")
+        for button in (self.meta_read,self.meta_save,self.meta_previous):
+            button.setEnabled(False);meta_row.addWidget(button)
+        self.meta_read.setToolTip("Завантажити переносну конфігурацію з пам'яті ESP32")
+        self.meta_save.setToolTip("Зберегти макет, назви, групи, маски, шаблони і RPM-еталони в NVS")
+        self.meta_previous.setToolTip("Відновити попередню локальну копію перед зчитуванням ESP")
+        canvas_box.addLayout(meta_row)
         # v34: the case itself is the selector. Keep local view-state
         # controls for existing settings/handlers, not as a visible toolbar.
         self.appearance=QComboBox(self);self.appearance.addItems(("Vinga Elegant","Каркас","Схема"))
@@ -790,6 +803,26 @@ class CaseLayoutPanel(QWidget):
         self.controller.settings.setValue("caseProjectionV1",mode)
         self.geometry_controls.refresh(force=True)
         self.physical_canvas.update()
+
+    def restore_portable_layout(self,values):
+        """Rehydrate only editor state. Applied FXGROUP slots are untouched."""
+        sizes=json.loads(values["caseFanSizesV1"])
+        data=loads(values[KEY])
+        geometry=CaseGeometry.loads(values[PHYSICAL_KEY],sizes)
+        names=json.loads(values["caseGroupNamesV28"])
+        self.loading=True
+        try:
+            for fan in self.fans.values():fan.prepareGeometryChange()
+            self.fan_sizes=sizes;self.data=data
+            self.physical_geometry=geometry;self.group_names=names
+            for ch,item in self.fans.items():
+                x,y,angle=data["positions"][ch-1]
+                item.angle=angle;item.setPos(x,y);item.update()
+            for i,name in enumerate(names):self.group.setItemText(i,name)
+        finally:self.loading=False
+        self._load()
+        self.select_fan(self.selected,activate=False)
+        self._physical_changed(save=False)
 
     def _physical_changed(self,save=True):
         if save:self.controller.settings.setValue(PHYSICAL_KEY,self.physical_geometry.dumps())

@@ -61,6 +61,8 @@ from ui_dashboard import DashboardShell
 from smart_control import SafeTemperatureFilter, AutoProfileSelector
 from tray_monitor import FaultNotificationGate
 from tach_health import TachHealthMonitor, dump_references
+from portable_metadata import MetadataSync, SLOTS as META_SLOTS, PREVIOUS as META_PREVIOUS
+from fan_groups import loads as load_portable_fan_groups
 from autonomy_ui import OfflineProfilesDialog, AirflowDialog
 from reactive_argb import MAPPING_KEY, value_commands
 from audio_capture import LoopbackAudioCapture, audio_command
@@ -195,6 +197,15 @@ class FanArgbWindow(QMainWindow):
         self.rgb_stream = AdaptiveRgbStream()
         self.sacn_forwarded = 0
         self._build_ui()
+        panel=self.dashboard.case_layout
+        self.metadata_sync=MetadataSync(self.send,self.settings,self._apply_portable_metadata,self._metadata_status)
+        panel.meta_read.clicked.connect(lambda:self.metadata_sync.read())
+        panel.meta_save.clicked.connect(self.metadata_sync.save)
+        panel.meta_previous.clicked.connect(self._restore_previous_metadata)
+        self._metadata_status("Макет: локальний кеш",False,False)
+        self.metadata_timer=QTimer(self)
+        self.metadata_timer.timeout.connect(self.metadata_sync.tick)
+        self.metadata_timer.start(500)
         self.game_sync = GameSync(self)
         self.dashboard.mount_game_sync(self.game_sync)
         self._setup_tray()
@@ -1086,6 +1097,7 @@ class FanArgbWindow(QMainWindow):
         if self.pid_tune_dialog is not None:
             self.pid_tune_dialog.set_connected(False)
         if self.game_sync is not None:self.game_sync.set_supported(False)
+        self.metadata_sync.reset()
         self.dashboard.case_layout.set_supported(False)
         self.dashboard.native_effects.set_supported(False)
         self.dashboard.reactive_argb.set_supported(False)
@@ -1234,6 +1246,8 @@ class FanArgbWindow(QMainWindow):
             return
         if self.game_sync is not None and self.game_sync.handle_line(line):
             return
+        if self.metadata_sync.handle_line(line):
+            return
         if self.dashboard.case_layout.handle_line(line):
             return
         if self.dashboard.native_effects.handle_line(line):
@@ -1351,6 +1365,7 @@ class FanArgbWindow(QMainWindow):
                     self.dashboard.set_channel_mask(
                         int(fields.get("FANMASK", channel_mask)),
                         int(fields.get("ARGBMASK", channel_mask)))
+                self.metadata_sync.set_supported(fields.get("META_NVS")=="1")
                 serial_version = int(fields.get("SERIAL", 5))
                 self.dashboard.device_settings.set_fallback_supported(fields.get("FALLBACK_CH") == "1")
                 self.dashboard.device_settings.set_fan_floor_supported(fields.get("FAN_FLOOR") == "1")
@@ -2352,10 +2367,45 @@ class FanArgbWindow(QMainWindow):
             "чекаємо відповіді контролера"
         )
 
+    def _metadata_status(self,message,can_read,can_save):
+        panel=self.dashboard.case_layout
+        panel.meta_status.setText(message)
+        panel.meta_read.setEnabled(can_read)
+        panel.meta_save.setEnabled(can_save)
+        panel.meta_previous.setEnabled(bool(self.settings.value(META_PREVIOUS,"")) and
+                                       self.metadata_sync.phase is None)
+
+    def _apply_portable_metadata(self,obj):
+        """Restore validated desktop metadata; never apply fan/effect commands."""
+        shell=self.dashboard;panel=shell.case_layout;board=shell.fan_group_board
+        if panel.pending is not None or panel.physical_canvas._drag is not None or board.editing:
+            raise RuntimeError("Finish the active edit before restoring")
+        values=obj["settings"]
+        groups=list(load_portable_fan_groups(values["fanGroupsV1"]))
+        panel.restore_portable_layout(values)
+        for key,value in values.items():
+            self.settings.setValue(key,value)
+        shell.channel_names.names={slot:values[f"channelNames/{slot[0]}/{slot[1]}"] for slot in META_SLOTS}
+        shell.installed_channel_mask=int(values["installedChannelMaskV1"])&~shell.device_settings._power_hidden["FAN"]
+        shell.argb_installed_mask=int(values["installedArgbMaskV1"])&~shell.device_settings._power_hidden["ARGB"]
+        board.index=-1;board.model.groups=groups;board.model._refresh()
+        self.tach_monitor.import_references(values["fanHealthRefsV1"])
+        shell._save_installed_masks()
+        shell.refresh_channel_names()
+        board.refresh()
+        self.settings.sync()
+        self.log("Конфігурацію макета завантажено · криві, PWM, ефекти й GPIO не змінено")
+
+    def _restore_previous_metadata(self):
+        if QMessageBox.question(self,"Попередня конфігурація",
+                "Відновити попередні локальні дані? ESP32 не буде змінено, доки не натиснеш Зберегти в ESP.",
+                QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No)==QMessageBox.StandardButton.Yes:
+            self.metadata_sync.restore_previous()
+
     def save_custom_profile(self) -> None:
         data = [self.curves[ch] for ch in range(1,9)]
         self.settings.setValue("customCurves", json.dumps(data))
-        self.log("Custom-профіль збережено на ПК")
+        self.log("Custom-профіль оновлено · синхронізація з ESP32 за станом макета")
 
     def capture_fan_reference(self) -> None:
         reference = self.tach_monitor.candidate_reference(self.current_fan)

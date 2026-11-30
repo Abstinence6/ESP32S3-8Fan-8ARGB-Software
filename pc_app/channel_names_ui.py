@@ -1,4 +1,4 @@
-"""Local display names for fixed, numbered FAN and ARGB slots."""
+"""Display names for fixed, numbered FAN and ARGB slots."""
 from __future__ import annotations
 
 from html import escape
@@ -55,7 +55,7 @@ class ChannelNames:
         dialog = QDialog(parent)
         dialog.setWindowTitle("Назви каналів")
         layout = QVBoxLayout(dialog)
-        layout.addWidget(QLabel("Назви зберігаються лише на цьому ПК. Номери каналів не змінюються."))
+        layout.addWidget(QLabel("Назви синхронізуються з ESP32, якщо макет підтримує NVS. Номери каналів не змінюються."))
         layout.addWidget(QLabel("Залиш поле порожнім, щоб повернути стандартний підпис."))
         grid = QGridLayout()
         layout.addLayout(grid)
