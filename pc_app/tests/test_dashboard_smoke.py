@@ -2535,6 +2535,31 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertEqual(loads(str(self.window.settings.value("appProfileRulesV1"))),(saved[1],))
             send.assert_not_called()
 
+    def test_group_curve_refreshes_after_explicit_profile(self):
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QMessageBox
+        from profiles import PRESETS
+        shell=self.window.dashboard;board=shell.fan_group_board
+        with patch.object(self.window,"send",return_value=True), patch.object(QMessageBox,"question",return_value=QMessageBox.StandardButton.Yes):
+            shell.set_connected(True,"COM5")
+            self.window.port=object()
+            board.begin();board.name.setText("Група")
+            shell.fan_channel_buttons[1].click();shell.fan_channel_buttons[3].click()
+            board.finish()
+            board.select(0)
+            board.draft()["points"]=[(20,1),(40,10),(60,20),(80,30),(100,40)]
+            board.draft()["dirty"]=True;board.draw_curve()
+            self.assertTrue(self.window.apply_profile(profile_name="Balanced"))
+            expected=list(PRESETS["Balanced"])
+            self.assertEqual(board.draft()["points"],expected)
+            self.assertEqual([round(p.pos().y()) for p in board.points],[p for _,p in expected])
+            self.assertEqual(board.plot.viewRange()[0],self.window.curve_plot.viewRange()[0])
+            self.assertEqual(board.plot.height(),self.window.curve_plot.height())
+            for ch in (1,3):
+                self.window._accept_curve_readback(ch,expected,secondary=False)
+            self.assertEqual(board.draft()["points"],expected)
+            self.window.port=None
+
     def test_v57_group_reading_rows_and_curve_footer(self):
         from unittest.mock import patch
         shell=self.window.dashboard

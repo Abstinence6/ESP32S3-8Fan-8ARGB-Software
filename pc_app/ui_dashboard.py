@@ -1892,6 +1892,7 @@ class DashboardShell(QWidget):
         self._fan_split.setAlignment(self._fan_chart_column,Qt.AlignmentFlag(0) if stacked else Qt.AlignmentFlag.AlignTop)
         self._fan_split.setAlignment(self.fan_control_panel,Qt.AlignmentFlag(0) if stacked else Qt.AlignmentFlag.AlignTop)
         self.controller.curve_plot.setFixedHeight(250 if stacked else 275)
+        if hasattr(self,"fan_group_board"):self.fan_group_board.set_stacked(stacked)
         self.fan_curve_editor.updateGeometry()
         self.fan_control_tabs.updateGeometry()
 

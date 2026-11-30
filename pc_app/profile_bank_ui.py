@@ -315,8 +315,7 @@ class ProfileOperation(QObject):
             c._update_source_boxes();c._update_secondary_box();c._update_targets()
             s.settings_panel.smoothing.setChecked(data["smoothing"])
             if hasattr(s,"fan_group_board"):
-                s.fan_group_board.drafts.clear()
-                s.fan_group_board.select(-1)
+                s.fan_group_board.sync_applied_curves(self.targets,force=True)
         else:
             c.stop_host_argb()
             case=s.case_layout

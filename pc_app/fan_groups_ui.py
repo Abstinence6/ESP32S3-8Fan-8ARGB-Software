@@ -13,9 +13,9 @@ except ImportError:
 import time
 import pyqtgraph as pg
 try:
-    from .curve_readout import CurveDragTarget, CurveReadout
+    from .curve_readout import CurveReadout, curve_target, curve_x_range, constrain_curve_point, configure_curve_plot
 except ImportError:
-    from curve_readout import CurveDragTarget, CurveReadout
+    from curve_readout import CurveReadout, curve_target, curve_x_range, constrain_curve_point, configure_curve_plot
 from PySide6.QtCore import Qt, QTimer, Signal
 try:
     from .v28_widgets import FanChannelTile
@@ -33,7 +33,7 @@ except ImportError:
     from protocol import DEFAULT_CURVE, validate_curve, make_curve_command
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QGridLayout,
     QListWidget, QLineEdit, QCheckBox, QPushButton, QLabel, QMessageBox, QInputDialog,
-    QComboBox, QSpinBox, QDialogButtonBox, QWidget, QFrame, QSlider, QSizePolicy)
+    QComboBox, QSpinBox, QDialogButtonBox, QWidget, QFrame, QSlider, QSizePolicy, QGroupBox, QBoxLayout)
 
 class FanGroupsDialog(QDialog):
     groups_changed = Signal()
@@ -430,44 +430,46 @@ class FanGroupBoard(QWidget):
         self.group_actions.hide()
 
         self.editor = QWidget()
-        split = QHBoxLayout(self.editor)
+        self.split = split = QHBoxLayout(self.editor)
         split.setContentsMargins(0,0,0,0)
         split.setSpacing(12)
-        chart = QFrame()
-        chart.setObjectName("quietCard")
+        self.chart = chart = QGroupBox("Температурна крива групи")
+        chart.setMinimumWidth(0)
         cl = QVBoxLayout(chart)
-        title = QLabel("Спільна крива")
-        title.setProperty("role","labelTitle")
-        cl.addWidget(title)
         self.plot = pg.PlotWidget()
-        self.plot.setMinimumHeight(275)
-        self.plot.setMaximumHeight(390)
-        self.plot.setLabel("left","PWM", units="%")
-        self.plot.setLabel("bottom","Температура", units="°C")
-        self.plot.setXRange(0,125,padding=0)
-        self.plot.setYRange(-4,104,padding=0)
-        self.plot.setMenuEnabled(False)
-        self.plot.hideButtons()
-        self.plot.showGrid(x=True,y=True,alpha=.18)
-        self.plot.setMouseEnabled(x=False,y=False)
-        self.line = self.plot.plot(pen=pg.mkPen("#64b8fc",width=2))
-        self.line.setFillLevel(0)
-        self.line.setBrush(100,150,220,32)
+        self.plot.setFixedHeight(275)
+        self.line=configure_curve_plot(self.plot)
         self.curve_readout = CurveReadout(self.plot)
+        self.critical_region=pg.LinearRegionItem((0,0),movable=False,
+            brush=pg.mkBrush(225,77,93,22),pen=pg.mkPen(None),
+            hoverBrush=pg.mkBrush(225,77,93,22),hoverPen=pg.mkPen(None))
+        self.critical_region.setZValue(-10)
+        self.critical_region.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        self.plot.addItem(self.critical_region,ignoreBounds=True)
+        self.critical_region.hide()
+        self.live_points=self.plot.plot([],[],pen=None,symbol="d",symbolSize=15,
+            symbolPen="#edf2f7",symbolBrush="#f2bb60")
+        self.live_points.setZValue(20)
         self.points = []
         cl.addWidget(self.plot)
+        help_label=QLabel("5 точок · перетягни на графіку")
+        help_label.setProperty("role","minor")
+        cl.addWidget(help_label)
+        self.operating=QLabel("Робочі точки: немає даних ESP32")
+        self.operating.setProperty("role","minor");self.operating.setWordWrap(True)
+        cl.addWidget(self.operating)
         self.feedback = QLabel("Локальна чернетка")
         self.feedback.setWordWrap(True)
         cl.addWidget(self.feedback)
-        self.save_button = QPushButton("Записати спільну криву")
+        self.save_button = QPushButton("Зберегти криву")
         self.save_button.setProperty("role","primary")
         self.save_button.clicked.connect(self.save_curve)
         cl.addWidget(self.save_button)
         cl.addStretch(1)
         split.addWidget(chart,7)
-        inspector = QFrame()
+        self.inspector = inspector = QFrame()
         inspector.setObjectName("quietCard")
-        inspector.setMinimumWidth(255)
+        inspector.setMinimumWidth(190)
         inspector.setMaximumWidth(360)
         ir = QVBoxLayout(inspector)
         self.title = QLabel()
@@ -528,6 +530,7 @@ class FanGroupBoard(QWidget):
         split.addWidget(inspector,4)
         editor_layout.addWidget(self.editor)
         self.editor.hide()
+        self.set_stacked(bool(getattr(shell,"_fan_editor_stacked",False)))
         self.edit_notice = QLabel("Об’єднай вентилятори: вибери плитки та введи назву. Виходи не змінюються.")
         self.edit_notice.setWordWrap(True)
         editor_layout.addWidget(self.edit_notice)
@@ -537,6 +540,52 @@ class FanGroupBoard(QWidget):
         self.timer.timeout.connect(self.refresh_live)
         self.timer.start(500)
         self.refresh()
+
+    def set_stacked(self,stacked):
+        self.split.setDirection(QBoxLayout.Direction.TopToBottom if stacked else QBoxLayout.Direction.LeftToRight)
+        self.split.setStretch(0,0 if stacked else 7)
+        self.split.setStretch(1,0 if stacked else 4)
+        self.inspector.setMaximumWidth(16777215 if stacked else 360)
+        self.plot.setFixedHeight(250 if stacked else 275)
+
+    def _reset_draft(self,group):
+        ch=group.channels[0]
+        points=list(self.controller.curves[ch])
+        source=self.controller.source_boxes[ch-1].currentData()
+        mixed=any(list(self.controller.curves[n])!=points for n in group.channels)
+        self.drafts[group.name]={"points":points,"source":source,"dirty":False,"mixed":mixed}
+
+    def sync_applied_curves(self,channels,*,force=False):
+        """Invalidate only affected cached drafts, preserving unrelated edits.
+        An explicit profile replacement wins over the affected local draft;
+        unsolicited readback must not erase a user's unsaved group edit.
+        """
+        changed=set(channels)
+        for group in self.model.groups:
+            if not changed.intersection(group.channels):continue
+            cached=self.drafts.get(group.name)
+            if force or not cached or not cached.get("dirty",False):
+                self.drafts.pop(group.name,None)
+        active=self.active_group()
+        if active and active.name not in self.drafts:
+            self._reset_draft(active)
+            self._load_source()
+            self.draw_curve()
+            self._curve_feedback()
+        self.refresh_live()
+
+    def _curve_feedback(self):
+        draft=self.draft()
+        if not draft:return
+        group=self.active_group()
+        if draft.get("mixed"):
+            self.feedback.setText(f"Різні криві FAN · показано FAN {group.channels[0]:02d}; збереження зробить криву спільною")
+        elif any((ch,False) in self.controller._curve_pending for ch in group.channels):
+            self.feedback.setText("Очікуємо зчитування кривих ESP32…")
+        elif any((ch,False) in self.controller._curve_dirty for ch in group.channels):
+            self.feedback.setText("Криві надіслано або змінено · запис не підтверджено")
+        else:
+            self.feedback.setText("Поточна крива групи")
 
     def active_group(self):
         if not 0<=self.index<len(self.model.groups):
@@ -710,14 +759,11 @@ class FanGroupBoard(QWidget):
         active=self.active_group()
         if active:
             self.model.items.setCurrentRow(index)
-            ch=active.channels[0]
-            key=self.model.groups[index].name
-            if key not in self.drafts:
-                self.drafts[key]={"points":list(self.controller.curves[ch]),
-                                  "source":self.controller.source_boxes[ch-1].currentData()}
+            if active.name not in self.drafts:self._reset_draft(active)
             self.title.setText(active.name)
             self._load_source()
             self.draw_curve()
+            if not self.draft().get("dirty"):self._curve_feedback()
             self.manual.setValue(round(sum(getattr(self.controller.fan_status.get(c),"pwm",50) for c in active.channels)/len(active.channels)))
         else:
             self.index=-1
@@ -800,6 +846,7 @@ class FanGroupBoard(QWidget):
         draft=self.draft()
         if draft is not None:
             draft["source"]=self.source.itemData(index)
+            draft["dirty"]=True
             self.feedback.setText("Локальна чернетка · не записано")
 
     def draw_curve(self):
@@ -810,12 +857,12 @@ class FanGroupBoard(QWidget):
         for item in self.points:self.plot.removeItem(item)
         self.points=[]
         for i,(temp,pwm) in enumerate(draft["points"]):
-            item=CurveDragTarget(self.curve_readout,pos=(temp,pwm),size=14,movable=True,
-                              pen=pg.mkPen("#eaf4ff",width=2),brush=pg.mkBrush("#64b8fc"))
+            item=curve_target(self.curve_readout,temp,pwm)
             self.plot.addItem(item)
             item.sigPositionChanged.connect(lambda _item,j=i:self.move_point(j))
             self.points.append(item)
         self.line.setData([p[0] for p in draft["points"]],[p[1] for p in draft["points"]])
+        self.plot.setXRange(*curve_x_range(draft["points"]),padding=0)
         self._dragging=False
 
     def move_point(self,index):
@@ -824,11 +871,12 @@ class FanGroupBoard(QWidget):
         self._dragging=True
         pts=draft["points"]
         pos=self.points[index].pos()
-        t=max(pts[index-1][0]+1 if index else 0,min(pts[index+1][0]-1 if index<4 else 125,round(pos.x())))
-        p=max(pts[index-1][1] if index else 0,min(pts[index+1][1] if index<4 else 100,round(pos.y())))
+        t,p=constrain_curve_point(pts,index,pos.x(),pos.y())
+        if pts[index]!=(t,p):draft["dirty"]=True
         pts[index]=(t,p)
         self.points[index].setPos(t,p)
         self.line.setData([a for a,_ in pts],[b for _,b in pts])
+        self.plot.setXRange(*curve_x_range(pts),padding=0)
         self.feedback.setText(f"{t} °C · {p}% · чернетка")
         self._dragging=False
 
@@ -836,6 +884,7 @@ class FanGroupBoard(QWidget):
         name=self.preset.itemData(index)
         if name and self.draft() is not None:
             self.draft()["points"]=list(PRESETS[name])
+            self.draft()["dirty"]=True
             self.draw_curve()
             self.feedback.setText("Локальна чернетка · не записано")
 
@@ -902,6 +951,24 @@ class FanGroupBoard(QWidget):
             pwm.setText(f"{status.pwm}%" if fresh else "—%")
             rotor.set_rpm(status.rpm if tach and not status.fault else 0)
             rotor.setToolTip("Вимір TACH; за відсутності свіжих даних — без обертання.")
+        samples=[]
+        for ch in group.channels:
+            status=self.controller.fan_status.get(ch)
+            if (self.shell.is_connected and not self.shell._demo and status and status.fresh
+                    and not self.shell._fan_telemetry_stale(ch)
+                    and 0<=status.deci_c<=1250 and 0<=status.pwm<=100):
+                samples.append((ch,status.deci_c/10,status.pwm))
+        self.live_points.setData([t for _,t,_ in samples],[p for _,_,p in samples])
+        self.operating.setText("◆ ESP32: "+" · ".join(f"{ch:02d}: {t:.1f}°C / {p}%" for ch,t,p in samples)
+                               if samples else "Робочі точки: немає свіжих даних ESP32")
+        self.operating.setToolTip("Окремі точки зі STATUS кожного FAN; PWM — команда ESP32, не фізичний вимір.")
+        settings=getattr(self.shell,"device_settings",None)
+        critical=[settings._fan_snapshot.get(ch,{}).get("crit") for ch in group.channels] if settings and self.shell.is_connected and not self.shell._demo else []
+        known=[v for v in critical if isinstance(v,(int,float))]
+        left,right=self.plot.viewRange()[0]
+        if known and min(known)<right:
+            self.critical_region.setRegion((max(left,min(known)),right));self.critical_region.show()
+        else:self.critical_region.hide()
         ready=self.ready()
         self.manual_button.setEnabled(ready)
         self.auto_button.setEnabled(ready)
@@ -909,5 +976,8 @@ class FanGroupBoard(QWidget):
         pending=getattr(self,"_pending_group",None)
         if pending and not any((ch,False) in self.controller._curve_pending for ch in pending[0]):
             ok=all(self.controller.curves[ch]==pending[1] and (ch,False) not in self.controller._curve_dirty for ch in pending[0])
+            draft=self.draft()
+            if ok and draft and tuple(group.channels)==pending[0] and draft["points"]==pending[1]:
+                draft["dirty"]=False;draft["mixed"]=False
             self.feedback.setText("✓ Спільну криву підтверджено ESP32" if ok else "⚠ Не всі криві підтверджені")
             self._pending_group=None

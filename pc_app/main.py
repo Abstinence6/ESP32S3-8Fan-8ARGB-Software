@@ -52,7 +52,7 @@ from port_recovery import (PortRecovery, SerialHeartbeat, LAST_CONNECTION_KEY,
 from profiles import PRESETS
 from app_icon import application_icon
 from github_updates import APP_VERSION
-from curve_readout import CurveDragTarget, CurveReadout
+from curve_readout import CurveReadout, curve_target, curve_x_range, constrain_curve_point, configure_curve_plot
 from config_presets import (RGB_SCENES, FAN_CURVES, commands as preset_commands,
                             create_configuration, from_json as parse_configuration,
                             to_json as serialize_configuration, openrgb_e131_manifest)
@@ -446,14 +446,7 @@ class FanArgbWindow(QMainWindow):
             axis = self.curve_plot.getAxis(axis_name)
             axis.setPen(pg.mkPen(chart_foreground))
             axis.setTextPen(pg.mkPen(chart_foreground))
-        self.curve_plot.setLabel("left", "PWM", units="%")
-        self.curve_plot.setLabel("bottom", "Температура", units="°C")
-        self.curve_plot.showGrid(x=True, y=True, alpha=0.3)
-        self.curve_plot.setRange(xRange=(11, 104), yRange=(-4, 104), padding=0)
-        self.curve_plot.setMouseEnabled(x=False, y=False)
-        self.curve_plot.setMenuEnabled(False)
-        self.curve_plot.hideButtons()
-        self.curve_line = self.curve_plot.plot([], [], pen=pg.mkPen("#4ed2e4", width=3))
+        self.curve_line = configure_curve_plot(self.curve_plot)
         self.curve_readout = CurveReadout(self.curve_plot)
         self.curve_critical_region = pg.LinearRegionItem((0, 0), movable=False,
             brush=pg.mkBrush(225, 77, 93, 22), pen=pg.mkPen(None),
@@ -1725,6 +1718,9 @@ class FanArgbWindow(QMainWindow):
                 return
             for ch in range(1, 9):
                 self.curves[ch] = list(PRESETS[desired])
+                self._curve_dirty.add((ch,False))
+                self._request_curve_readback((ch,False),list(self.curves[ch]))
+            self.dashboard.fan_group_board.sync_applied_curves(range(1,9),force=True)
             self.auto_selector.applied(desired, time.monotonic())
             self.profile_box.setCurrentText(desired)
             self._update_targets()
@@ -2042,8 +2038,7 @@ class FanArgbWindow(QMainWindow):
             self.curve_plot.removeItem(target)
         self.target_items = []
         for index, (temp, pwm) in enumerate(self._active_curve()):
-            target = CurveDragTarget(self.curve_readout, pos=(temp, pwm), size=16, symbol="o", movable=True,
-                                   pen=pg.mkPen("#f2f6fa", width=2), brush=pg.mkBrush("#3abac8"))
+            target = curve_target(self.curve_readout,temp,pwm)
             self.curve_plot.addItem(target)
             target.sigPositionChanged.connect(lambda *args, i=index: self.target_moved(i))
             self.target_items.append(target)
@@ -2116,8 +2111,7 @@ class FanArgbWindow(QMainWindow):
         self.curve_line.setData([t for t, _ in points], [p for _, p in points])
         # Normally 15–100 °C. Show legacy ESP readback honestly rather than
         # silently modifying a previously saved, wider curve.
-        self.curve_plot.setXRange(min(15, points[0][0]) - 4,
-                                  max(100, points[-1][0]) + 4, padding=0)
+        self.curve_plot.setXRange(*curve_x_range(points),padding=0)
         self.dashboard._refresh_curve_operating_point()
         self.refresh_curve_feedback()
 
@@ -2127,20 +2121,7 @@ class FanArgbWindow(QMainWindow):
         self.updating_targets = True
         points = list(self._active_curve())
         item = self.target_items[index]
-        temp = int(round(item.pos().x()))
-        pwm = int(round(item.pos().y()))
-        left_t = 15 if index == 0 else max(15, points[index - 1][0] + 1)
-        right_t = 100 if index == 4 else min(100, points[index + 1][0] - 1)
-        if left_t > right_t:
-            # A legacy curve can have multiple out-of-range neighbours.
-            # Numeric editing can correct them together.
-            item.setPos(*points[index])
-            self.updating_targets = False
-            return
-        left_p = 0 if index == 0 else points[index - 1][1]
-        right_p = 100 if index == 4 else points[index + 1][1]
-        temp = max(left_t, min(right_t, temp))
-        pwm = max(left_p, min(right_p, pwm))
+        temp,pwm=constrain_curve_point(points,index,item.pos().x(),item.pos().y())
         item.setPos(temp, pwm)
         if points[index] == (temp, pwm):
             self.updating_targets = False
@@ -2267,6 +2248,8 @@ class FanArgbWindow(QMainWindow):
             )
         if key == self._active_curve_key():
             self._update_targets()
+        if not secondary and hasattr(self.dashboard,"fan_group_board"):
+            self.dashboard.fan_group_board.sync_applied_curves((ch,))
 
     def read_curve(self) -> None:
         if self.reread_curve_button.isEnabled():
@@ -2357,6 +2340,7 @@ class FanArgbWindow(QMainWindow):
         self.curves[channel] = curve
         self._curve_dirty.add(key)
         self._request_curve_readback(key, list(curve))
+        self.dashboard.fan_group_board.sync_applied_curves((channel,),force=True)
         if self.current_fan == channel:
             self._update_targets()
         self.log(
@@ -2462,9 +2446,12 @@ class FanArgbWindow(QMainWindow):
             if not self.send(make_curve_command(ch, points)):
                 QMessageBox.warning(self, "Профіль", f"Не вдалося відправити Fan {ch}")
                 return
-            self.curves[ch] = points
+            self.curves[ch] = list(points)
+            self._curve_dirty.add((ch,False))
+            self._request_curve_readback((ch,False),list(points))
+            self.dashboard.fan_group_board.sync_applied_curves((ch,),force=True)
         self._update_targets()
-        self.log(f"Профіль {name}: відправлено {len(selected)} кривих на збереження в ESP")
+        self.log(f"Профіль {name}: надіслано {len(selected)} кривих; очікуємо зчитування ESP32")
         return True
 
     def apply_configuration(self, loaded: dict | None = None) -> None:
@@ -2496,6 +2483,9 @@ class FanArgbWindow(QMainWindow):
                 return
         for ch, curve in enumerate(config["fan_curves"], start=1):
             self.curves[ch] = [tuple(p) for p in curve]
+            self._curve_dirty.add((ch,False))
+            self._request_curve_readback((ch,False),list(self.curves[ch]))
+        self.dashboard.fan_group_board.sync_applied_curves(range(1,9),force=True)
         self._update_targets()
         self.log(f"Застосовано конфігурацію: {len(lines)} команд надіслано")
         if any(scene["mode"] == "external" for scene in config["argb"]):
