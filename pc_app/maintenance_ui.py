@@ -67,6 +67,7 @@ class MaintenancePanel(QGroupBox):
         self.firmware_path = ""
         self.selected_sha256 = ""
         self.device_release=""
+        self.device_api_version=0
         self.ota_target=""
         self.ota_ready=self.ota_enabled=False
         self.ota_ip=""
@@ -148,11 +149,14 @@ class MaintenancePanel(QGroupBox):
 
     def clear_device(self):
         self.device_release=""
+        self.device_api_version=0
         self.ota_target="";self.ota_ip=""
         self.ota_ready=self.ota_enabled=False
         self.ota_active_offset=None;self.ota_supported=False
 
     def set_device_version(self,fields):
+        try:self.device_api_version=max(0,int(fields.get("VERSION",0)))
+        except (TypeError,ValueError):self.device_api_version=0
         self.device_release=str(fields.get("RELEASE",""))
         if self._expected_version and stable_version(self.device_release):
             expected=self._expected_version
@@ -166,8 +170,8 @@ class MaintenancePanel(QGroupBox):
 
     def _latest_preflight(self,method):
         port=self.controller.port
-        if not port or stable_version(self.device_release) is None:
-            raise ValueError("Підключи ESP32 і дочекайся VERSION")
+        if not port or self.device_api_version <= 0:
+            raise ValueError("Підключи ESP32 і дочекайся відповіді VERSION?")
         if self.ota_target!=FIRMWARE_TARGET or not self.ota_supported or not self.ota_ready:
             raise ValueError("Не підтверджено сумісний N16R8 Prototype R2 та його OTA-розмітку")
         state=str(getattr(self.controller.dashboard,"current_pc_state","unknown"))
@@ -196,15 +200,20 @@ class MaintenancePanel(QGroupBox):
             self.status.setText("Оновлення заблоковано: "+str(exc));return
         original_port=self.controller.port
         original_release=self.device_release
+        original_api=self.device_api_version
         original_offset=self.ota_active_offset
+        unknown=stable_version(original_release) is None
+        version_warning=("Номер встановленого релізу невідомий: неможливо визначити, це оновлення чи відкат. "
+                         "Підтверди заміну поточної прошивки стабільним релізом GitHub.\n\n" if unknown else "")
         if QMessageBox.warning(self,"Оновлення ESP32",
-                "Автоматично завантажити останній стабільний application BIN і прошити через "+method.upper()+"? "
+                version_warning+"Автоматично завантажити останній стабільний application BIN і прошити через "+method.upper()+"? "
                 "Підтвердь, що ПК вимкнено або контролер ізольований, fail-ON вентиляторів перевірено, PWR_SW ізольовано. "
                 "NVS зберігається; ESP32 перезапуститься.",
                 QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No)!=QMessageBox.StandardButton.Yes:return
         try:
             if (self.controller.port is not original_port or self.device_release!=original_release
+                    or self.device_api_version!=original_api
                     or self.ota_active_offset!=original_offset or self._latest_preflight(method)!=destination
                     or self.busy()):
                 raise ValueError("Контролер або стан підключення змінилися; повтори дію")
@@ -212,13 +221,13 @@ class MaintenancePanel(QGroupBox):
         except (OSError,ValueError) as exc:self.status.setText(str(exc));return
         path=str(Path(directory.name)/"firmware.bin")
         self._auto_context=dict(method=method,destination=destination,port=self.controller.port,
-                                release=self.device_release,offset=self.ota_active_offset,
+                                release=self.device_release,api=self.device_api_version,offset=self.ota_active_offset,
                                 directory=directory,path=path)
         self._auto_result=None
         self.usb_card.setEnabled(False);self.ota_dialog.setEnabled(False);self.advanced.setEnabled(False)
         self.progress.setRange(0,0);self.progress.show()
         self.status.setText("GitHub: перевірка останньої версії та SHA-256…")
-        self.github_updates.worker=LatestApplicationWorker(self.device_release,path,self.github_updates)
+        self.github_updates.worker=LatestApplicationWorker(self.device_release,path,self.github_updates,allow_unknown=unknown)
         self.github_updates.worker.outcome.connect(self._store_latest_result)
         self.github_updates.worker.finished.connect(self._latest_download_finished)
         self.github_updates._update_buttons()
@@ -238,7 +247,8 @@ class MaintenancePanel(QGroupBox):
         if not digest:
             self._end_latest("Оновлення не потрібне: "+release.tag);return
         try:
-            if self.controller.port is not ctx["port"] or self.device_release!=ctx["release"]:
+            if (self.controller.port is not ctx["port"] or self.device_release!=ctx["release"]
+                    or self.device_api_version!=ctx["api"]):
                 raise ValueError("Підключення або версія ESP32 змінилися під час завантаження")
             if self._latest_preflight(ctx["method"])!=ctx["destination"] or self.ota_active_offset!=ctx["offset"]:
                 raise ValueError("Ціль або активний слот оновлення змінилися")

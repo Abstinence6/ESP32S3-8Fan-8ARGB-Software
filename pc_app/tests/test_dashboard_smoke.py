@@ -3477,15 +3477,45 @@ class DashboardSmokeTests(unittest.TestCase):
         from github_update_ui import LatestApplicationWorker
         release=Release("v2.0.0","",{})
         results=[]
-        for current,expected in (("v2.0.0",False),("v2.0.1",False),("v1.0.0",True),("development",False)):
-            worker=LatestApplicationWorker(current,"temp/firmware.bin")
+        for current,allow_unknown,expected in (("v2.0.0",False,False),("v2.0.1",True,False),("v1.0.0",False,True),
+                                               ("development",False,False),("",True,True),("development",True,True)):
+            worker=LatestApplicationWorker(current,"temp/firmware.bin",allow_unknown=allow_unknown)
             worker.outcome.connect(lambda *args:results.append(args))
             with patch("github_update_ui.latest_release",return_value=release),patch("github_update_ui.download_release",return_value=("verified-sha",2048)) as download:
                 worker.run()
                 if expected:download.assert_called_once_with(release,"firmware","temp/firmware.bin",application=True)
                 else:download.assert_not_called()
         self.assertEqual(results[2][2:],("verified-sha",2048))
-        self.assertTrue(results[-1][1])
+        self.assertTrue(results[3][1])
+        self.assertEqual(results[4][2:],("verified-sha",2048))
+        self.assertEqual(results[5][2:],("verified-sha",2048))
+
+    def test_legacy_firmware_without_release_allows_confirmed_application_update(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from github_updates import FIRMWARE_TARGET, Release
+        from PySide6.QtWidgets import QMessageBox
+        panel=self.window.dashboard.maintenance_panel
+        port=SimpleNamespace(port="COM23",is_lan=False)
+        with patch.object(self.window,"port",port), patch("maintenance_ui.unprotect",return_value="test-key"), patch.object(QMessageBox,"warning",return_value=QMessageBox.StandardButton.No) as confirm, patch("maintenance_ui.LatestApplicationWorker") as worker:
+            panel.set_device_version({"VERSION":"13","SERIAL":"8"})
+            panel.ota_supported=panel.ota_ready=panel.ota_enabled=True
+            panel.ota_target=FIRMWARE_TARGET;panel.ota_ip="192.168.1.230";panel.ota_active_offset=65536
+            panel.ota_dialog.ip.setText(panel.ota_ip)
+            self.assertEqual(panel._latest_preflight("ota"),panel.ota_ip)
+            self.assertEqual(panel._latest_preflight("usb"),"COM23")
+            panel.github_updates._checked(Release("v1.0.28","",{}),"")
+            self.assertIn("реліз не повідомлено",panel.github_updates.status.text())
+            panel.start_latest("ota")
+            self.assertIn("відкат",confirm.call_args.args[2]);worker.assert_not_called()
+            panel.ota_target="wrong"
+            with self.assertRaises(ValueError):panel._latest_preflight("ota")
+            panel.ota_target=FIRMWARE_TARGET
+            with patch.object(self.window.dashboard,"current_pc_state","on"):
+                with self.assertRaises(ValueError):panel._latest_preflight("ota")
+            panel.clear_device()
+            self.assertEqual(panel.device_api_version,0)
+            with self.assertRaises(ValueError):panel._latest_preflight("ota")
 
     def test_ota_finished_without_result_releases_controls(self):
         from unittest.mock import patch

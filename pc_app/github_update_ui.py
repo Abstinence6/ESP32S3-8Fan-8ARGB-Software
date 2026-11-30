@@ -35,9 +35,10 @@ class LatestApplicationWorker(QThread):
     """Resolve one stable release and extract a verified application, never FULL."""
     outcome=Signal(object,str,str,int)
 
-    def __init__(self,current,destination,parent=None):
+    def __init__(self,current,destination,parent=None,*,allow_unknown=False):
         super().__init__(parent)
         self.current=current;self.destination=destination
+        self.allow_unknown=allow_unknown
 
     def run(self):
         try:
@@ -46,8 +47,8 @@ class LatestApplicationWorker(QThread):
             if state in ("current","installed_newer"):
                 self.outcome.emit(release,"","",0)
                 return
-            if state!="newer":
-                raise ValueError("Версію ESP32 не підтверджено; автоматичний запис заборонено")
+            if state!="newer" and not (state=="unknown" and self.allow_unknown):
+                raise ValueError("Версію ESP32 не підтверджено; потрібна явна згода на заміну прошивки")
             digest,size=download_release(release,"firmware",self.destination,application=True)
             self.outcome.emit(release,"",digest,size)
         except (OSError,ValueError,TypeError,KeyError) as exc:
@@ -150,7 +151,9 @@ class GitHubUpdatePanel(QGroupBox):
         self.release = release
         current=self.maintenance.device_release
         state=update_status(current,release.tag)
-        detail={"newer":"доступне оновлення","current":"актуальна версія","installed_newer":"встановлена новіша версія","unknown":"підключи ESP32 для визначення версії"}.get(state,"некоректна версія")
+        unknown_detail=("реліз не повідомлено; заміна можлива після явного підтвердження" if self.maintenance.device_api_version>0
+                        else "підключи ESP32 і дочекайся VERSION?")
+        detail={"newer":"доступне оновлення","current":"актуальна версія","installed_newer":"встановлена новіша версія","unknown":unknown_detail}.get(state,"некоректна версія")
         self.status.setText(f"ESP32: {current or 'невідомо'} · GitHub: {release.tag} · {detail}")
         self._update_buttons()
 
