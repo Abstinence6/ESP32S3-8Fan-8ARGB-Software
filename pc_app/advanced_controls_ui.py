@@ -1,14 +1,13 @@
 """Optional standby and web settings embedded in the existing controller tabs."""
 from __future__ import annotations
-import secrets
 from PySide6.QtCore import QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QApplication,QFormLayout,QGroupBox,QHBoxLayout,QComboBox,QSpinBox,QCheckBox,
-    QLabel,QLineEdit,QPushButton,QMessageBox)
+from PySide6.QtWidgets import (QFormLayout,QGroupBox,QHBoxLayout,QComboBox,QSpinBox,QCheckBox,
+    QLabel,QPushButton,QMessageBox)
 try:
-    from .advanced_controls_protocol import web_key_command,parse_web_status,pc_standby_command,parse_pc_standby
+    from .advanced_controls_protocol import parse_web_status,pc_standby_command,parse_pc_standby
 except ImportError:
-    from advanced_controls_protocol import web_key_command,parse_web_status,pc_standby_command,parse_pc_standby
+    from advanced_controls_protocol import parse_web_status,pc_standby_command,parse_pc_standby
 
 
 class WebControlPanel(QGroupBox):
@@ -22,18 +21,11 @@ class WebControlPanel(QGroupBox):
         self.timer.timeout.connect(lambda:self._finish("Немає підтвердження; перечитай стан"))
         form=QFormLayout(self)
         self.address=QLabel("Адреса: —");self.address.setWordWrap(True);form.addRow(self.address)
-        self.key=QLineEdit();self.key.setMaxLength(32);self.key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.key.setPlaceholderText("Створи або введи 32 hex-символи")
-        self.key.textChanged.connect(self._buttons);form.addRow("Новий ключ",self.key)
-        row=QHBoxLayout()
-        self.generate=QPushButton("Створити ключ");self.generate.clicked.connect(self._generate)
-        self.copy=QPushButton("Копіювати");self.copy.clicked.connect(self._copy)
-        row.addWidget(self.generate);row.addWidget(self.copy);form.addRow(row)
-        note=QLabel("Ключ не зчитується з ESP32 і не зберігається на ПК. Скопіюй його перед відключенням. Налаштування лише через USB. HTTP без TLS — тільки довірена LAN; не відкривай порт в інтернет.")
+        note=QLabel("Локальна вебпанель без входу та ключів. Автоматично запускається після підключення ESP32 до Wi-Fi. HTTP лише для довіреної локальної мережі; не відкривай порт в інтернет.")
         note.setWordWrap(True);form.addRow(note)
         row=QHBoxLayout()
         self.read=QPushButton("Зчитати");self.read.clicked.connect(self.refresh)
-        self.enable=QPushButton("Увімкнути / змінити ключ");self.enable.clicked.connect(self.save)
+        self.enable=QPushButton("Увімкнути");self.enable.clicked.connect(self.save)
         self.disable=QPushButton("Вимкнути");self.disable.clicked.connect(self.stop)
         row.addWidget(self.read);row.addWidget(self.enable);row.addWidget(self.disable);form.addRow(row)
         self.open=QPushButton("Відкрити в браузері");self.open.clicked.connect(self.open_browser);form.addRow(self.open)
@@ -46,11 +38,8 @@ class WebControlPanel(QGroupBox):
     def _buttons(self,*_args):
         ready=self.connected and self.supported and self.pending is None
         writable=ready and self._usb() and self.state is not None and self.state[0]
-        self.read.setEnabled(ready);self.key.setEnabled(writable);self.generate.setEnabled(writable)
-        try:web_key_command(self.key.text());valid=True
-        except ValueError:valid=False
-        self.copy.setEnabled(valid)
-        self.enable.setEnabled(writable and valid)
+        self.read.setEnabled(ready)
+        self.enable.setEnabled(writable and not self.state[1])
         self.disable.setEnabled(writable and self.state[1])
         self.open.setEnabled(bool(ready and self.state and self.state[1] and self.state[2]))
 
@@ -58,22 +47,16 @@ class WebControlPanel(QGroupBox):
         self.connected=bool(value)
         if not value:
             self.supported=False;self.pending=None;self.state=None;self.timer.stop()
-            self.key.clear();self.address.setText("Адреса: —");self.status.setText("ESP32 не підключено")
+            self.address.setText("Адреса: —");self.status.setText("ESP32 не підключено")
         self._buttons()
 
     def set_supported(self,value):
         self.supported=bool(value)
         if self.supported and self.connected and self.state is None and not self.pending:self.refresh()
         elif not self.supported:
-            self.pending=None;self.state=None;self.timer.stop();self.key.clear()
-            self.status.setText("Потрібна прошивка з WEB_CONTROL=1")
+            self.pending=None;self.state=None;self.timer.stop()
+            self.status.setText("Потрібна прошивка з WEB_KEYLESS=1")
         self._buttons()
-
-    def _generate(self):
-        if self.generate.isEnabled():self.key.setText(secrets.token_hex(16))
-
-    def _copy(self):
-        if self.copy.isEnabled():QApplication.clipboard().setText(self.key.text());self.status.setText("Ключ скопійовано. Збережи в безпечному місці.")
 
     def _finish(self,message):
         self.timer.stop();self.pending=None;self.state=None
@@ -90,7 +73,7 @@ class WebControlPanel(QGroupBox):
 
     def save(self):
         if not self.enable.isEnabled():return
-        self.status.setText("Запис ключа…");self._request("ack",True,web_key_command(self.key.text()))
+        self.status.setText("Увімкнення…");self._request("ack",True,"WEB ON")
 
     def stop(self):
         if not self.disable.isEnabled():return
@@ -117,7 +100,6 @@ class WebControlPanel(QGroupBox):
         message="Увімкнено" if enabled else "Вимкнено"
         if stage=="verify":
             message=("Збережено і перевірено · "+message if expected==enabled and ready else "Readback не збігається")
-            if not enabled:self.key.clear()
         if not ready:message="NVS недоступна"
         self.status.setText(message);self._buttons()
         return True

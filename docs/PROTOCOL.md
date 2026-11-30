@@ -171,7 +171,10 @@ choice instead of a silent overwrite. Previous local metadata is retained for
 recovery when a different device snapshot is loaded. Older firmware and
 disconnected operation retain the local cache. Runtime effects, active curves
 and GPIO assignments are not changed by loading metadata. The existing LAN
-transport trust model also applies to these commands.
+transport trust model also applies to these commands. The keyless browser
+uses POST /api/meta and the same shared record/CRC; a web upload and console
+upload cannot interleave. Connected desktop clients probe the revision every
+4 s when clean and defer restore while a modal/drag/group edit is active.
 
 ## Runtime fan PWM frequency
 

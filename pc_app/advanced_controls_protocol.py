@@ -40,11 +40,6 @@ def parse_resonance(line):
     bands=validate_bands([_number(f[k],20000) for k in ("LOW1","HIGH1","LOW2","HIGH2")])
     return ch,bands,bool(_number(f["READY"],1))
 
-def web_key_command(key):
-    if not isinstance(key,str) or not re.fullmatch(r"[a-f0-9]{32}",key):
-        raise ValueError("Потрібен ключ із 32 малих hex-символів")
-    return "WEB KEY "+key
-
 def parse_web_status(line):
     f=_fields(line,"WEB",("READY","ENABLED","IP","PORT"))
     ready=bool(_number(f["READY"],1));enabled=bool(_number(f["ENABLED"],1))

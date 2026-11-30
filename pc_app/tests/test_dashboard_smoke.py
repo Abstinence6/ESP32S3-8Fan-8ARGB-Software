@@ -104,7 +104,7 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertIn("Збережено і перевірено",panel.status.text())
             panel.set_connected(False)
 
-    def test_web_panel_usb_key_and_verified_status(self):
+    def test_web_panel_keyless_usb_enable_and_verified_status(self):
         from unittest.mock import patch
         from types import SimpleNamespace
         panel=self.window.dashboard.device_settings.web_control
@@ -114,10 +114,9 @@ class DashboardSmokeTests(unittest.TestCase):
                 panel.set_connected(True);panel.set_supported(True)
                 send.assert_called_with("WEB?")
                 panel.handle_line("WEB READY=1 ENABLED=0 IP=192.168.1.80 PORT=8080")
-                panel._generate()
-                self.assertEqual(len(panel.key.text()),32)
+                self.assertFalse(hasattr(panel,"key"))
                 self.assertFalse(panel.open.isEnabled())
-                panel.save();send.assert_called_with("WEB KEY "+panel.key.text())
+                panel.save();send.assert_called_with("WEB ON")
                 panel.handle_line("OK WEB");send.assert_called_with("WEB?")
                 panel.handle_line("WEB READY=1 ENABLED=1 IP=192.168.1.80 PORT=8080")
                 self.assertTrue(panel.open.isEnabled())
@@ -126,7 +125,6 @@ class DashboardSmokeTests(unittest.TestCase):
                 self.assertFalse(panel.enable.isEnabled())
                 self.assertFalse(panel.disable.isEnabled())
                 panel.set_connected(False)
-                self.assertEqual(panel.key.text(),"")
                 self.assertFalse(panel.open.isEnabled())
             finally:self.window.port=None
 

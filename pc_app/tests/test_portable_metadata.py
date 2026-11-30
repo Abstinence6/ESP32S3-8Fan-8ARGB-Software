@@ -110,6 +110,39 @@ class PortableMetadataTests(unittest.TestCase):
         self.assertEqual(decode(device.data)["settings"]["channelNames/FAN/1"],"offline")
         self.assertTrue(sync.auto)
 
+    def test_remote_web_update_refreshes_connected_desktop(self):
+        t=[0.];s=Settings();device=FakeDevice(encode(capture(s)))
+        permitted=[True]
+        sync=MetadataSync(device.send,s,lambda o:s.values.update(o["settings"]),lambda *a:None,
+                          lambda:t[0],can_refresh=lambda:permitted[0])
+        sync.set_supported(True);device.respond(sync)
+        previous=sync.base
+        browser=Settings({"channelNames/FAN/1":"web-edited"})
+        device.data=encode(capture(browser))
+        permitted[0]=False;t[0]=5.;sync.tick()
+        self.assertEqual(device.out,[])
+        permitted[0]=True;sync.tick();device.respond(sync)
+        self.assertEqual(s.value("channelNames/FAN/1"),"web-edited")
+        self.assertNotEqual(sync.base,previous)
+        self.assertTrue(sync.auto)
+        self.assertEqual(device.writes,0)
+        t[0]=10.;sync.tick()
+        s.setValue("channelNames/FAN/1","local-draft")
+        device.data=encode(capture(Settings({"channelNames/FAN/1":"web-2"})))
+        device.respond(sync)
+        self.assertEqual(s.value("channelNames/FAN/1"),"local-draft")
+        self.assertFalse(sync.auto)
+        self.assertEqual(device.writes,0)
+
+    def test_first_web_save_detected_on_empty_connected_desktop(self):
+        t=[0.];s=Settings();device=FakeDevice()
+        sync=MetadataSync(device.send,s,lambda o:s.values.update(o["settings"]),lambda *a:None,lambda:t[0])
+        sync.set_supported(True);device.respond(sync)
+        device.data=encode(capture(Settings({"channelNames/ARGB/2":"bar"})))
+        t[0]=5.;sync.tick();device.respond(sync)
+        self.assertEqual(s.value("channelNames/ARGB/2"),"bar")
+        self.assertTrue(sync.auto)
+
     def test_bad_read_and_conflicting_write_never_auto_retry(self):
         s=Settings();device=FakeDevice(encode(capture(s)));applied=[]
         sync=MetadataSync(device.send,s,applied.append,lambda *a:None)

@@ -1,5 +1,5 @@
 import unittest
-from pc_app.advanced_controls_protocol import validate_bands,resonance_command,parse_resonance,web_key_command,parse_web_status
+from pc_app.advanced_controls_protocol import validate_bands,resonance_command,parse_resonance,parse_web_status
 
 class AdvancedControlsTests(unittest.TestCase):
     def test_resonance_bounds_and_readback(self):
@@ -10,10 +10,7 @@ class AdvancedControlsTests(unittest.TestCase):
         with self.assertRaises(ValueError):resonance_command(9,(0,0,0,0))
         with self.assertRaises(ValueError):parse_resonance("RESON CH=1 LOW1=0 HIGH1=0 LOW2=0 HIGH2=0 READY=2")
 
-    def test_web_key_and_status(self):
-        self.assertEqual(web_key_command("a"*32),"WEB KEY "+"a"*32)
-        for bad in ("short","A"*32,"g"*32,"a"*31+" "):
-            with self.assertRaises(ValueError):web_key_command(bad)
+    def test_keyless_web_status(self):
         self.assertEqual(parse_web_status("WEB READY=1 ENABLED=1 IP=192.168.1.80 PORT=8080"),(True,True,"192.168.1.80"))
         self.assertEqual(parse_web_status("WEB READY=1 ENABLED=0 IP=- PORT=8080"),(True,False,None))
         for line in ("WEB READY=1 ENABLED=1 IP=example.com PORT=8080","WEB READY=1 ENABLED=1 IP=1.2.3.4 PORT=80","WEB READY=0 ENABLED=1 IP=- PORT=8080"):

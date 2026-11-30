@@ -198,7 +198,8 @@ class FanArgbWindow(QMainWindow):
         self.sacn_forwarded = 0
         self._build_ui()
         panel=self.dashboard.case_layout
-        self.metadata_sync=MetadataSync(self.send,self.settings,self._apply_portable_metadata,self._metadata_status)
+        self.metadata_sync=MetadataSync(self.send,self.settings,self._apply_portable_metadata,self._metadata_status,
+                                        can_refresh=self._metadata_can_refresh)
         panel.meta_read.clicked.connect(lambda:self.metadata_sync.read())
         panel.meta_save.clicked.connect(self.metadata_sync.save)
         panel.meta_previous.clicked.connect(self._restore_previous_metadata)
@@ -1396,7 +1397,7 @@ class FanArgbWindow(QMainWindow):
                     self.pid_tune_dialog.set_supported(self.pid_tune_supported)
                 self.cooling_assist_supported = fields.get("ASSIST_NVS") == "1"
                 self.dashboard.device_settings.assist_dialog.set_supported(self.cooling_assist_supported)
-                self.dashboard.device_settings.web_control.set_supported(fields.get("WEB_CONTROL")=="1")
+                self.dashboard.device_settings.web_control.set_supported(fields.get("WEB_KEYLESS")=="1")
                 self.dashboard.device_settings.pc_standby.set_supported(fields.get("PCSTBY")=="1",fields.get("PC_POWER")=="1")
                 self.dashboard.device_settings.ha_group_status.setText(
                     ("HA Discovery: 8 ARGB-груп · ефект, яскравість, швидкість, ON/OFF · 30 алгоритмів"
@@ -2374,6 +2375,11 @@ class FanArgbWindow(QMainWindow):
         panel.meta_save.setEnabled(can_save)
         panel.meta_previous.setEnabled(bool(self.settings.value(META_PREVIOUS,"")) and
                                        self.metadata_sync.phase is None)
+
+    def _metadata_can_refresh(self):
+        panel=self.dashboard.case_layout
+        return (panel.pending is None and panel.physical_canvas._drag is None and
+                not self.dashboard.fan_group_board.editing and QApplication.activeModalWidget() is None)
 
     def _apply_portable_metadata(self,obj):
         """Restore validated desktop metadata; never apply fan/effect commands."""

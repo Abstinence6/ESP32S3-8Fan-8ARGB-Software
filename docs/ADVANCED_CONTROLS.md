@@ -8,11 +8,41 @@ Serial: `RESON? <1..8>` and `RESON <ch> <low1> <high1> <low2> <high2>`. Capabili
 ## Home Assistant
 See [HA_EXTENDED.md](HA_EXTENDED.md). MQTT changes are runtime-only, and no new PC power path is added.
 
-## Local web dashboard
-Supported N16R8 operational builds advertise WEB_CONTROL=1. Disabled on a fresh installation. Open Settings → Wi-Fi → Web interface; read status over USB, generate/copy a random 32-character lowercase hexadecimal key, then enable. The key persists in ESP32 NVS; the app does not export/store it or retrieve it. If lost, set a new key using USB. `WEB KEY <32hex>` enables/rotates; `WEB OFF` disables and erases the key; `WEB?` shows status/IP only. LAN console refuses WEB writes. On Wi-Fi connect open `http://<ESP32-IP>:8080/`, enter the key; it stays in page memory only. HTTP is unencrypted: use only on a trusted isolated LAN, never forward 8080 to the internet. The separate keyless LAN console (8766) is not protected by this web key; disable it separately if not needed.
+## Local web dashboard (WEB_KEYLESS=1)
 
-Dashboard reports firmware version, current fan PWM, reliable RPM and fresh temperature (unknown otherwise), fan fault, ARGB status and configured groups. It controls Auto/manual PWM and independent/group lighting through the same guarded command handlers as MQTT. Group membership and spatial coordinates remain configured in Windows. No generic serial command execution, PC power, credential access, OTA, temperature injection or NVS writes from HTTP. The browser receives no CORS access; all API calls require a Bearer key. Bounded request size (2047 bytes), command body (95), nonblocking socket steps, one client and 3-second absolute deadline; during OTA it is suspended. The existing fan safety loop and physical fail-ON requirements remain unchanged. Web interface supports one client at a time; GUI still owns sensor collection for PC-derived temperatures. This is an initial local dashboard, not a full replacement for Windows configuration. Real controller and HA broker testing remain necessary.
+Supported N16R8 operational builds start HTTP automatically when Wi-Fi
+connects. Open `http://<ESP32-IPv4>:8080/` directly, with no login or key.
+The old key namespace is ignored; `WEB ON` and `WEB OFF` (USB only) set a
+persistent enable flag, `WEB?` reports status/IP. The new flag defaults ON
+after updating. Settings → Wi-Fi → Web interface opens the numeric IPv4 URL.
+HTTP is unencrypted and unauthenticated: use only a trusted/isolated LAN,
+never forward 8080 or 8766 to the internet. Requests must name the actual
+numeric IP:8080 as Host; POSTs need the public X-FanARGB-Local: 1 header
+(no secret, no CORS/OPTIONS support) to resist cross-site browser writes and
+DNS rebinding. This does not authenticate other LAN clients.
 
+The dashboard reports firmware version, PWM, reliable RPM, fresh temperature,
+fan faults, ARGB status and groups. Runtime commands still pass the guarded
+MQTT allowlist; no generic serial execution, credentials, OTA, PC power or
+temperature injection through HTTP. The layout tab edits the same
+`case-meta-v1/snapshot` as the Windows app. Four projections share millimetre
+coordinates; dimensions, fan size/mount/position/airflow/rotation, independent
+ARGB bar length/position/rotation, names and installed masks are portable.
+The SVG chassis is illustrative, not a pixel-identical Qt renderer.
+`POST /api/meta` accepts only the bounded META protocol (up to 239 bytes,
+plain ASCII) and returns the exact META response line as text. Both clients
+use the same CRC compare-and-swap transaction; unfinished uploads do not write
+NVS. Browser CompressionStream/DecompressionStream with deflate is required.
+No external JS/CDN is needed. On a blank controller, use the browser Create
+layout button or migrate the Windows cache once. Clean clients poll remote
+revision (browser ~3 s, desktop ~4 s), automatically read changed data;
+simultaneous edits require a deliberate resolution, never silently overwrite.
+Autosave after edits settle and at least 15 s between automatic writes.
+Applying metadata never changes live fan, GPIO or effect state. XY effect
+drafts and other desktop metadata are preserved when the browser edits the
+physical layout. Bounded nonblocking sockets and 3-second request deadline
+remain in effect; service is suspended during OTA. Real hardware/browser
+validation is still required.
 
 ## PC-dependent standby (PCSTBY=1)
 Optional, disabled by default. Source: sustained PLED low (5 seconds), Serial/LAN inactivity, or both. There is no ICMP/network PING probe. Incoming USB/LAN port bytes (including fragmented text/binary frames) renew the activity timer; ordinary host polling counts, but MQTT, sACN and the ESP32 web UI do not. Malformed traffic may postpone shutdown; it is never evidence of OFF. An active PLED input is required for modes 1/3. Verify the input, including sleep/blink behavior and isolation, before enabling. The PLED-only mode trusts the wired state even without the PC app; the combined mode requires low PLED and silent host port. A high PLED sample immediately cancels the PLED shutdown decision. Port activity wakes the port/combined modes. The config persists in a separate verified NVS record; boot default is disabled when absent/corrupt.

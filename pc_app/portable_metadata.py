@@ -140,14 +140,15 @@ class MetadataSync:
     Offline edits after a previous verified synchronization require an
     explicit read or write choice. No stale automatic writes after failures.
     """
-    def __init__(self,send,settings,apply,notify,clock=time.monotonic):
+    def __init__(self,send,settings,apply,notify,clock=time.monotonic,*,can_refresh=lambda:True):
         self.send=send;self.settings=settings;self.apply=apply
-        self.notify=notify;self.clock=clock
+        self.notify=notify;self.clock=clock;self.can_refresh=can_refresh
         self.supported=False;self.phase=None;self.base=None;self.baseline=None
         self.candidate=None;self.changed_at=0.;self.last_write=float("-inf")
         self.deadline=0.;self.payload=b"";self.expected=0;self.remote_size=0
         self.remote_crc=0;self.auto=False;self.start_local=None
         self.status="Макет: локальний кеш"
+        self.next_probe=0.;self.watch_empty=False;self.empty_local=None;self.probing=False
 
     def _local(self):
         return encode(capture(self.settings))
@@ -164,6 +165,7 @@ class MetadataSync:
     def reset(self):
         self.supported=False;self.phase=None;self.base=None;self.baseline=None
         self.candidate=None;self.payload=b"";self.auto=False
+        self.watch_empty=False;self.probing=False
         self._status("Макет: локальний кеш · ESP32 не підключено")
 
     def set_supported(self,value):
@@ -184,12 +186,14 @@ class MetadataSync:
 
     def _fail(self,message,*,keep_base=False):
         self.phase=None;self.auto=False;self.baseline=None;self.candidate=None
+        self.watch_empty=False;self.probing=False
         if not keep_base:self.base=None
         self._status("Макет: "+message+" · перевір зчитування ESP32")
 
     def read(self,automatic=False):
         if not self.supported or self.phase is not None:return
         self.auto=False;self.base=None;self.baseline=None
+        self.watch_empty=False;self.probing=False
         self.start_local=self._safe_local();self.automatic_read=automatic
         self.phase="query";self.payload=b""
         self._status("Макет: зчитування ESP32…")
@@ -201,7 +205,7 @@ class MetadataSync:
         if data is None:
             self._fail("некоректні або завеликі локальні дані",keep_base=True);return
         self.payload=data;self.remote_crc=crc(data);self.expected=0
-        self.phase="ack";self.auto=False
+        self.phase="ack";self.auto=False;self.watch_empty=False;self.probing=False
         self._status("Макет: запис ESP32…")
         self._send(f"META BEGIN {self.base} {len(data)} {self.remote_crc}")
 
@@ -209,6 +213,7 @@ class MetadataSync:
         self.settings.setValue(LAST_SYNC,fingerprint(data))
         self.settings.sync()
         self.baseline=data;self.candidate=None;self.auto=True
+        self.watch_empty=False;self.probing=False;self.next_probe=self.clock()+4.
 
     def _accept(self):
         if len(self.payload)!=self.remote_size or crc(self.payload)!=self.remote_crc:
@@ -216,6 +221,11 @@ class MetadataSync:
         obj=decode(self.payload)
         remote=encode(obj)
         current=self._safe_local()
+        if self.probing and not self.can_refresh():
+            # A modal editor/drag began while data was in flight. Keep the
+            # old revision and re-probe after the edit instead of replacing it.
+            self.phase=None;self.probing=False;self.next_probe=self.clock()+4.
+            return
         self.base=self.remote_crc;self.phase=None
         if current!=self.start_local:
             self._fail("локальні дані змінено під час зчитування",keep_base=True);return
@@ -240,10 +250,28 @@ class MetadataSync:
             fields=line.split()
             if line.startswith("ERR META"):
                 self._fail("ESP32 відхилив операцію (конфлікт або NVS)");return True
-            if fields[:2]==["META","STATE"] and len(fields)==4 and self.phase in ("query","verify"):
+            if fields[:2]==["META","STATE"] and len(fields)==4 and self.phase in ("query","verify","probe"):
                 size,checksum=map(int,fields[2:])
                 if not 0<=size<=CAPACITY or not 0<=checksum<=0xffffffff or bool(size)!=bool(checksum):
                     raise ValueError("Invalid metadata state")
+                if self.phase=="probe":
+                    self.phase=None;self.next_probe=self.clock()+4.
+                    if checksum==self.base:return True
+                    current=self._safe_local()
+                    if (current!=self.start_local or
+                        self.auto and current!=self.baseline or
+                        self.watch_empty and current!=self.empty_local):
+                        self.base=checksum
+                        self._fail("макет змінено в браузері та на ПК; обери Зчитати або Зберегти",keep_base=True)
+                        return True
+                    if not size:
+                        self.base=0
+                        self._fail("ESP32 не містить макета",keep_base=True);return True
+                    if not self.can_refresh():return True
+                    self.automatic_read=True;self.probing=True
+                    self.remote_size=size;self.remote_crc=checksum
+                    self.payload=b"";self.phase="data";self._chunk()
+                    return True
                 if self.phase=="verify":
                     if size!=len(self.payload) or checksum!=self.remote_crc:
                         raise ValueError("Save verification failed")
@@ -251,6 +279,7 @@ class MetadataSync:
                     self._mark(self.payload);self._status("Макет: збережено в NVS ESP32")
                 elif not size:
                     self.base=0;self.phase=None
+                    self.watch_empty=True;self.empty_local=self._safe_local();self.next_probe=self.clock()+4.
                     self._status("Макет: ESP32 порожній · натисни Зберегти в ESP")
                 else:
                     self.remote_size=size;self.remote_crc=checksum
@@ -296,6 +325,7 @@ class MetadataSync:
             if current is not None:self.settings.setValue(PREVIOUS,current.hex())
             self.settings.sync()
             self.auto=False;self.baseline=None;self.candidate=None
+            self.watch_empty=False
             self._status("Макет: попередню локальну копію відновлено · збережи вручну")
         except (ValueError,TypeError,KeyError,OverflowError,RecursionError,RuntimeError):
             self._fail("не вдалося відновити попередню копію",keep_base=True)
@@ -306,12 +336,22 @@ class MetadataSync:
         if self.phase is not None:
             if now>=self.deadline:self._fail("тайм-аут обміну")
             return
+        if self.watch_empty and not self.auto:
+            current=self._safe_local()
+            if current!=self.empty_local:
+                self.watch_empty=False
+                self._status("Макет: локальна чернетка · збережи в ESP вручну")
+            elif now>=self.next_probe and self.can_refresh():
+                self.start_local=current;self.phase="probe";self._send("META?")
+            return
         if not self.auto:return
         current=self._safe_local()
         if current is None:
             self._fail("локальні дані не пройшли перевірку",keep_base=True);return
         if current==self.baseline:
             self.candidate=None
+            if now>=self.next_probe and self.can_refresh():
+                self.start_local=current;self.phase="probe";self._send("META?")
             return
         if current!=self.candidate:
             self.candidate=current;self.changed_at=now
