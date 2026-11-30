@@ -92,7 +92,7 @@ class GitHubUpdatePanel(QGroupBox):
         self.status = QLabel("Прошивка GitHub: не перевірено")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
-        buttons = ActionFlowLayout(spacing=8)
+        buttons = self.action_row = ActionFlowLayout(spacing=8)
         self.check_button = QPushButton("Перевірити оновлення")
         self.check_button.setProperty("role","primary")
         self.check_button.clicked.connect(self.check)

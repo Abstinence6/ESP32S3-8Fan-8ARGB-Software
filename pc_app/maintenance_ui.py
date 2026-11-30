@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (
     QFileDialog, QGroupBox, QHBoxLayout, QLabel,
-    QMessageBox, QProgressBar, QPushButton, QVBoxLayout, QSizePolicy, QWidget, QCheckBox,
+    QMessageBox, QProgressBar, QPushButton, QVBoxLayout, QSizePolicy, QWidget, QMenu,
 )
 
 try:
@@ -89,8 +89,10 @@ class MaintenancePanel(QGroupBox):
         self.ota_active_offset=None;self.ota_supported=False
         self.ota_dialog=OtaDialog(self,embedded=True)
         unified.addWidget(self.ota_dialog)
-        self.advanced=QCheckBox("Додатково: локальні BIN, відновлення та відкат")
-        unified.addWidget(self.advanced)
+        self.advanced=QPushButton("Додатково…")
+        self.advanced_menu=QMenu(self.advanced)
+        self.advanced.setMenu(self.advanced_menu)
+        self.github_updates.action_row.addWidget(self.advanced)
         self.usb_card=QWidget()
         usb_layout=QVBoxLayout(self.usb_card);usb_layout.setContentsMargins(0,0,0,0)
         row=QHBoxLayout()
@@ -102,14 +104,41 @@ class MaintenancePanel(QGroupBox):
         info=QLabel("FULL BIN — лише відновлення: запис з 0x0 скидає NVS. Автоматичне оновлення використовує application BIN.")
         info.setWordWrap(True);info.setProperty("role","minor")
         usb_layout.addWidget(info);unified.addWidget(self.usb_card)
-        self.advanced.toggled.connect(self._set_advanced)
-        self._set_advanced(False)
+        # One visible update row; existing guarded handlers remain the single
+        # implementation of each manual/recovery operation.
+        self.usb_card.hide()
+        self.github_updates.set_advanced(False)
+        ota=self.ota_dialog
+        ota.set_advanced(False)
+        ota.pair_button.hide()
+        ota.file_controls.show();ota.choose_button.hide()
+        self._advanced_actions=[]
+        def add_action(title,button):
+            action=self.advanced_menu.addAction(title)
+            action.triggered.connect(lambda _=False,b=button:b.click())
+            self._advanced_actions.append((action,button))
+        self.advanced_menu.addSection("Налаштування OTA")
+        add_action("Підготувати OTA через USB",ota.pair_button)
+        add_action("Перевірити OTA",ota.probe_button)
+        add_action("Вимкнути OTA через USB",ota.disable_button)
+        self.advanced_menu.addSection("Локальні BIN та відновлення")
+        add_action("Вибрати application BIN для OTA…",ota.choose_button)
+        add_action("Прошити вибраний BIN через OTA",ota.upload)
+        add_action("Відкат до попереднього BIN",ota.rollback)
+        add_action("Вибрати локальний BIN для USB…",choose)
+        add_action("Прошити вибраний BIN через USB",self.flash_button)
+        self.advanced_menu.addSection("GitHub Releases")
+        add_action("Завантажити application BIN…",self.github_updates.ota_download)
+        add_action("Завантажити FULL BIN (NVS RESET)…",self.github_updates.firmware_button)
+        add_action("Відкрити реліз GitHub",self.github_updates.page_button)
+        self.advanced_menu.aboutToShow.connect(self._refresh_advanced_actions)
         self.github_updates._update_buttons()
+        self._refresh_advanced_actions()
 
-    def _set_advanced(self,visible):
-        self.usb_card.setVisible(visible)
-        self.github_updates.set_advanced(visible)
-        self.ota_dialog.set_advanced(visible)
+    def _refresh_advanced_actions(self):
+        idle=not self.busy()
+        for action,button in self._advanced_actions:
+            action.setEnabled(idle and button.isEnabled())
 
     def busy(self):
         release=getattr(getattr(self,"github_updates",None),"worker",None)

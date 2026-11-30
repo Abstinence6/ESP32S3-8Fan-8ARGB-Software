@@ -59,7 +59,8 @@ class ProfileOperation(QObject):
         self.cache=Readbacks()
         self.busy=False;self.waiting=None;self.tasks=deque();self.ops=deque()
         self.timer=QTimer(self);self.timer.setSingleShot(True)
-        self.timer.timeout.connect(lambda:self.fail("Час очікування ESP32 вичерпано"))
+        self._command=""
+        self.timer.timeout.connect(lambda:self.fail("Час очікування ESP32 вичерпано: "+self._command))
         self.reader=None
         self.selector=None
         self.generation=0
@@ -176,6 +177,9 @@ class ProfileOperation(QObject):
             cmd,keys=self.tasks.popleft()
             for key in keys:self.reader.values.pop(key,None)
             self.waiting=("read",keys)
+            self._command=cmd
+            label="Зчитую ESP32" if self.phase=="initial" else "Перевіряю запис ESP32"
+            self.selector.message.setText(f"{label} · {cmd}")
             self.timer.start(6500)
             if not self.controller.send(cmd):self.fail("Не вдалося надіслати "+cmd)
             return
@@ -290,6 +294,8 @@ class ProfileOperation(QObject):
         cmd,ack=self.ops.popleft()
         if cmd.startswith("TARGB BEGIN "):self._targb_open=True
         self.waiting=("write",ack)
+        self._command=cmd
+        self.selector.message.setText(f"Застосування · {cmd.split()[0]} · залишилось {len(self.ops)+1}")
         self.timer.start(6500)
         if not self.controller.send(cmd):self.fail("Не вдалося надіслати "+cmd.split()[0])
 
@@ -307,7 +313,6 @@ class ProfileOperation(QObject):
                 if idx<0:
                     box.addItem("Датчик: "+row["source"],row["source"]);idx=box.count()-1
                 c._inline_source_drafts.pop(ch,None)
-                s._sensor_mapping_drafts.pop(ch,None)
                 box.setCurrentIndex(idx);c.source_changed(ch)
                 c.curves[ch]=[tuple(p) for p in row["curve"]]
                 c.secondary_curves[ch]=[tuple(p) for p in row["curve2"]]
@@ -363,7 +368,7 @@ class ProfileOperation(QObject):
 
     def unlock(self):
         self.generation+=1
-        self.timer.stop();self.waiting=None;self.busy=False;self.tasks.clear();self.ops.clear()
+        self.timer.stop();self.waiting=None;self.busy=False;self.tasks.clear();self.ops.clear();self._command=""
         self._targb_open=False
         self.shell.stack.setEnabled(True)
         for x in (self.shell.global_fan_profiles,self.shell.global_rgb_profiles):x.combo.setEnabled(True)
@@ -415,8 +420,7 @@ class ProfileOperation(QObject):
                 if any(row[key]!=value for key,value in local[ch].items()):return True
                 for secondary,key,curves in ((False,"curve",c.curves),(True,"curve2",c.secondary_curves)):
                     if (ch,secondary) in c._curve_dirty and [list(p) for p in curves[ch]]!=row[key]:return True
-                if any(drafts.get(ch,row["source"])!=row["source"] for drafts in
-                       (getattr(c,"_inline_source_drafts",{}),getattr(s,"_sensor_mapping_drafts",{}))):return True
+                if getattr(c,"_inline_source_drafts",{}).get(ch,row["source"])!=row["source"]:return True
         else:
             if list(s.reactive_argb.host_slots)!=baseline["reactive_slots"]:return True
             if s.audio_reactive.capture.isChecked()!=baseline["audio_capture"]:return True

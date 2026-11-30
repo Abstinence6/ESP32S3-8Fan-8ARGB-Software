@@ -681,6 +681,9 @@ class CaseLayoutPanel(QWidget):
         self.stop=QPushButton("Зупинити");self.stop.clicked.connect(self._stop)
         for btn in (self.apply,self.save):actions.addWidget(btn,1)
         footer_box.addLayout(actions)
+        self.action_hint=_label("")
+        self.action_hint.setWordWrap(True)
+        footer_box.addWidget(self.action_hint)
         secondary=QHBoxLayout()
         self.stop.setProperty("role","danger")
         for btn in (self.read,self.stop):secondary.addWidget(btn,1)
@@ -1236,6 +1239,16 @@ class CaseLayoutPanel(QWidget):
         self.supported=value
         self.max_layout=max(7,min(MAX_LAYOUT,int(max_layout))) if value else 7
         self.max_pattern=max(4,min(len(MODES),int(max_pattern))) if value else 4
+        # Keep unsupported choices available for offline preview only; never
+        # offer an unwriteable new effect as an ordinary connected preset.
+        for index in range(self.effect_preset.count()):
+            preset=self.effect_preset.itemData(index)
+            if type(preset) is int and preset>0:
+                _,layout,mode=GROUP_PRESETS[preset-1]
+                self.effect_preset.model().item(index).setEnabled(not value or (layout<=self.max_layout and mode<=self.max_pattern))
+        for combo,limit,offset in ((self.layout,self.max_layout,0),(self.effect,self.max_pattern,1)):
+            for index in range(combo.count()):
+                combo.model().item(index).setEnabled(not value or index+offset<=limit)
         if not value:
             self.pending=None
             self.active_masks.clear()
@@ -1327,7 +1340,17 @@ class CaseLayoutPanel(QWidget):
             detail+=(" " if detail else "")+"Потрібна новіша прошивка · доступний локальний preview."
         self.geometry_hint.setText(detail)
         self.geometry_hint.setVisible(bool(detail))
-        for b in (self.apply,self.save):b.setEnabled(ready and supported and bool(self._visible_channels()))
+        members=self._visible_channels()
+        reason=("Підключи ESP32" if not self.controller.port else
+                "Прошивка не підтвердила підтримку FXGROUP" if not self.supported else
+                "Очікуємо завершення операції з ESP32" if self.pending is not None else
+                f"Ефект потребує FXLAYOUT ≥ {layout}, FXMAX ≥ {group['mode']}; ESP32: {self.max_layout}, {self.max_pattern}. Вибери підтримуваний ефект або онови прошивку." if not supported else
+                "Додай хоча б один доступний ARGB-канал до групи на схемі або в списку каналів." if not members else "")
+        self.action_hint.setText(reason)
+        self.action_hint.setVisible(bool(reason))
+        for b in (self.apply,self.save):
+            b.setEnabled(ready and supported and bool(members))
+            b.setToolTip(reason)
         for b in (self.read,self.stop):b.setEnabled(ready)
         self.group.setEnabled(self.pending is None)
         self._refresh_group_buttons()

@@ -2239,6 +2239,37 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertIsNone(saved["channels"][1])
             self.assertTrue(all(call.args[0] in replies for call in send.call_args_list))
 
+    def test_global_fan_profile_applies_and_verifies_without_obsolete_dashboard_draft(self):
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QMessageBox
+        from profiles import PRESETS
+        shell=self.window.dashboard
+        op=shell.profile_operation;selector=shell.global_fan_profiles
+        shell.set_connected(True,"COM5");shell.set_channel_mask(1)
+        curve="CURVE 1 25 25 35 35 50 55 65 80 80 100"
+        status="CH 1 FAN=40% RPM=900 TEMP=450 MODE=auto SENSOR=ok TYPE=3 FAILSAFE=none"
+        config="CONFIG 1 TYPE=3 PPR=2 CRIT=90 STALL=0 PID=0 DUAL=0 CALIBRATED=1"
+        with patch.object(self.window,"port",object()), patch.object(self.window,"send",return_value=True) as send, patch.object(QMessageBox,"question",return_value=QMessageBox.StandardButton.Yes), patch.object(op,"schedule",side_effect=lambda delay,callback:callback()):
+            self.assertFalse(hasattr(shell,"_sensor_mapping_drafts"))
+            self.window._inline_source_drafts[1]="unsaved"
+            op.start(selector,"apply","Balanced","builtin")
+            for _ in range(24):
+                if not op.busy:break
+                cmd=send.call_args.args[0]
+                if cmd.startswith("CURVE 1 "):
+                    curve=cmd;reply="OK CURVE_SAVED"
+                else:
+                    reply={"STATUS":status,"CURVE? 1":curve,
+                           "CURVE2? 1":"CURVE2 1 25 25 35 35 50 55 65 80 80 100",
+                           "CONFIG 1":config}[cmd]
+                op.observe(reply)
+            self.assertFalse(op.busy)
+            self.assertEqual(selector.current,("builtin","Balanced"))
+            self.assertTrue(selector.combo.isEnabled())
+            self.assertIn("підтверджено",selector.message.text())
+            self.assertEqual(self.window.curves[1],list(PRESETS["Balanced"]))
+            self.assertNotIn(1,self.window._inline_source_drafts)
+
     def test_compact_logical_group_tiles_and_case_artwork(self):
         from unittest.mock import patch
         shell=self.window.dashboard
@@ -2652,26 +2683,25 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertTrue(panel.github_updates.latest_usb_button.isVisible())
             self.assertTrue(panel.github_updates.latest_ota_button.isVisible())
             self.assertFalse(panel.usb_card.isVisible())
-            panel.advanced.setChecked(True)
-            self.app.processEvents()
-            self.assertTrue(panel.usb_card.isVisible())
+            self.assertTrue(panel.advanced.isVisible())
+            self.assertIs(panel.advanced.menu(),panel.advanced_menu)
             self.assertEqual(ota.port_label.text(),"8765")
             self.assertFalse(any(b.text()=="LAN…" for b in panel.findChildren(QPushButton)))
             actions=(ota.pair_button,ota.disable_button,ota.probe_button,
-                     ota.download_button,ota.rollback,ota.upload)
-            self.assertEqual([ota.action_row.itemAt(i).widget()
-                              for i in range(ota.action_row.count())],list(actions))
-            # At the natural row width every button shares one line.
-            row=ota.action_row
-            wide=row.sizeHint()
-            row.setGeometry(QRect(0,0,wide.width(),wide.height()))
-            self.assertEqual(len({b.y() for b in actions}),1)
-            narrow=max(b.minimumSizeHint().width() for b in actions)
-            h=row.heightForWidth(narrow)
-            self.assertGreater(h,wide.height())
-            row.setGeometry(QRect(0,0,narrow,h))
-            self.assertGreater(len({b.y() for b in actions}),1)
-            row.invalidate()
+                     ota.download_button,ota.rollback,ota.upload,ota.choose_button,
+                     panel.github_updates.firmware_button,panel.github_updates.ota_download,
+                     panel.github_updates.page_button,panel.flash_button)
+            self.assertTrue(all(not button.isVisible() for button in actions))
+            panel._refresh_advanced_actions()
+            mapped={button:action for action,button in panel._advanced_actions}
+            self.assertIn(ota.pair_button,mapped)
+            self.assertIn(ota.rollback,mapped)
+            self.assertIn(panel.flash_button,mapped)
+            self.assertFalse(mapped[panel.github_updates.firmware_button].isEnabled())
+            with patch.object(panel,"busy",return_value=True):
+                panel._refresh_advanced_actions()
+                self.assertTrue(all(not action.isEnabled() for action,_ in panel._advanced_actions))
+            panel._refresh_advanced_actions()
             shell.device_settings.select_tab("wifi")
             self.assertTrue(shell.device_settings.lan_settings_button.isVisible())
             shell.show_page("logs")
@@ -3325,6 +3355,24 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertTrue(panel.manual_effect_panel.isHidden())
             send.assert_not_called()
 
+    def test_argb_group_buttons_explain_missing_members_and_enable_after_add(self):
+        panel=self.window.dashboard.case_layout
+        panel.edit_group(1)
+        panel._order([]);panel._changed()
+        panel.set_installed_masks(255,255);panel.set_mask(255)
+        self.window.port=object()
+        try:
+            panel.set_supported(True,24,30)
+            self.assertFalse(panel.apply.isEnabled())
+            self.assertFalse(panel.save.isEnabled())
+            self.assertIn("Додай хоча б один",panel.action_hint.text())
+            panel.select_fan(1,activate=False);panel._toggle_member()
+            self.assertTrue(panel.apply.isEnabled())
+            self.assertTrue(panel.save.isEnabled())
+            self.assertEqual(panel.action_hint.text(),"")
+        finally:
+            self.window.port=None;panel.set_supported(False)
+
     def test_new_group_pattern_and_layout_are_capability_gated(self):
         from unittest.mock import patch
         from case_layout import GROUP_PRESETS
@@ -3338,6 +3386,8 @@ class DashboardSmokeTests(unittest.TestCase):
                 panel._select_preset(next(i for i,(_,l,m) in enumerate(GROUP_PRESETS,1) if (l,m)==(0,30)))
                 panel.set_supported(True,24,18)
                 self.assertFalse(panel.apply.isEnabled())
+                self.assertIn("FXMAX",panel.action_hint.text())
+                self.assertFalse(panel.effect.model().item(29).isEnabled())
                 panel._apply(False)
                 send.assert_not_called()
                 panel._select_preset(next(i for i,(_,l,m) in enumerate(GROUP_PRESETS,1) if (l,m)==(24,22)))
