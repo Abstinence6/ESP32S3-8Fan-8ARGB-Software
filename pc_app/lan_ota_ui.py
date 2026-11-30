@@ -6,16 +6,18 @@ from tempfile import TemporaryDirectory
 from PySide6.QtCore import QSettings, QThread, QTimer, Signal, Qt
 from PySide6.QtWidgets import (
     QDialog, QDialogButtonBox, QFormLayout, QLabel, QLineEdit, QPushButton,
-    QMessageBox, QFileDialog, QHBoxLayout, QVBoxLayout,
+    QMessageBox, QFileDialog, QHBoxLayout, QVBoxLayout, QGridLayout,
 )
 try:
     from .lan_ota import PORT, address, perform, probe_ota, inspect_ota
     from .github_updates import latest_release, download_release
     from .ota_credentials import SETTING, protect, unprotect
+    from .responsive_layout import ActionFlowLayout
 except ImportError:
     from lan_ota import PORT, address, perform, probe_ota, inspect_ota
     from github_updates import latest_release, download_release
     from ota_credentials import SETTING, protect, unprotect
+    from responsive_layout import ActionFlowLayout
 
 
 class OtaWorker(QThread):
@@ -75,51 +77,61 @@ class OtaDialog(QDialog):
         self._pair_timer.setSingleShot(True)
         self._pair_timer.timeout.connect(self._pair_timeout)
         layout = QVBoxLayout(self)
-        note = QLabel("N16R8 Native USB: тільки application firmware.bin, не FULL. "
-                      "Одноразово підготуй OTA через USB. Windows автоматично збереже "
-                      "захищені дані доступу для одного контролера. Надалі достатньо "
-                      "IPv4 та BIN; після скидання NVS або зміни контролера повтори підготовку. "
-                      "Автоматичний bootloader rollback не гарантований.")
+        # Preserve the real preflight information; keep the single OTA card
+        # compact and the warning accessible without duplicating a form.
+        note = QLabel("Лише application BIN · NVS зберігається · перша підготовка через USB.")
         note.setWordWrap(True)
+        note.setProperty("role", "minor")
+        note.setToolTip("N16R8 Native USB: не використовуй FULL BIN. "
+                        "Після скидання NVS або зміни контролера повтори підготовку OTA. "
+                        "Автоматичний bootloader rollback не гарантований.")
         layout.addWidget(note)
-        form = QFormLayout()
+        form = QGridLayout()
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setHorizontalSpacing(10)
         self.ip = QLineEdit(str(self.controller.settings.value("otaLanIp", self.controller.settings.value("lanIp", ""))))
-        form.addRow("IP / Host", self.ip)
-        port = QLabel(str(PORT))
-        port.setToolTip("Фіксований порт автентифікованого OTA у прошивці ESP32.")
-        form.addRow("Порт", port)
+        self.ip.setPlaceholderText("IPv4 ESP32")
+        ip_label = QLabel("IP / Host")
+        ip_label.setBuddy(self.ip)
+        form.addWidget(ip_label, 0, 0)
+        form.addWidget(self.ip, 0, 1)
+        self.port_label = QLabel(str(PORT))
+        self.port_label.setObjectName("otaPort")
+        self.port_label.setToolTip("Фіксований порт автентифікованого OTA у прошивці ESP32.")
+        form.addWidget(QLabel("Порт"), 0, 2)
+        form.addWidget(self.port_label, 0, 3)
+        form.setColumnStretch(1, 1)
+        form.setColumnStretch(3, 1)
         layout.addLayout(form)
-        row = QHBoxLayout()
-        self.pair_button = QPushButton("Підготувати OTA через USB")
-        self.pair_button.clicked.connect(self.provision)
-        row.addWidget(self.pair_button)
-        self.disable_button = QPushButton("Вимкнути OTA (USB)")
-        self.disable_button.clicked.connect(self.disable)
-        row.addWidget(self.disable_button)
-        row.addStretch(1)
-        layout.addLayout(row)
+
         self.file = QLabel("OTA BIN не вибрано")
         self.file.setWordWrap(True)
-        choose = QPushButton("Вибрати application BIN…")
-        choose.clicked.connect(self.choose)
-        layout.addWidget(choose)
-        layout.addWidget(self.file)
-        prep = QHBoxLayout()
+        self.file.setMinimumWidth(0)
+        file_row = QHBoxLayout()
+        self.choose_button = QPushButton("Вибрати application BIN…")
+        self.choose_button.clicked.connect(self.choose)
+        file_row.addWidget(self.choose_button)
+        file_row.addWidget(self.file, 1)
+        layout.addLayout(file_row)
+
+        self.action_row = ActionFlowLayout(spacing=8)
+        self.pair_button = QPushButton("Підготувати OTA через USB")
+        self.pair_button.clicked.connect(self.provision)
+        self.disable_button = QPushButton("Вимкнути OTA (USB)")
+        self.disable_button.clicked.connect(self.disable)
         self.probe_button = QPushButton("Перевірити OTA")
         self.probe_button.clicked.connect(lambda: self.prepare(False))
         self.download_button = QPushButton("OTA BIN з GitHub")
         self.download_button.clicked.connect(lambda: self.prepare(True))
-        prep.addWidget(self.probe_button)
-        prep.addWidget(self.download_button)
-        layout.addLayout(prep)
-        row2 = QHBoxLayout()
-        self.upload = QPushButton("Оновити через Wi-Fi")
-        self.upload.clicked.connect(lambda: self.start(False))
         self.rollback = QPushButton("Відкат до попереднього BIN")
         self.rollback.clicked.connect(lambda: self.start(True))
-        row2.addWidget(self.upload)
-        row2.addWidget(self.rollback)
-        layout.addLayout(row2)
+        self.upload = QPushButton("Оновити через Wi-Fi")
+        self.upload.setProperty("role", "primary")
+        self.upload.clicked.connect(lambda: self.start(False))
+        for button in (self.pair_button, self.disable_button, self.probe_button,
+                       self.download_button, self.rollback, self.upload):
+            self.action_row.addWidget(button)
+        layout.addLayout(self.action_row)
         self.status = QLabel(
             "OTA підготовлено на цьому ПК." if self.controller.settings.value(SETTING, "")
             else "Для першого OTA підключи ESP32 через USB і натисни «Підготувати OTA через USB»."

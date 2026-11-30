@@ -52,9 +52,15 @@ class ReleaseDownloadWorker(QThread):
             self.outcome.emit(self.component, "", digest, size)
 
 
+try:
+    from .responsive_layout import ActionFlowLayout
+except ImportError:
+    from responsive_layout import ActionFlowLayout
+
+
 class GitHubUpdatePanel(QGroupBox):
     def __init__(self, maintenance):
-        super().__init__("Оновлення через GitHub Releases")
+        super().__init__("GitHub Releases")
         self.maintenance = maintenance
         self.release: Release | None = None
         self.worker: QThread | None = None
@@ -63,7 +69,7 @@ class GitHubUpdatePanel(QGroupBox):
         self.status = QLabel("Прошивка GitHub: не перевірено")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
-        buttons = QHBoxLayout()
+        buttons = ActionFlowLayout(spacing=8)
         self.check_button = QPushButton("Перевірити оновлення")
         self.check_button.setProperty("role","primary")
         self.check_button.clicked.connect(self.check)

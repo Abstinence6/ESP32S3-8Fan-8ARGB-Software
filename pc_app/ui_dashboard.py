@@ -113,7 +113,15 @@ QPushButton[role="zoneHeader"]:focus { border-color: palette(highlight); }
 QFrame#zoneTile:hover { border-color: palette(highlight); }
 QListWidget#caseChain { border: none; background: transparent; padding: 0; }
 QGroupBox#maintenanceWorkspace { background: transparent; border: 0; margin: 0; padding: 0; }
-QFrame#settingsForm { background: palette(base); border: 1px solid palette(mid); border-radius: 9px; }
+QFrame#settingsForm, QFrame#channelConfigCard {
+    background: palette(base); border: 1px solid palette(mid); border-radius: 9px;
+}
+QFrame#channelConfigCard QScrollArea, QWidget#channelConfigTable {
+    background-color: palette(base);
+}
+QLabel#otaPort {
+    background: palette(base); border: 1px solid palette(mid); border-radius: 6px; padding: 5px 10px;
+}
 QSlider::groove:horizontal { height: 5px; background: palette(mid); border-radius: 2px; }
 QSlider::sub-page:horizontal { background: palette(highlight); border-radius: 2px; }
 QSlider::handle:horizontal { width: 14px; height: 14px; margin: -5px 0; border: 1px solid palette(highlight); border-radius: 7px; background: palette(base); }
@@ -787,6 +795,12 @@ class DashboardShell(QWidget):
             button.setIcon(_nav_icon(key,color))
         color = "#8e9db0" if dark else "#66778d"
         if hasattr(self, "service_workspace_tabs"):
+            for kind, icon in (("FAN","fans"),("ARGB","argb")):
+                channel_icon=_nav_icon(icon,color)
+                self.device_settings.channel_icon_labels[kind,0].setPixmap(channel_icon.pixmap(18,18))
+                pixmap=channel_icon.pixmap(16,16)
+                for ch in range(1,9):
+                    self.device_settings.channel_icon_labels[kind,ch].setPixmap(pixmap)
             for index, key in enumerate(self.device_settings._tab_keys):
                 icon = {"windows": "windows", "firmware": "esp32", "wifi": "wifi",
                         "mqtt": "link", "gpio": "esp32", "local": "sensors",
@@ -2943,10 +2957,13 @@ class DashboardShell(QWidget):
         log_box.setTitle("Консоль · Serial / LAN")
         self.controller.log_text.setMaximumHeight(16777215)
         self.controller.log_text.setMinimumHeight(340)
+        console_tools = QHBoxLayout()
+        console_tools.addStretch(1)
+        self.console_clear_button = QPushButton("Очистити")
+        self.console_clear_button.clicked.connect(self.controller.log_text.clear)
+        console_tools.addWidget(self.console_clear_button)
+        log_box.layout().insertLayout(0, console_tools)
         console_layout.addWidget(log_box)
-        clear = QPushButton("Очистити журнал")
-        clear.clicked.connect(self.controller.log_text.clear)
-        console_layout.addWidget(clear, alignment=Qt.AlignmentFlag.AlignLeft)
         console_layout.addStretch(1)
 
         # Preserve diagnostics and all its protocol consumers; no separate

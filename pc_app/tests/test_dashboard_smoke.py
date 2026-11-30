@@ -636,7 +636,17 @@ class DashboardSmokeTests(unittest.TestCase):
             shell.set_argb_installed_mask(251)
             case._preview(2.0)
             self.assertFalse(case.fans[3].preview)
+            # v57 recomputes the chain over visible/available channels,
+            # without deleting a hidden channel from the saved local draft.
+            self.assertEqual(case._channels(),[1,3])
+            self.assertEqual(case._effective_group()["channels"],[1])
+            filtered=preview_group(case._effective_group(),case.data["positions"],self.window.led_counts or [24]*8,2.0)
+            self.assertEqual(case.fans[1].preview,filtered[1])
+            shell.set_argb_installed_mask(255)
+            case._preview(2.0)
             self.assertEqual(case.fans[1].preview,expected[1])
+            self.assertEqual(case.fans[3].preview,expected[3])
+            shell.set_argb_installed_mask(251)
             case.select_fan(1)
             case._preview(2.0)
             self.assertFalse(case.group_editor_active)
@@ -1199,12 +1209,25 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertGreater(target.stat().st_size, 10_000)
         panel = self.window.dashboard.device_settings
         self.window.dashboard.show_page("esp32")
-        for tab_key in ("wifi", "mqtt", "local"):
+        for tab_key in ("windows", "firmware", "wifi", "mqtt", "gpio", "local", "console", "charts"):
             self.assertTrue(panel.select_tab(tab_key))
             self.app.processEvents()
             target = output / f"esp32-{tab_key}.png"
             self.assertTrue(self.window.grab().save(str(target), "PNG"))
             self.assertGreater(target.stat().st_size, 10_000)
+        shell = self.window.dashboard
+        for page, tab, index in (
+            ("fans", "control", 0), ("fans", "apps", 1), ("fans", "channels", 2),
+            ("argb", "control", 0), ("argb", "network", 1), ("argb", "channels", 2),
+        ):
+            shell.show_page(page)
+            tabs = shell.fan_control_tabs if page == "fans" else shell.argb_workspace_tabs
+            tabs.setCurrentIndex(index)
+            self.app.processEvents()
+            target = output / f"v57-{page}-{tab}.png"
+            self.assertTrue(self.window.grab().save(str(target), "PNG"))
+            self.assertGreater(target.stat().st_size, 10_000)
+        shell.show_page("esp32")
         self.assertTrue(panel.select_tab("wifi"))
         for width, height in ((1080, 760), (1510, 930)):
             self.window.resize(width, height)
@@ -1219,6 +1242,14 @@ class DashboardSmokeTests(unittest.TestCase):
                 file = output / f"{key}-{width}.png"
                 self.assertTrue(self.window.grab().save(str(file), "PNG"))
                 self.assertGreater(file.stat().st_size, 10_000)
+        shell.show_page("esp32")
+        panel.select_tab("firmware")
+        for width,height in ((1080,760),(1920,1080)):
+            self.window.resize(width,height)
+            self.app.processEvents()
+            target = output / f"v57-firmware-{width}.png"
+            self.assertTrue(self.window.grab().save(str(target), "PNG"))
+            self.assertGreater(target.stat().st_size, 10_000)
         self.window.resize(1510, 930)
         shell=self.window.dashboard
         shell.apply_dashboard_theme("light",persist=False)
@@ -2087,6 +2118,70 @@ class DashboardSmokeTests(unittest.TestCase):
             shell.show_page("logs")
             self.assertEqual(panel._tab_keys[panel.tabs.currentIndex()], "console")
             self.assertFalse(shell.diagnostics_dialog.isVisible())
+            send.assert_not_called()
+
+    def test_v57_channel_headers_and_local_names(self):
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QPushButton
+        shell=self.window.dashboard
+        panel=shell.device_settings
+        with patch.object(self.window,"send") as send:
+            shell.set_fan_installed_mask(253)
+            shell.set_argb_installed_mask(251)
+            self.assertIn("7 відображаються",panel.channel_header_counts["FAN"].text())
+            self.assertIn("7 / 8 показано",panel.channel_header_counts["ARGB"].text())
+            self.assertEqual(panel.argb_channel_checks[3].text(),"Приховано")
+            self.assertEqual(panel.argb_channel_checks[1].text(),"Показано")
+            panel.argb_channel_checks[3].setChecked(True)
+            self.assertIn("8 / 8 показано",panel.channel_header_counts["ARGB"].text())
+            self.assertEqual(panel.argb_channel_checks[3].text(),"Показано")
+            for kind in ("FAN","ARGB"):
+                self.assertFalse(any(b.text() in ("Усі","Жодного")
+                    for b in panel.channel_cards[kind].findChildren(QPushButton)))
+            panel.channel_name_fields["ARGB",2].setText("Передня підсвітка")
+            panel.argb_names_save.click()
+            self.assertEqual(shell.channel_names.names["ARGB",2],"Передня підсвітка")
+            self.assertIn("збережено на ПК",panel.channel_batch_status["ARGB"].text())
+            send.assert_not_called()
+
+    def test_v57_firmware_and_console_layout(self):
+        from unittest.mock import patch
+        from PySide6.QtCore import QRect
+        from PySide6.QtWidgets import QBoxLayout, QPushButton
+        shell=self.window.dashboard
+        panel=shell.maintenance_panel
+        ota=panel.ota_dialog
+        self.window.show()
+        shell.show_page("esp32")
+        shell.device_settings.select_tab("firmware")
+        with patch.object(self.window,"send") as send:
+            self.window.resize(1920,1080)
+            self.app.processEvents()
+            self.assertEqual(panel._cards_layout.direction(),QBoxLayout.Direction.LeftToRight)
+            self.assertEqual(ota.port_label.text(),"8765")
+            self.assertFalse(any(b.text()=="LAN…" for b in panel.findChildren(QPushButton)))
+            actions=(ota.pair_button,ota.disable_button,ota.probe_button,
+                     ota.download_button,ota.rollback,ota.upload)
+            self.assertEqual([ota.action_row.itemAt(i).widget()
+                              for i in range(ota.action_row.count())],list(actions))
+            # At the natural row width every button shares one line.
+            row=ota.action_row
+            wide=row.sizeHint()
+            row.setGeometry(QRect(0,0,wide.width(),wide.height()))
+            self.assertEqual(len({b.y() for b in actions}),1)
+            narrow=max(b.minimumSizeHint().width() for b in actions)
+            h=row.heightForWidth(narrow)
+            self.assertGreater(h,wide.height())
+            row.setGeometry(QRect(0,0,narrow,h))
+            self.assertGreater(len({b.y() for b in actions}),1)
+            row.invalidate()
+            shell.device_settings.select_tab("wifi")
+            self.assertTrue(shell.device_settings.lan_settings_button.isVisible())
+            shell.show_page("logs")
+            self.window.log_text.setPlainText("Test")
+            self.assertTrue(shell.console_clear_button.isVisible())
+            shell.console_clear_button.click()
+            self.assertEqual(self.window.log_text.toPlainText(),"")
             send.assert_not_called()
 
     def test_individual_fallback_range_write_and_readback(self):

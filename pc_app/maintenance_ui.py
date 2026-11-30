@@ -7,7 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (
     QFileDialog, QGroupBox, QHBoxLayout, QLabel,
-    QMessageBox, QProgressBar, QPushButton, QVBoxLayout, QSizePolicy,QGridLayout,
+    QMessageBox, QProgressBar, QPushButton, QVBoxLayout, QSizePolicy, QBoxLayout,
 )
 
 try:
@@ -55,15 +55,17 @@ class MaintenancePanel(QGroupBox):
         self.firmware_path = ""
         self.selected_sha256 = ""
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
-        layout = QGridLayout(self)
+        layout = QVBoxLayout(self)
         layout.setContentsMargins(0,0,0,0)
-        layout.setSpacing(10)
+        layout.setSpacing(12)
         self.github_updates = GitHubUpdatePanel(self)
         self.github_updates.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
-        layout.addWidget(self.github_updates,0,0,1,2)
-        usb = QGroupBox("USB · прошивка ESP32-S3")
+        self._cards_layout = QBoxLayout(QBoxLayout.Direction.TopToBottom)
+        self._cards_layout.setSpacing(12)
+        self._cards_layout.addWidget(self.github_updates,1)
+        self.usb_card = usb = QGroupBox("USB · прошивка ESP32-S3")
         usb_layout = QVBoxLayout(usb)
-        ota = QGroupBox("OTA через Wi-Fi")
+        self.ota_card = ota = QGroupBox("OTA через Wi-Fi")
         ota_layout = QVBoxLayout(ota)
         flash_row = QHBoxLayout()
         choose = QPushButton("Вибрати BIN…")
@@ -85,18 +87,32 @@ class MaintenancePanel(QGroupBox):
         self.ota_supported = False
         self.ota_dialog = OtaDialog(self, embedded=True)
         ota_layout.addWidget(self.ota_dialog)
-        self.lan_button = QPushButton("LAN…")
-        self.lan_button.clicked.connect(self.controller.open_lan_settings)
-        ota_layout.addWidget(self.lan_button)
         usb_layout.addWidget(self.progress)
         info = QLabel("FULL BIN скидає NVS. Перед записом забезпеч незалежне охолодження ПК.")
         info.setWordWrap(True)
         info.setProperty("role", "minor")
         usb_layout.addWidget(info)
-        layout.addWidget(usb,1,0,1,2)
-        layout.addWidget(ota,2,0,1,2)
-        layout.setColumnStretch(0,1)
-        layout.setColumnStretch(1,1)
+        self._cards_layout.addWidget(usb,1)
+        layout.addLayout(self._cards_layout)
+        layout.addWidget(ota)
+        self._arrange_cards()
+
+    def _arrange_cards(self):
+        required = 2 * max(self.github_updates.minimumSizeHint().width(),
+                           self.usb_card.minimumSizeHint().width()) + self._cards_layout.spacing()
+        direction = (QBoxLayout.Direction.LeftToRight if self.width() >= required
+                     else QBoxLayout.Direction.TopToBottom)
+        if self._cards_layout.direction() != direction:
+            self._cards_layout.setDirection(direction)
+            self.updateGeometry()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._arrange_cards()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._arrange_cards()
 
     def open_ota(self) -> None:
         self.ota_dialog.choose_current()

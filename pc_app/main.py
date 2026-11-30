@@ -664,6 +664,7 @@ class FanArgbWindow(QMainWindow):
         self.raw_input.returnPressed.connect(self.send_raw)
         raw_row.addWidget(self.raw_input)
         send_button = QPushButton("Надіслати")
+        send_button.setProperty("role", "primary")
         send_button.clicked.connect(self.send_raw)
         raw_row.addWidget(send_button)
         log_layout.addLayout(raw_row)

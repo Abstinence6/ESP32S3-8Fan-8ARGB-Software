@@ -211,6 +211,10 @@ class DeviceSettingsPanel(QWidget):
         self.wifi_ssid.textEdited.connect(self._mark_wifi_dirty)
         self.wifi_password.textEdited.connect(self._mark_wifi_dirty)
         self.wifi_open.toggled.connect(self._toggle_open_wifi)
+        # The real authenticated LAN setup belongs with Wi-Fi, not OTA.
+        self.lan_settings_button = QPushButton("Налаштування LAN…")
+        self.lan_settings_button.clicked.connect(self.controller.open_lan_settings)
+        wifi_form.addRow("", self.lan_settings_button)
         self.tabs.addTab(wifi_box, "Wi-Fi")
 
         mqtt_box = QFrame()
@@ -318,7 +322,7 @@ class DeviceSettingsPanel(QWidget):
         rgb_form.addRow("Яскравість:", self.rgb_brightness)
         self.rgb_budget = QSpinBox()
         self.rgb_budget.setRange(100, 20000)
-        self.rgb_budget.setSingleStep(100)
+        self.rgb_budget.setSingleStep(1)
         self.rgb_budget.setValue(2000)
         rgb_form.addRow("Бюджет 5 В, мА (усі зони):", self.rgb_budget)
         rgb_actions = QHBoxLayout()
@@ -469,6 +473,9 @@ class DeviceSettingsPanel(QWidget):
         self.channel_rows={"FAN":{},"ARGB":{}}
         self.channel_tables={}
         self.channel_table_scrolls={}
+        self.channel_cards={}
+        self.channel_header_counts={}
+        self.channel_icon_labels={}
         self.fan_calibration_status={}
         self.channel_save_buttons={}
         self.channel_read_buttons={}
@@ -480,25 +487,57 @@ class DeviceSettingsPanel(QWidget):
         for kind,target,checks,statuses in (
                 ("FAN",channel_layout,self.channel_checks,self.output_status),
                 ("ARGB",rgb_layout,self.argb_channel_checks,self.rgb_output_status)):
+            card=QFrame()
+            card.setObjectName("channelConfigCard")
+            card.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Maximum)
+            card_layout=QVBoxLayout(card)
+            card_layout.setContentsMargins(12,12,12,12)
+            card_layout.setSpacing(8)
+            self.channel_cards[kind]=card
+            target.addWidget(card)
+            heading=QHBoxLayout()
+            title_icon=QLabel()
+            title_icon.setFixedSize(18,18)
+            self.channel_icon_labels[kind,0]=title_icon
+            heading.addWidget(title_icon)
             title=QLabel("Канали "+kind)
             title.setProperty("role","labelTitle")
-            target.addWidget(title)
+            heading.addWidget(title,1)
+            count=QLabel("8 / 8 показано · 8 дозволено")
+            count.setProperty("role","minor")
+            count.setWordWrap(True)
+            count.setToolTip("Локальна видимість і дозвіл виходу; фактичний PWM або світіння визначаються станом ESP32 та захистом.")
+            self.channel_header_counts[kind]=count
+            heading.addWidget(count)
+            card_layout.addLayout(heading)
             table=QWidget()
+            table.setObjectName("channelConfigTable")
             self.channel_tables[kind]=table
             grid=QGridLayout(table)
             grid.setContentsMargins(2,2,2,2)
             grid.setHorizontalSpacing(5)
             grid.setVerticalSpacing(4)
             keys=("type","ppr","crit","stall","fallback") if kind=="FAN" else ("leds","reverse","brightness")
-            labels=("Тип FAN","TACH PPR","Крит. °C","Мін. RPM","Резерв %") if kind=="FAN" else ("LED, шт.","Реверс","Яскравість")
+            labels=("Тип FAN","TACH PPR","Критична °C","Поріг TACH RPM","Резерв %") if kind=="FAN" else ("LED, шт.","Реверс","Яскравість, %")
             state_col=3+len(keys)
-            for col,caption in enumerate(("Канал","Назва","Видимість",*labels,"Стан","Вихід")):
+            state_labels=("Стан / PID","Вихід") if kind=="FAN" else ("Стан виходу","Керування")
+            for col,caption in enumerate(("Канал","Назва","Видимість",*labels,*state_labels)):
                 header=QLabel(caption)
                 header.setProperty("role", "sectionLabel")
                 header.setWordWrap(True)
                 grid.addWidget(header,0,col)
             for ch in range(1,9):
-                grid.addWidget(QLabel(f"{ch:02d}"),ch,0)
+                channel_label=QHBoxLayout()
+                channel_label.setSpacing(5)
+                icon=QLabel()
+                icon.setFixedSize(16,16)
+                self.channel_icon_labels[kind,ch]=icon
+                channel_label.addWidget(icon)
+                number=QLabel(f"{ch:02d}" if kind=="FAN" else f"ARGB {ch:02d}")
+                number.setProperty("role","labelTitle")
+                channel_label.addWidget(number)
+                channel_label.addStretch(1)
+                grid.addLayout(channel_label,ch,0)
                 field=QLineEdit()
                 field.setMaxLength(32)
                 field.setMinimumWidth(0)
@@ -507,7 +546,7 @@ class DeviceSettingsPanel(QWidget):
                 field.editingFinished.connect(lambda k=kind,c=ch:self._save_channel_name(k,c))
                 self.channel_name_fields[kind,ch]=field
                 grid.addWidget(field,ch,1)
-                check=QCheckBox()
+                check=QCheckBox("Показано" if kind=="ARGB" else "")
                 check.setAccessibleName(f"Показувати {kind} {ch:02d}")
                 check.setChecked(True)
                 check.toggled.connect(lambda _=False,k=kind:self._save_channels(kind=k))
@@ -555,7 +594,7 @@ class DeviceSettingsPanel(QWidget):
                     grid.addWidget(label,ch,state_col)
                 actions=QHBoxLayout()
                 actions.setSpacing(4)
-                button=QPushButton("Увімкнути" if self._power_hidden[kind]&(1<<(ch-1)) else "Вимкнути")
+                button=QPushButton(self._power_caption(kind,bool(self._power_hidden[kind]&(1<<(ch-1)))))
                 button.clicked.connect(lambda _=False,k=kind,c=ch:self._toggle_channel_power(k,c))
                 button.setEnabled(False)
                 self.power_buttons[kind,ch]=button
@@ -567,12 +606,18 @@ class DeviceSettingsPanel(QWidget):
             # Only horizontal overflow may scroll inside the table.
             scroll=_ChannelTableScroll(table)
             self.channel_table_scrolls[kind]=scroll
-            target.addWidget(scroll)
+            card_layout.addWidget(scroll)
             buttons=QHBoxLayout()
-            for caption,mask in (("Усі",255),("Жодного",0)):
-                button=QPushButton(caption)
-                button.clicked.connect(lambda _=False,m=mask,k=kind:self._set_visibility(k,m))
-                buttons.addWidget(button)
+            status=QLabel("Зчитай параметри ESP32 перед редагуванням.")
+            status.setProperty("role","minor")
+            status.setWordWrap(True)
+            status.setMinimumWidth(0)
+            self.channel_batch_status[kind]=status
+            buttons.addWidget(status,1)
+            if kind=="ARGB":
+                self.argb_names_save=QPushButton("Зберегти назви")
+                self.argb_names_save.clicked.connect(self._save_argb_names)
+                buttons.addWidget(self.argb_names_save)
             read=QPushButton("Зчитати всі")
             read.clicked.connect(lambda _=False,k=kind:self._read_channel_rows(k))
             self.channel_read_buttons[kind]=read
@@ -582,14 +627,8 @@ class DeviceSettingsPanel(QWidget):
             save.clicked.connect(lambda _=False,k=kind:self._save_channel_rows(k))
             self.channel_save_buttons[kind]=save
             buttons.addWidget(save)
-            buttons.addStretch(1)
-            status=QLabel("Зчитай параметри ESP32 перед редагуванням.")
-            status.setWordWrap(True)
-            status.setMinimumWidth(0)
-            self.channel_batch_status[kind]=status
             if kind=="FAN":
                 grid.addLayout(buttons,12,0,1,state_col+2)
-                grid.addWidget(status,13,0,1,state_col+2)
             else:
                 # One shared current-limit editor in the ARGB table.
                 self.rgb_budget.setParent(table)
@@ -597,12 +636,17 @@ class DeviceSettingsPanel(QWidget):
                 self.rgb_budget.setToolTip(
                     "Спільний програмний ліміт струму для 8 ARGB; не замінює запобіжник.")
                 budget_row = QHBoxLayout()
-                budget_row.addWidget(QLabel("Бюджет 5 В, мА"))
+                budget_title=QLabel("Бюджет 5 В, мА")
+                budget_title.setProperty("role","labelTitle")
+                budget_row.addWidget(budget_title)
+                self.rgb_budget.setFixedWidth(108)
                 budget_row.addWidget(self.rgb_budget)
+                budget_scope=QLabel("Усі 8 ARGB")
+                budget_scope.setProperty("role","minor")
+                budget_row.addWidget(budget_scope)
                 budget_row.addStretch(1)
                 grid.addLayout(budget_row,9,0,1,state_col+2)
                 grid.addLayout(buttons,10,0,1,state_col+2)
-                grid.addWidget(status,11,0,1,state_col+2)
                 self.rgb_budget.show()
                 scroll.fit_rows()
         self.output_channel=QComboBox(self)
@@ -706,8 +750,8 @@ class DeviceSettingsPanel(QWidget):
         self.fan_pwm_save.setText("Записати")
         self.fan_pwm_save.setAccessibleName("Застосувати й зберегти частоту PWM в ESP32")
         frequency.addWidget(self.fan_pwm_refresh)
+        self.fan_pwm_save.setProperty("role","primary")
         frequency.addWidget(self.fan_pwm_save)
-        frequency.addStretch(1)
         grid.addLayout(frequency,9,2,1,8)
         frequency_status=QVBoxLayout()
         frequency_status.setSpacing(2)
@@ -1071,6 +1115,27 @@ class DeviceSettingsPanel(QWidget):
                 shell.refresh_channel_names()
             field.setText(shell.channel_names.names[kind, channel])
 
+    @staticmethod
+    def _power_caption(kind,hidden):
+        if kind=="FAN":
+            return "Увімкнути" if hidden else "Вимкнути"
+        return "Увімкнути й показати" if hidden else "Вимкнути й приховати"
+
+    def _save_argb_names(self):
+        # Names are local PC settings, never an ESP32 write.
+        shell=getattr(self.controller,"dashboard",None)
+        if shell is None:
+            return
+        drafts={ch:self.channel_name_fields["ARGB",ch].text() for ch in range(1,9)}
+        changed=False
+        for ch,value in drafts.items():
+            changed=shell.channel_names.set_name("ARGB",ch,value) or changed
+        if changed:
+            shell.refresh_channel_names()
+        for ch in drafts:
+            self.channel_name_fields["ARGB",ch].setText(shell.channel_names.names["ARGB",ch])
+        self.channel_batch_status["ARGB"].setText("Назви ARGB збережено на ПК.")
+
     def sync_installed_channels(self,mask,hardware,names=None,argb_mask=None):
         self._output_hardware=hardware if self.connected else 0
         self._update_output_buttons()
@@ -1082,13 +1147,22 @@ class DeviceSettingsPanel(QWidget):
                 hidden=bool(self._power_hidden[kind] & (1<<(ch-1)))
                 box.setChecked(bool(visible & (1 << (ch-1))) and not hidden)
                 box.setEnabled(not hidden)
-                self.power_buttons[kind,ch].setText("Увімкнути" if hidden else "Вимкнути")
+                if kind=="ARGB":
+                    box.setText("Показано" if box.isChecked() else "Приховано")
+                self.power_buttons[kind,ch].setText(self._power_caption(kind,hidden))
                 if names is not None:
                     field=self.channel_name_fields[kind,ch]
                     if not field.hasFocus():
                         field.setText(names.names[kind,ch])
                 box.setToolTip("Доступний фізичний канал" if hardware & (1 << (ch-1)) else "Фізичний канал недоступний")
                 box.blockSignals(blocked)
+            shown=sum(box.isChecked() for box in checks.values())
+            allowed=(hardware & ~self._power_hidden[kind] & 255).bit_count()
+            count=self.channel_header_counts[kind]
+            if kind=="FAN":
+                count.setText(f"8 каналів · {shown} відображаються · {allowed} дозволено")
+            else:
+                count.setText(f"{shown} / 8 показано · {allowed} дозволено")
         if names is not None:
             self.fan_groups.sync_channels(mask,hardware,names)
 
