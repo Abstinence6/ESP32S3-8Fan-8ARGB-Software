@@ -87,6 +87,23 @@ class DashboardSmokeTests(unittest.TestCase):
                              for w in panel.channel_page.findChildren(QGroupBox)))
         self.assertTrue(hasattr(panel, "web_control"))
 
+    def test_pc_standby_panel_config_and_verified_readback(self):
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QMessageBox
+        panel=self.window.dashboard.device_settings.pc_standby
+        with patch.object(self.window,"send",return_value=True) as send:
+            panel.set_connected(True);panel.set_supported(True,False)
+            send.assert_called_with("PCSTBY?")
+            panel.handle_line("PCSTBY MODE=0 TIMEOUT=30 COOLDOWN=60 TARGETS=3 READY=1 PLED=disabled PORT=active OFF=0 ARGB=0 FAN=0 PWM_MASK=255")
+            self.assertFalse(panel.mode.model().item(1).isEnabled())
+            panel.mode.setCurrentIndex(2);panel.save()
+            send.assert_called_with("PCSTBY SET 2 30 60 3")
+            panel.handle_line("OK PCSTBY");send.assert_called_with("PCSTBY?")
+            panel.handle_line("PCSTBY MODE=2 TIMEOUT=30 COOLDOWN=60 TARGETS=3 READY=1 PLED=disabled PORT=active OFF=0 ARGB=0 FAN=0 PWM_MASK=255")
+            self.assertEqual(panel.confirmed,(2,30,60,3))
+            self.assertIn("Збережено і перевірено",panel.status.text())
+            panel.set_connected(False)
+
     def test_web_panel_usb_key_and_verified_status(self):
         from unittest.mock import patch
         from types import SimpleNamespace

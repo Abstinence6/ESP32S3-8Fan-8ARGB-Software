@@ -403,3 +403,7 @@ Development/CI artifacts are identified as development, with the exact commit wh
 ### Resonance avoidance, group MQTT and local web control
 
 See [advanced controls](docs/ADVANCED_CONTROLS.md) for firmware-level per-fan RPM exclusion ranges (the desktop editor was removed in UX v71), Home Assistant group entities, and the optional key-protected local web dashboard.
+
+### PC-dependent standby
+
+See [PC-dependent standby](docs/ADVANCED_CONTROLS.md#pc-dependent-standby-pcstby1): optional PLED/host port/both detection, configurable quiet timeout and fan cooldown, independent ARGB/FAN shutdown gates. Port silence alone preserves stale-temperature fail-on protection.

@@ -51,3 +51,21 @@ def parse_web_status(line):
     if f["PORT"]!="8080" or enabled and not ready:raise ValueError("Invalid web status")
     ip=None if f["IP"]=="-" else str(IPv4Address(f["IP"]))
     return ready,enabled,ip
+
+
+def pc_standby_command(mode,timeout,cooldown,targets):
+    if any(type(n) is not int for n in (mode,timeout,cooldown,targets)):
+        raise ValueError("Invalid standby settings")
+    if not (0<=mode<=3 and 15<=timeout<=300 and 30<=cooldown<=600 and 1<=targets<=3):
+        raise ValueError("Invalid standby settings")
+    return f"PCSTBY SET {mode} {timeout} {cooldown} {targets}"
+
+
+def parse_pc_standby(line):
+    f=_fields(line,"PCSTBY",("MODE","TIMEOUT","COOLDOWN","TARGETS","READY","PLED","PORT","OFF","ARGB","FAN","PWM_MASK"))
+    cfg=tuple(_number(f[k],maximum) for k,maximum in zip(("MODE","TIMEOUT","COOLDOWN","TARGETS"),(3,300,600,3)))
+    pc_standby_command(*cfg)
+    if f["PLED"] not in ("disabled","unknown","off","on") or f["PORT"] not in ("active","quiet"):
+        raise ValueError("Invalid PC state")
+    flags={k.lower():bool(_number(f[k],1)) for k in ("READY","OFF","ARGB","FAN")}
+    return cfg,dict(flags,pled=f["PLED"],port=f["PORT"],pwm_mask=_number(f["PWM_MASK"],255))

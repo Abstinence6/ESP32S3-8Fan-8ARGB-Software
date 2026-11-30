@@ -33,7 +33,7 @@ try:
     )
     from .gpio_settings_ui import GpioSettingsDialog
     from .cooling_assist_ui import CoolingAssistDialog
-    from .advanced_controls_ui import WebControlPanel
+    from .advanced_controls_ui import WebControlPanel, PcStandbyPanel
 except ImportError:
     from device_config_protocol import (
         FAN_PWM_INT_MAX, FanPwmConfig, decode_value,
@@ -42,7 +42,7 @@ except ImportError:
     )
     from gpio_settings_ui import GpioSettingsDialog
     from cooling_assist_ui import CoolingAssistDialog
-    from advanced_controls_ui import WebControlPanel
+    from advanced_controls_ui import WebControlPanel, PcStandbyPanel
 
 
 class _ChannelTableScroll(QScrollArea):
@@ -271,6 +271,7 @@ class DeviceSettingsPanel(QWidget):
         wifi_form.addRow("", self.lan_settings_button)
         self.web_control=WebControlPanel(self.controller,self)
         wifi_form.addRow(self.web_control)
+        self.pc_standby=PcStandbyPanel(self.controller,self)
         self.tabs.addTab(wifi_box, "Wi-Fi")
 
         mqtt_box = QFrame()
@@ -500,6 +501,7 @@ class DeviceSettingsPanel(QWidget):
         pwm_layout.addWidget(self.fan_pwm_status)
 
         self.gpio_dialog = GpioSettingsDialog(self.controller, self)
+        self.gpio_dialog.layout().addWidget(self.pc_standby)
         self.assist_dialog = CoolingAssistDialog(self.controller, self)
         # The sensors and PC-power pages already have dedicated navigation.
         # Embed the two remaining configuration editors, rather than opening
@@ -1399,6 +1401,7 @@ class DeviceSettingsPanel(QWidget):
         self.gpio_dialog.set_connected(connected)
         self.assist_dialog.set_connected(connected)
         self.web_control.set_connected(connected)
+        self.pc_standby.set_connected(connected)
         if not connected:self.ha_group_status.setText("Групові ARGB: ESP32 не підключено")
         if connected:
             self._state_label("ESP32 підключено · зчитування налаштувань…")
@@ -1871,7 +1874,7 @@ class DeviceSettingsPanel(QWidget):
                     {"channel": ch, "ppr": ppr, "crit": critical, "stall": stall})
 
     def handle_line(self, line: str) -> bool:
-        if self.web_control.handle_line(line):return True
+        if self.web_control.handle_line(line) or self.pc_standby.handle_line(line):return True
         # Legacy common reserve replies are not a per-channel readback.
         if line.startswith("FALLBACK PWM="):
             return True
