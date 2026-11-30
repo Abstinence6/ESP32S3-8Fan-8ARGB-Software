@@ -126,6 +126,7 @@ class DeviceSettingsPanel(QWidget):
         self._strip_snapshot: dict[int, dict[str, object]] = {}
         self._fan_snapshot: dict[int, dict[str, int]] = {}
         self._budget_current: int | None = None
+        self._budget_reload = False
         self._operations: deque[tuple[str, str]] = deque()
         self._active: tuple[str, str] | None = None
         self._verify: str | None = None
@@ -140,8 +141,7 @@ class DeviceSettingsPanel(QWidget):
         root.setSpacing(13)
         self.header = QLabel("Підключи ESP32-S3 через USB, щоб прочитати конфігурацію.")
         self.header.setWordWrap(True)
-        root.addWidget(self.header)
-
+        # Tab navigation remains in a fixed position on every page.
         refresh_row = QHBoxLayout()
         self.refresh_button = QPushButton("↻  Прочитати все з ESP32")
         self.refresh_button.clicked.connect(self.refresh_all)
@@ -149,8 +149,6 @@ class DeviceSettingsPanel(QWidget):
         self.result = QLabel("Немає з’єднання")
         self.result.setWordWrap(True)
         refresh_row.addWidget(self.result, 1)
-        root.addLayout(refresh_row)
-
         # One settings category at a time, without the long dense scrolling form.
         self._tab_keys = ("wifi", "mqtt", "gpio", "assist", "channels", "groups")
         self.tabs = QTabWidget(self)
@@ -160,6 +158,8 @@ class DeviceSettingsPanel(QWidget):
         self.tabs.tabBar().setDrawBase(False)
         self.tabs.tabBar().setExpanding(False)
         root.addWidget(self.tabs)
+        root.addWidget(self.header)
+        root.addLayout(refresh_row)
 
         # Wi-Fi is persisted to ESP32 NVS, not to Windows QSettings.
         wifi_box = QFrame()
@@ -475,6 +475,7 @@ class DeviceSettingsPanel(QWidget):
         self.channel_batch_status={}
         self._row_batch=deque()
         self._row_batch_kind=None
+        self._row_budget=None
         self._row_refresh=set()
         for kind,target,checks,statuses in (
                 ("FAN",channel_layout,self.channel_checks,self.output_status),
@@ -576,7 +577,7 @@ class DeviceSettingsPanel(QWidget):
             read.clicked.connect(lambda _=False,k=kind:self._read_channel_rows(k))
             self.channel_read_buttons[kind]=read
             buttons.addWidget(read)
-            save=QPushButton("Зберегти FAN у ESP32" if kind=="FAN" else "Зберегти LED у ESP32")
+            save=QPushButton("Зберегти FAN у ESP32" if kind=="FAN" else "Зберегти ARGB у ESP32")
             save.setProperty("role","primary")
             save.clicked.connect(lambda _=False,k=kind:self._save_channel_rows(k))
             self.channel_save_buttons[kind]=save
@@ -586,18 +587,24 @@ class DeviceSettingsPanel(QWidget):
             status.setWordWrap(True)
             status.setMinimumWidth(0)
             self.channel_batch_status[kind]=status
-            note=QLabel("Видимість — локально, фізичний вихід — окремою командою.")
-            note.setWordWrap(True)
-            note.setMinimumWidth(0)
             if kind=="FAN":
-                # Leave rows 9–11 for shared settings, created below.
                 grid.addLayout(buttons,12,0,1,state_col+2)
                 grid.addWidget(status,13,0,1,state_col+2)
-                grid.addWidget(note,14,0,1,state_col+2)
             else:
-                target.addLayout(buttons)
-                target.addWidget(status)
-                target.addWidget(note)
+                # One shared current-limit editor in the ARGB table.
+                self.rgb_budget.setParent(table)
+                self.rgb_budget.setAccessibleName("Бюджет 5 В, мА · усі ARGB")
+                self.rgb_budget.setToolTip(
+                    "Спільний програмний ліміт струму для 8 ARGB; не замінює запобіжник.")
+                budget_row = QHBoxLayout()
+                budget_row.addWidget(QLabel("Бюджет 5 В, мА"))
+                budget_row.addWidget(self.rgb_budget)
+                budget_row.addStretch(1)
+                grid.addLayout(budget_row,9,0,1,state_col+2)
+                grid.addLayout(buttons,10,0,1,state_col+2)
+                grid.addWidget(status,11,0,1,state_col+2)
+                self.rgb_budget.show()
+                scroll.fit_rows()
         self.output_channel=QComboBox(self)
         for ch in range(1,9):
             self.output_channel.addItem(f"FAN / ARGB {ch:02d}",ch)
@@ -666,11 +673,7 @@ class DeviceSettingsPanel(QWidget):
         }
         previous_tab = str(controller.settings.value("esp32SettingsTab", "wifi"))
         self.select_tab(previous_tab)
-        self.tabs.currentChanged.connect(
-            lambda index: controller.settings.setValue(
-                "esp32SettingsTab", self._tab_keys[index]
-            )
-        )
+        self.tabs.currentChanged.connect(self._remember_tab)
         self.tabs.currentChanged.connect(self._fit_active_tab)
         self.tabs.currentChanged.connect(self._show_tab_actions)
         self._show_tab_actions(self.tabs.currentIndex())
@@ -684,9 +687,12 @@ class DeviceSettingsPanel(QWidget):
         self.fan_pwm_box.setParent(self.channel_page)
         self.fan_pwm_box.hide()
         for widget in (self.fan_pwm_frequency,self.fan_pwm_save,self.fan_pwm_refresh,
-                       self.fan_pwm_current,self.fan_pwm_status,pwm_note):
+                       self.fan_pwm_current,self.fan_pwm_status):
             widget.setParent(table)
             widget.show()
+        # Keep the warning in the tooltip and confirmation/error handlers.
+        pwm_note.hide()
+        self.fan_pwm_frequency.setToolTip(pwm_note.text())
         heading=QLabel("Спільна частота PWM")
         heading.setProperty("role","labelTitle")
         grid.addWidget(heading,9,0,1,2)
@@ -705,7 +711,7 @@ class DeviceSettingsPanel(QWidget):
         grid.addLayout(frequency,9,2,1,8)
         frequency_status=QVBoxLayout()
         frequency_status.setSpacing(2)
-        for widget in (self.fan_pwm_current,self.fan_pwm_status,pwm_note):
+        for widget in (self.fan_pwm_current,self.fan_pwm_status):
             widget.setWordWrap(True)
             widget.setMinimumWidth(0)
             frequency_status.addWidget(widget)
@@ -884,8 +890,7 @@ class DeviceSettingsPanel(QWidget):
         else:
             shell.sync_zone(ch-1)
             self.rgb_zone.setCurrentIndex(ch-1)
-            shell.argb_hardware_toggle.setChecked(True)
-            shell.stack.currentWidget().ensureWidgetVisible(self.rgb_box)
+            shell.stack.currentWidget().ensureWidgetVisible(self.channel_rows["ARGB"][ch]["leds"])
 
     @staticmethod
     def _row_value(editor,key):
@@ -927,6 +932,7 @@ class DeviceSettingsPanel(QWidget):
                 loaded|=available and all(key in known for key in keys)
             self.channel_read_buttons[kind].setEnabled(ready)
             self.channel_save_buttons[kind].setEnabled(ready and loaded and (kind=="FAN" or self._budget_current is not None))
+        self.rgb_budget.setEnabled(ready and self._budget_current is not None)
 
     def _read_channel_rows(self,kind):
         if not self.connected or self.version<8 or self._active is not None or self._verify is not None or self._row_batch_kind or self._power_pending:
@@ -938,7 +944,10 @@ class DeviceSettingsPanel(QWidget):
                 self.channel_batch_status[kind].setText("Зчитування перервано.")
                 self._row_refresh.clear()
                 return
-        if kind=="ARGB":self.controller.send("ARGBSTATUS")
+        if kind=="ARGB":
+            self._budget_reload = True
+            if not self.controller.send("ARGBSTATUS"):
+                self._budget_reload = False
 
     def _save_channel_rows(self,kind):
         if not self.connected or self.version<8 or self._active is not None or self._verify is not None or self._row_batch_kind or self._power_pending:
@@ -955,21 +964,38 @@ class DeviceSettingsPanel(QWidget):
             if any(old[k]!=v for k,v in values.items()):
                 pending.append((ch,values))
                 if kind=="FAN" and values["type"]!=old["type"]:changed_types.append(ch)
+        budget_changed = False
+        if kind == "ARGB":
+            if self._budget_current is None:
+                return
+            budget_changed = self.rgb_budget.value() != self._budget_current
+            if budget_changed and not pending:
+                # Use a verified unchanged channel for a budget-only update.
+                for ch, old in snapshots.items():
+                    if (self._output_hardware & (1 << (ch - 1))
+                            and all(k in old for k in ("leds", "reverse", "brightness"))):
+                        pending.append((ch, dict(old)))
+                        break
+                if not pending:
+                    self.channel_batch_status[kind].setText("Спочатку зчитай канали ARGB.")
+                    return
         if not pending:
             self.channel_batch_status[kind].setText("Змін немає.")
             return
-        if kind=="ARGB" and self._budget_current is None:return
         warning=(" Зміна типу FAN потребує перевірки фізичного підключення / перемички: "
                  +", ".join(map(str,changed_types))) if changed_types else ""
         if kind=="FAN" and any("fallback" in v and v["fallback"]<100 and
                               v["fallback"]!=snapshots[ch].get("fallback") for ch,v in pending):
             warning += (" Резерв нижче 100% може знизити охолодження при втраті температури. "
                         "Перевір його під навантаженням; аварійні обмеження залишаються активними.")
+        if budget_changed:
+            warning += f" Спільний бюджет усіх ARGB: {self.rgb_budget.value()} мА."
         if QMessageBox.question(self,"Налаштування каналів",
             f"Зберегти {kind} для каналів "+", ".join(str(ch) for ch,_ in pending)+" в ESP32 NVS?"+warning,
             QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No)!=QMessageBox.StandardButton.Yes:
             return
         self._row_batch_kind=kind
+        self._row_budget = self.rgb_budget.value() if kind == "ARGB" else None
         self._row_batch=deque(pending)
         self._next_channel_row()
 
@@ -979,6 +1005,7 @@ class DeviceSettingsPanel(QWidget):
         if not self._row_batch:
             self.channel_batch_status[kind].setText("✓ Усі змінені канали підтверджено зчитуванням ESP32.")
             self._row_batch_kind=None
+            self._row_budget=None
             self._update_buttons()
             return
         ch,values=self._row_batch.popleft()
@@ -1007,7 +1034,7 @@ class DeviceSettingsPanel(QWidget):
                 return
             self._start(ops,"fan",dict(channel=ch,**values))
         else:
-            budget=self._budget_current
+            budget=self._row_budget
             old=self._strip_snapshot[ch]
             count,reverse,bright=values["leds"],values["reverse"],values["brightness"]
             if self.serial_version>=6:
@@ -1017,6 +1044,7 @@ class DeviceSettingsPanel(QWidget):
                 if count!=old["leds"]:ops.append((f"STRIP {ch} {count}","OK STRIP_SAVED"))
                 if reverse!=old["reverse"]:ops.append((f"REVERSE {ch} {int(reverse)}","OK STRIP_SAVED"))
                 if bright!=old["brightness"]:ops.append((f"BRIGHT {ch} {bright}","OK"))
+                if budget!=self._budget_current:ops.append((f"RGBBUDGET {budget}","OK BUDGET_SAVED"))
             if not ops:
                 self._finish_channel_rows(True)
                 return
@@ -1031,6 +1059,7 @@ class DeviceSettingsPanel(QWidget):
         else:
             self._row_batch.clear()
             self._row_batch_kind=None
+            self._row_budget=None
             self.channel_batch_status[kind].setText("⚠ Запис зупинено: перечитай всі канали. Попередні записи можуть бути застосовані.")
             self._update_buttons()
 
@@ -1067,12 +1096,14 @@ class DeviceSettingsPanel(QWidget):
         """Move the actual editors to the v28 operational workspaces."""
         self.tabs.blockSignals(True)
         self.tabs.setCurrentIndex(0)
+        policies = {self.tabs.widget(i): self._tab_policies[i]
+                    for i in range(self.tabs.count())}
         for widget in (self.fan_groups, self.channel_page, self.assist_dialog):
             index = self.tabs.indexOf(widget)
             if index >= 0:
                 self.tabs.removeTab(index)
         self._tab_keys = ("wifi", "mqtt", "gpio")
-        self._tab_policies = [self.tabs.widget(i).sizePolicy() for i in range(self.tabs.count())]
+        self._tab_policies = [policies[self.tabs.widget(i)] for i in range(self.tabs.count())]
         self.tabs.blockSignals(False)
         self._fit_active_tab()
         self._show_tab_actions(0)
@@ -1084,16 +1115,56 @@ class DeviceSettingsPanel(QWidget):
         self.tabs.addTab(page,'Датчики ESP32')
         self._fit_active_tab()
 
+    def merge_workspace_tabs(self, extra_pages) -> None:
+        """Mount the v57 Windows and controller pages into one native tab bar."""
+        existing = {
+            key: (self.tabs.tabText(index), self.tabs.widget(index),
+                  self._tab_policies[index])
+            for index, key in enumerate(self._tab_keys)
+        }
+        for key, title, widget in extra_pages:
+            existing[key] = (title, widget, widget.sizePolicy())
+        order = ("windows", "firmware", "wifi", "mqtt", "gpio", "local", "console", "charts")
+        previous = str(self.controller.settings.value("settingsWorkspaceTabV57", "windows"))
+        self.tabs.blockSignals(True)
+        try:
+            while self.tabs.count():
+                self.tabs.removeTab(0)
+            self._tab_keys = order
+            self._tab_policies = []
+            for key in order:
+                title, widget, policy = existing[key]
+                widget.setSizePolicy(policy)
+                self._tab_policies.append(policy)
+                self.tabs.addTab(widget, title)
+            self.tabs.tabBar().setUsesScrollButtons(True)
+            self.tabs.tabBar().setElideMode(Qt.TextElideMode.ElideRight)
+            self.tabs.setCurrentIndex(order.index(previous) if previous in order else 0)
+        finally:
+            self.tabs.blockSignals(False)
+        self._remember_tab(self.tabs.currentIndex())
+        self._refresh_dirty_tabs()
+        self._show_tab_actions(self.tabs.currentIndex())
+        self._fit_active_tab()
+
+    def _remember_tab(self, index: int) -> None:
+        if 0 <= index < len(self._tab_keys):
+            key = self._tab_keys[index]
+            self.controller.settings.setValue(
+                "settingsWorkspaceTabV57" if "windows" in self._tab_keys else "esp32SettingsTab",
+                key)
+
     def _show_tab_actions(self, index: int) -> None:
-        channels = 0 <= index < len(self._tab_keys) and self._tab_keys[index] in ("channels", "groups", "local")
-        self.header.setVisible(not channels)
-        self.refresh_button.setVisible(not channels)
-        self.result.setVisible(not channels)
-        self.limitations.setVisible(not channels)
-        # GPIO and CPU/GPU Power have their own verified read/save actions.
-        self.action_footer.setVisible(0 <= index < self.action_stack.count())
-        if 0 <= index < self.action_stack.count():
-            self.action_stack.setCurrentIndex(index)
+        key = self._tab_keys[index] if 0 <= index < len(self._tab_keys) else ""
+        controller_page = key in ("wifi", "mqtt", "gpio")
+        self.header.setVisible(controller_page)
+        self.refresh_button.setVisible(controller_page)
+        self.result.setVisible(controller_page)
+        self.limitations.setVisible(controller_page)
+        action_index = {"wifi": 0, "mqtt": 1}.get(key)
+        self.action_footer.setVisible(action_index is not None)
+        if action_index is not None:
+            self.action_stack.setCurrentIndex(action_index)
 
     def select_tab(self, key: str) -> bool:
         if key not in self._tab_keys:
@@ -1106,17 +1177,17 @@ class DeviceSettingsPanel(QWidget):
         page = self.tabs.currentWidget()
         if page is None:
             return
-        # Only the visible form contributes its vertical size. A hidden,
-        # longer editor must not reserve empty rows under a short tab.
         for i, original in enumerate(self._tab_policies):
             widget = self.tabs.widget(i)
+            if hasattr(widget, "set_active_for_layout"):
+                widget.set_active_for_layout(widget is page)
             policy = QSizePolicy(original)
             if widget is not page:
                 policy.setVerticalPolicy(QSizePolicy.Policy.Ignored)
+                policy.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
             widget.setSizePolicy(policy)
             widget.updateGeometry()
-        if self._tab_keys[self.tabs.currentIndex()]=="local":
-            # The local sensor panel can change height when NTC becomes available.
+        if self._tab_keys[self.tabs.currentIndex()] in ("local", "windows", "firmware", "console", "charts"):
             self.tabs.setMaximumHeight(16777215)
         else:
             self.tabs.setMaximumHeight(max(page.sizeHint().height(), page.minimumSizeHint().height())
@@ -1125,8 +1196,10 @@ class DeviceSettingsPanel(QWidget):
         self.updateGeometry()
 
     def _refresh_dirty_tabs(self) -> None:
-        self.tabs.setTabText(0, "Wi-Fi •" if self._wifi_dirty else "Wi-Fi")
-        self.tabs.setTabText(1, "MQTT / HA •" if self._mqtt_dirty else "MQTT / HA")
+        for key, title, dirty in (
+            ("wifi", "Wi-Fi", self._wifi_dirty), ("mqtt", "MQTT / HA", self._mqtt_dirty)
+        ):
+            self.tabs.setTabText(self._tab_keys.index(key), title + (" •" if dirty else ""))
 
     def _mark_wifi_dirty(self, *_args) -> None:
         if not self._loading:
@@ -1192,10 +1265,12 @@ class DeviceSettingsPanel(QWidget):
             self.serial_version = 5
             self._row_batch.clear()
             self._row_batch_kind=None
+            self._row_budget=None
             self._row_refresh.clear()
             self._strip_snapshot.clear()
             self._fan_snapshot.clear()
             self._budget_current = None
+            self._budget_reload = False
             self.wifi_config.clear()
             self.mqtt_config.clear()
             self._wifi_dirty = False
@@ -1808,8 +1883,12 @@ class DeviceSettingsPanel(QWidget):
             requested = int(data["REQUESTED_MA"])
         except (ValueError, KeyError):
             return
+        previous = self._budget_current
         self._budget_current = budget
-        self.rgb_budget.setValue(budget)
+        if (previous is None or self.rgb_budget.value() == previous
+                or self._budget_reload or self._verify == "pending_argb"):
+            self.rgb_budget.setValue(budget)
+        self._budget_reload = False
         self._update_channel_row_buttons()
         limited = data.get("LIMITED_MA")
         self.argb_status.setText(

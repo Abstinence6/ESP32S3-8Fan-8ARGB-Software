@@ -2720,11 +2720,11 @@ class FanArgbWindow(QMainWindow):
 
     def configure_mqtt(self) -> None:
         # Single source of truth: read/apply/verify the actual ESP32 config.
-        self.dashboard.show_page("esp32")
+        self.dashboard._open_device_tab("mqtt")
         self.dashboard.device_settings.mqtt_host.setFocus()
 
     def configure_wifi(self) -> None:
-        self.dashboard.show_page("esp32")
+        self.dashboard._open_device_tab("wifi")
         self.dashboard.device_settings.wifi_ssid.setFocus()
 
     def toggle_native_openrgb(self, enabled: bool) -> None:
@@ -2846,7 +2846,8 @@ class FanArgbWindow(QMainWindow):
         maintenance = self.dashboard.maintenance_panel
         worker = getattr(maintenance, "worker", None)
         release_worker = maintenance.github_updates.worker
-        if any(w is not None and w.isRunning() for w in (worker, release_worker)):
+        if (maintenance.ota_dialog._pending is not None
+                or any(w is not None and w.isRunning() for w in (worker, release_worker))):
             QMessageBox.warning(
                 self, "ESP32-S3",
                 "Прошивання триває. Не закривай програму та не переривай зв’язок.",

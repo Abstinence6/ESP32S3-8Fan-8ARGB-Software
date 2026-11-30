@@ -65,18 +65,6 @@ class MaintenancePanel(QGroupBox):
         usb_layout = QVBoxLayout(usb)
         ota = QGroupBox("OTA через Wi-Fi")
         ota_layout = QVBoxLayout(ota)
-        backup = QGroupBox("Резервні копії ПК")
-        backup_layout = QVBoxLayout(backup)
-        backup_row = QVBoxLayout()
-        export = QPushButton("Експорт налаштувань ПК…")
-        export.clicked.connect(self.export_settings)
-        backup_row.addWidget(export)
-        restore = QPushButton("Імпорт налаштувань ПК…")
-        restore.clicked.connect(self.import_settings)
-        backup_row.addWidget(restore)
-        backup_row.addStretch(1)
-        backup_layout.addLayout(backup_row)
-
         flash_row = QHBoxLayout()
         choose = QPushButton("Вибрати BIN…")
         choose.clicked.connect(self.choose_firmware)
@@ -93,18 +81,11 @@ class MaintenancePanel(QGroupBox):
         usb_layout.addWidget(self.flash_button)
         self.progress = QProgressBar()
         self.progress.setVisible(False)
-        self.ota_dialog = None
         self.ota_active_offset = None
         self.ota_supported = False
-        self.ota_button = QPushButton("OTA через Wi-Fi…")
-        self.ota_button.clicked.connect(self.open_ota)
-        self.ota_button.setProperty("role","primary")
-        ota_note=QLabel("Перевір з’єднання та сумісність образу перед OTA.")
-        ota_note.setWordWrap(True)
-        ota_note.setMinimumWidth(0)
-        ota_layout.addWidget(ota_note)
-        ota_layout.addWidget(self.ota_button)
-        self.lan_button=QPushButton("LAN…")
+        self.ota_dialog = OtaDialog(self, embedded=True)
+        ota_layout.addWidget(self.ota_dialog)
+        self.lan_button = QPushButton("LAN…")
         self.lan_button.clicked.connect(self.controller.open_lan_settings)
         ota_layout.addWidget(self.lan_button)
         usb_layout.addWidget(self.progress)
@@ -112,19 +93,15 @@ class MaintenancePanel(QGroupBox):
         info.setWordWrap(True)
         info.setProperty("role", "minor")
         usb_layout.addWidget(info)
-        layout.addWidget(usb,1,0)
-        layout.addWidget(ota,1,1)
-        layout.addWidget(backup,2,0,1,2)
+        layout.addWidget(usb,1,0,1,2)
+        layout.addWidget(ota,2,0,1,2)
         layout.setColumnStretch(0,1)
         layout.setColumnStretch(1,1)
 
     def open_ota(self) -> None:
-        if self.ota_dialog is None:
-            self.ota_dialog = OtaDialog(self)
-        else:
-            self.ota_dialog.choose_current()
         self.ota_dialog.choose_current()
-        self.ota_dialog.open()
+        self.controller.dashboard._open_device_tab("firmware")
+        self.ota_dialog.ip.setFocus()
         if self.controller.port:
             self.controller.send("OTA?")
             if getattr(self.controller.port, "is_lan", False):
@@ -202,7 +179,9 @@ class MaintenancePanel(QGroupBox):
         self.status.setToolTip(digest)
 
     def flash(self) -> None:
-        if self.worker is not None and self.worker.isRunning():
+        if self.ota_dialog._pending is not None or any(w is not None and w.isRunning()
+                for w in (self.worker, self.github_updates.worker)):
+            self.status.setText("Дочекайся завершення операції OTA / GitHub.")
             return
         if not self.firmware_path or not self.controller.port:
             self.status.setText("Вибери BIN і підключи ESP32")

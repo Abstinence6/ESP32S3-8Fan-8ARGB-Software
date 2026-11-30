@@ -52,9 +52,6 @@ class DesktopSettingsPanel(QGroupBox):
         self.minimize_tray.toggled.connect(
             lambda v: controller.settings.setValue("minimizeToTray", v))
         layout.addWidget(self.minimize_tray)
-        installed = QPushButton("Встановлені вентилятори / приховані канали…")
-        installed.clicked.connect(lambda: controller.dashboard.open_installed_channels())
-        layout.addWidget(installed)
         # Windows notification balloons have been removed. Faults remain in
         # diagnostics, telemetry and journal instead of interrupting the user.
 

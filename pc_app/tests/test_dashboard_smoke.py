@@ -179,8 +179,9 @@ class DashboardSmokeTests(unittest.TestCase):
         shell = self.window.dashboard
         panel = shell.device_settings
         self.assertEqual([panel.tabs.tabText(i) for i in range(panel.tabs.count())],
-                         ["Wi-Fi", "MQTT / HA", "GPIO", "Датчики ESP32"])
-        self.assertTrue(shell.fan_control_tabs.widget(1).isAncestorOf(panel.fan_ppr))
+                         ["Windows", "Прошивка", "Wi-Fi", "MQTT / HA", "GPIO",
+                          "Датчики ESP32", "Консоль", "Графіки"])
+        self.assertTrue(shell.fan_control_tabs.widget(2).isAncestorOf(panel.fan_ppr))
         self.assertTrue(shell.stack.widget(shell.page_index["argb"])
                         .isAncestorOf(panel.rgb_count))
         self.assertTrue(panel.fan_zone.isHidden())
@@ -1235,7 +1236,7 @@ class DashboardSmokeTests(unittest.TestCase):
 
     def test_workspaces_are_focused_and_responsive(self):
         shell = self.window.dashboard
-        self.assertEqual(shell.service_workspace_tabs.count(), 5)
+        self.assertEqual(shell.service_workspace_tabs.count(), 8)
         self.window.show()
         for width in (1080, 1510):
             self.window.resize(width, 850)
@@ -1262,20 +1263,16 @@ class DashboardSmokeTests(unittest.TestCase):
                     f"Horizontal clipping in {key} at {width}px",
                 )
 
-    def test_cooling_history_is_a_workspace(self):
+    def test_cooling_history_is_not_a_visible_workspace(self):
         from unittest.mock import patch
-        shell=self.window.dashboard
-        self.window.resize(1080,760)
+        shell = self.window.dashboard
         self.window.show()
         shell.open_fan(1)
-        with patch.object(self.window,"send") as send:
-            shell.fan_control_tabs.setCurrentIndex(4)
-            self.app.processEvents()
-            tabs=self.window.history_tabs
-            self.assertTrue(tabs.isVisible())
-            self.assertEqual([tabs.tabText(i) for i in range(tabs.count())],
-                             ["PWM","RPM","Температура","Потужність"])
-            self.assertTrue(shell.fan_control_tabs.widget(4).isAncestorOf(tabs))
+        with patch.object(self.window, "send") as send:
+            self.assertEqual([shell.fan_control_tabs.tabText(i)
+                              for i in range(shell.fan_control_tabs.count())],
+                             ["Керування", "За програмами", "Канали FAN"])
+            self.assertFalse(self.window.history_tabs.isVisible())
             send.assert_not_called()
 
     def test_cooling_history_follows_channel_even_without_samples(self):
@@ -1358,7 +1355,7 @@ class DashboardSmokeTests(unittest.TestCase):
         scroll=shell.stack.currentWidget()
         tabs=shell.fan_control_tabs
         self.assertEqual([tabs.tabText(i) for i in range(tabs.count())],
-                         ["Керування","Канали FAN","CPU / GPU Power","За програмами","Історія"])
+                         ["Керування","За програмами","Канали FAN"])
         self.assertTrue(shell._fan_editor_stacked)
         self.assertEqual(scroll.horizontalScrollBar().maximum(),0)
         for widget in (self.window.curve_plot,self.window.save_button,
@@ -1370,7 +1367,7 @@ class DashboardSmokeTests(unittest.TestCase):
                 f"widget={widget.rect().translated(widget.mapTo(scroll.viewport(),widget.rect().topLeft()))}")
         shell.open_fan(6)
         self.assertEqual(self.window.current_fan,6)
-        tabs.setCurrentIndex(4)
+        tabs.setCurrentIndex(2)
         shell.open_fan(3)
         self.assertEqual(tabs.currentIndex(),0)
         self.assertEqual(self.window.current_fan,3)
@@ -1464,10 +1461,10 @@ class DashboardSmokeTests(unittest.TestCase):
         self.window.resize(1080,760)
         shell.show_page("fans")
         with patch.object(self.window,"send") as send:
-            shell.fan_control_tabs.setCurrentIndex(3)
+            shell.fan_control_tabs.setCurrentIndex(1)
             self.app.processEvents()
             self.assertTrue(shell.application_profiles_panel.isVisible())
-            self.assertEqual(shell.fan_control_tabs.currentIndex(),3)
+            self.assertEqual(shell.fan_control_tabs.currentIndex(),1)
             self.assertTrue(shell.cooling_tools_panel.isHidden())
             send.assert_not_called()
 
@@ -1864,7 +1861,7 @@ class DashboardSmokeTests(unittest.TestCase):
         manager=shell.sensor_manager
         self.window.show()
         shell.show_page("service")
-        shell.service_workspace_tabs.setCurrentIndex(2)
+        shell.device_settings.select_tab("windows")
         self.app.processEvents()
         self.assertTrue(manager.isVisible())
         self.assertFalse(hasattr(manager,"checkboxes"))
@@ -2031,6 +2028,67 @@ class DashboardSmokeTests(unittest.TestCase):
             self.window.handle_line(f"CONFIG {ch} TYPE=3 PPR=2 CRIT=90 STALL=0 PID=0 DUAL=0")
             self.assertTrue(shell.single_curve_button.isHidden())
 
+    def test_v57_argb_budget_only_edit_is_verified(self):
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QMessageBox
+        shell = self.window.dashboard
+        panel = shell.device_settings
+        shell.set_connected(True, "COM5")
+        shell.set_channel_mask(255)
+        with patch.object(self.window, "send", return_value=True) as send:
+            panel.set_version(13, 8)
+            panel.handle_line("STRIPCFG CH=1 LEDS=30 REVERSE=0 BRIGHT=64")
+            panel.handle_line("ARGBSTATUS LIMIT_MA=2000 REQUESTED_MA=320")
+            self.assertTrue(panel.channel_tables["ARGB"].isAncestorOf(panel.rgb_budget))
+            self.assertTrue(panel.rgb_box.isHidden())
+            panel.rgb_budget.setValue(3000)
+            panel.handle_line("ARGBSTATUS LIMIT_MA=2000 REQUESTED_MA=320")
+            self.assertEqual(panel.rgb_budget.value(), 3000)
+            send.reset_mock()
+            with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+                panel._save_channel_rows("ARGB")
+            send.assert_called_once_with("ARGBCFG 1 30 0 3000 64")
+            panel.handle_line("OK ARGBCFG_SAVED")
+            panel.handle_line("STRIPCFG CH=1 LEDS=30 REVERSE=0 BRIGHT=64")
+            panel.handle_line("ARGBSTATUS LIMIT_MA=3000 REQUESTED_MA=320")
+            self.app.processEvents()
+            self.assertIsNone(panel._row_batch_kind)
+            self.assertEqual(panel._budget_current, 3000)
+            self.assertIn("підтверджено", panel.channel_batch_status["ARGB"].text())
+
+    def test_v57_settings_navigation_and_removed_duplicates(self):
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QPushButton, QGroupBox
+        shell = self.window.dashboard
+        self.window.show()
+        with patch.object(self.window, "send") as send:
+            shell.show_page("esp32")
+            panel = shell.device_settings
+            self.assertIs(shell.service_workspace_tabs, panel.tabs)
+            self.assertEqual(panel._tab_keys,
+                ("windows", "firmware", "wifi", "mqtt", "gpio", "local", "console", "charts"))
+            self.assertTrue(panel.select_tab("windows"))
+            self.app.processEvents()
+            self.assertTrue(shell.sensor_manager.isVisible())
+            self.assertTrue(self.window.sensor_table.isVisible())
+            self.assertFalse(any("приховані канали" in b.text()
+                for b in shell.settings_panel.findChildren(QPushButton)))
+            self.assertTrue(panel.select_tab("firmware"))
+            self.app.processEvents()
+            self.assertTrue(shell.maintenance_panel.ota_dialog.isVisible())
+            self.assertFalse(any("Резервні копії ПК" == b.title()
+                for b in shell.maintenance_panel.findChildren(QGroupBox)))
+            self.window.configure_mqtt()
+            self.assertEqual(panel._tab_keys[panel.tabs.currentIndex()], "mqtt")
+            self.assertTrue(panel.action_stack.currentWidget().isAncestorOf(panel.mqtt_save))
+            self.window.configure_wifi()
+            self.assertEqual(panel._tab_keys[panel.tabs.currentIndex()], "wifi")
+            self.assertTrue(panel.action_stack.currentWidget().isAncestorOf(panel.wifi_save))
+            shell.show_page("logs")
+            self.assertEqual(panel._tab_keys[panel.tabs.currentIndex()], "console")
+            self.assertFalse(shell.diagnostics_dialog.isVisible())
+            send.assert_not_called()
+
     def test_individual_fallback_range_write_and_readback(self):
         from unittest.mock import patch
         from PySide6.QtWidgets import QMessageBox
@@ -2112,7 +2170,7 @@ class DashboardSmokeTests(unittest.TestCase):
         shell = self.window.dashboard
         panel = shell.device_settings
         shell._open_device_tab("channels")
-        self.assertEqual(shell.fan_control_tabs.currentIndex(),1)
+        self.assertEqual(shell.fan_control_tabs.currentIndex(),2)
         self.assertTrue(shell.fan_control_tabs.currentWidget().isAncestorOf(panel.channel_page))
         with patch.object(self.window, "send", return_value=True) as send:
             field = panel.channel_name_fields["FAN", 5]
@@ -2356,7 +2414,7 @@ class DashboardSmokeTests(unittest.TestCase):
     def test_optional_peripherals_disabled_in_production(self):
         from unittest.mock import patch
         shell = self.window.dashboard
-        self.assertNotIn("pc", shell.nav)
+        self.assertEqual(list(shell.nav), ["fans", "argb", "esp32"])
         self.assertNotIn("pc", shell.page_index)
         self.assertTrue(shell.device_settings.select_tab("local"))
         shell.show_page("esp32")
@@ -2589,10 +2647,10 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertEqual(settings.ip.text(),"192.168.1.9")
             self.assertIn("без ключа",settings.status.text())
 
-    def test_ota_status_is_logged_without_dialog(self):
+    def test_ota_status_is_logged_in_embedded_panel(self):
         from unittest.mock import patch
         panel = self.window.dashboard.maintenance_panel
-        self.assertIsNone(panel.ota_dialog)
+        self.assertTrue(panel.ota_dialog.embedded)
         response = "OTA READY=1 ENABLED=0 TARGET=FANARGB-OTA-V1:N16R8-PROTO2-DC IP=192.168.1.9 PORT=8765 ACTIVE=65536"
         with patch.object(self.window, "log") as log:
             self.window.handle_line(response)
@@ -2623,10 +2681,15 @@ class DashboardSmokeTests(unittest.TestCase):
                 send.assert_called_once_with("OTA KEY " + key)
                 self.assertFalse(settings.value(SETTING, ""))
                 self.assertFalse(dialog.upload.isEnabled())
+                self.assertFalse(panel.flash_button.isEnabled())
+                with patch("maintenance_ui.FlashWorker") as flash_worker:
+                    panel.flash()
+                    flash_worker.assert_not_called()
                 self.window.handle_line("OK OTA_KEY")
                 send.assert_any_call("OTA?")
                 self.assertEqual(settings.value(SETTING), protected)
                 self.assertTrue(dialog.upload.isEnabled())
+                self.assertTrue(panel.flash_button.isEnabled())
                 self.window.handle_line("OTA READY=1 ENABLED=1 TARGET=FANARGB-OTA-V1:N16R8-R2-DC IP=192.168.1.9 PORT=8765 ACTIVE=65536")
             self.assertEqual(dialog.ip.text(), "192.168.1.9")
             self.assertFalse(any(key in str(settings.value(k)) for k in settings.allKeys()))
@@ -2883,15 +2946,15 @@ class DashboardSmokeTests(unittest.TestCase):
         panel=shell.device_settings
         self.window.show()
         shell.show_page("esp32")
-        self.assertEqual(panel.tabs.count(),4)
+        self.assertEqual(panel.tabs.count(),8)
         self.assertTrue(panel.select_tab("gpio"))
         self.app.processEvents()
         self.assertIs(panel.tabs.currentWidget(),panel.gpio_dialog)
         self.assertFalse(panel.action_footer.isVisible())
         shell._open_device_tab("assist")
         self.app.processEvents()
-        self.assertTrue(shell.fan_control_tabs.currentWidget().isAncestorOf(panel.assist_dialog))
-        self.assertTrue(panel.assist_dialog.isVisible())
+        self.assertFalse(panel.assist_dialog.isVisible())
+        self.assertEqual(shell.fan_control_tabs.currentIndex(), 0)
         shell._open_device_tab("wifi")
         self.app.processEvents()
         self.assertTrue(panel.action_footer.isVisible())
@@ -2928,7 +2991,7 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertEqual(palette.results.count(), 1)
         palette.activate_selection()
         self.assertEqual(shell.stack.currentIndex(), shell.page_index["esp32"])
-        self.assertEqual(shell.device_settings.tabs.currentIndex(), 1)
+        self.assertEqual(shell.device_settings.tabs.currentIndex(), 3)
 
         palette = shell.create_command_palette()
         palette.search.setText("невідомий розділ")
@@ -2987,7 +3050,7 @@ class DashboardSmokeTests(unittest.TestCase):
 
     def test_esp32_tabs_preserve_safe_readback_and_password_masking(self):
         panel = self.window.dashboard.device_settings
-        self.assertEqual(panel.tabs.count(), 4)
+        self.assertEqual(panel.tabs.count(), 8)
         self.assertFalse(panel.tabs.tabBar().drawBase())
         self.assertTrue(panel.select_tab("mqtt"))
         self.assertFalse(panel.select_tab("unsupported"))
@@ -3011,9 +3074,9 @@ class DashboardSmokeTests(unittest.TestCase):
         panel.mqtt_reveal.setChecked(False)
         self.assertEqual(panel.mqtt_password.echoMode(), QLineEdit.EchoMode.Password)
         panel.mqtt_host.textEdited.emit("new.local")
-        self.assertIn("•", panel.tabs.tabText(1))
+        self.assertIn("•", panel.tabs.tabText(panel._tab_keys.index("mqtt")))
         panel.set_connected(False)
-        self.assertNotIn("•", panel.tabs.tabText(1))
+        self.assertNotIn("•", panel.tabs.tabText(panel._tab_keys.index("mqtt")))
         self.assertFalse(panel.mqtt_host.isEnabled())
         self.assertEqual(panel.mqtt_host.text(), "")
 
@@ -3090,18 +3153,18 @@ class DashboardSmokeTests(unittest.TestCase):
         panel = shell.device_settings
         self.assertTrue(shell.stack.widget(shell.page_index["fans"])
                         .isAncestorOf(panel.fan_pwm_box))
-        self.assertTrue(shell.fan_control_tabs.widget(1).isAncestorOf(panel.fan_pwm_box))
-        self.assertEqual(shell.fan_control_tabs.tabText(1), "Канали FAN")
-        self.assertTrue(shell.fan_control_tabs.widget(1).isAncestorOf(panel.fan_pwm_box))
+        self.assertTrue(shell.fan_control_tabs.widget(2).isAncestorOf(panel.fan_pwm_box))
+        self.assertEqual(shell.fan_control_tabs.tabText(2), "Канали FAN")
+        self.assertTrue(shell.fan_control_tabs.widget(2).isAncestorOf(panel.fan_pwm_box))
         self.assertFalse(shell.fan_control_tabs.widget(0).isAncestorOf(panel.fan_pwm_box))
-        self.assertTrue(shell.fan_control_tabs.widget(1).isAncestorOf(panel.fan_ppr))
-        self.assertTrue(shell.fan_control_tabs.widget(1).isAncestorOf(self.window.type_box))
+        self.assertTrue(shell.fan_control_tabs.widget(2).isAncestorOf(panel.fan_ppr))
+        self.assertTrue(shell.fan_control_tabs.widget(2).isAncestorOf(self.window.type_box))
         self.assertIn("всіх вентиляторів",panel.fan_pwm_frequency.accessibleName())
         self.assertTrue(panel.channel_tables["FAN"].isAncestorOf(panel.fan_pwm_frequency))
         for row in panel.channel_rows["FAN"].values():
             self.assertTrue(panel.channel_tables["FAN"].isAncestorOf(row["fallback"]))
             self.assertEqual((row["fallback"].minimum(),row["fallback"].maximum()),(0,100))
-        self.assertEqual(panel.tabs.count(), 4)
+        self.assertEqual(panel.tabs.count(), 8)
         sent = []
         self.window.send = lambda command: sent.append(command) or True
         shell.set_connected(True, "COM7")
@@ -3427,7 +3490,7 @@ class DashboardSmokeTests(unittest.TestCase):
 
     def test_navigation_and_existing_controls(self):
         shell = self.window.dashboard
-        self.assertEqual(shell.stack.count(), 6)
+        self.assertEqual(shell.stack.count(), 5)
         self.assertEqual(len(shell.fan_cards), 8)
         self.assertEqual(shell.page_index["fans"], shell.stack.currentIndex())
         shell.open_fan(6)
@@ -3456,16 +3519,15 @@ class DashboardSmokeTests(unittest.TestCase):
             shell.show_page("service")
             tabs=shell.service_workspace_tabs
             self.assertEqual([tabs.tabText(i) for i in range(tabs.count())],
-                ["Консоль","Прошивка","Windows","Показники ПК","Графіки"])
+                ["Windows","Прошивка","Wi-Fi","MQTT / HA","GPIO",
+                 "Датчики ESP32","Консоль","Графіки"])
             self.assertEqual(self.window.sensor_tabs.count(),2)
             self.assertNotIn("sensors",shell.nav)
-            tabs.setCurrentIndex(3)
+            self.assertTrue(shell.device_settings.select_tab("windows"))
             self.app.processEvents()
             self.assertTrue(self.window.sensor_table.isVisible())
-            tabs.setCurrentIndex(2)
-            self.app.processEvents()
             self.assertTrue(shell.sensor_manager.isVisible())
-            tabs.setCurrentIndex(4)
+            self.assertTrue(shell.device_settings.select_tab("charts"))
             self.app.processEvents()
             self.assertTrue(self.window.sensor_charts.isVisible())
             shell.show_page("esp32")

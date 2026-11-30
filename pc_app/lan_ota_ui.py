@@ -3,17 +3,17 @@ from __future__ import annotations
 import secrets
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from PySide6.QtCore import QSettings, QThread, QTimer, Signal
+from PySide6.QtCore import QSettings, QThread, QTimer, Signal, Qt
 from PySide6.QtWidgets import (
     QDialog, QDialogButtonBox, QFormLayout, QLabel, QLineEdit, QPushButton,
     QMessageBox, QFileDialog, QHBoxLayout, QVBoxLayout,
 )
 try:
-    from .lan_ota import address, perform, probe_ota, inspect_ota
+    from .lan_ota import PORT, address, perform, probe_ota, inspect_ota
     from .github_updates import latest_release, download_release
     from .ota_credentials import SETTING, protect, unprotect
 except ImportError:
-    from lan_ota import address, perform, probe_ota, inspect_ota
+    from lan_ota import PORT, address, perform, probe_ota, inspect_ota
     from github_updates import latest_release, download_release
     from ota_credentials import SETTING, protect, unprotect
 
@@ -60,8 +60,11 @@ class OtaPrepareWorker(QThread):
 
 
 class OtaDialog(QDialog):
-    def __init__(self, panel):
+    def __init__(self, panel, *, embedded=False):
         super().__init__(panel)
+        self.embedded = embedded
+        if embedded:
+            self.setWindowFlags(Qt.WindowType.Widget)
         self.panel = panel
         self.controller = panel.controller
         self.setWindowTitle("ESP32 · OTA через Wi-Fi")
@@ -81,7 +84,10 @@ class OtaDialog(QDialog):
         layout.addWidget(note)
         form = QFormLayout()
         self.ip = QLineEdit(str(self.controller.settings.value("otaLanIp", self.controller.settings.value("lanIp", ""))))
-        form.addRow("IPv4 ESP32:", self.ip)
+        form.addRow("IP / Host", self.ip)
+        port = QLabel(str(PORT))
+        port.setToolTip("Фіксований порт автентифікованого OTA у прошивці ESP32.")
+        form.addRow("Порт", port)
         layout.addLayout(form)
         row = QHBoxLayout()
         self.pair_button = QPushButton("Підготувати OTA через USB")
@@ -120,10 +126,11 @@ class OtaDialog(QDialog):
         )
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
-        footer = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        footer.rejected.connect(self.reject)
-        layout.addWidget(footer)
-        self.resize(640, self.sizeHint().height())
+        if not self.embedded:
+            footer = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+            footer.rejected.connect(self.reject)
+            layout.addWidget(footer)
+            self.resize(640, self.sizeHint().height())
         self.choose_current()
 
     def choose_current(self):
@@ -168,12 +175,14 @@ class OtaDialog(QDialog):
         if not port or getattr(port, "is_lan", False):
             self.status.setText("Для підготовки або вимкнення OTA потрібне USB-підключення.")
             return False
-        if self._pending is not None or (self.panel.worker is not None and self.panel.worker.isRunning()):
+        if self._pending is not None or any(w is not None and w.isRunning()
+                for w in (self.panel.worker, self.panel.github_updates.worker)):
             return False
         return True
 
     def _pair_busy(self, busy):
-        for button in (self.pair_button, self.disable_button, self.upload, self.rollback):
+        for button in (self.pair_button, self.disable_button, self.upload, self.rollback,
+                       self.probe_button, self.download_button, self.panel.flash_button):
             button.setEnabled(not busy)
         if busy:
             self._pair_timer.start(5000)
@@ -260,7 +269,8 @@ class OtaDialog(QDialog):
             self.file.setText(path)
 
     def start(self, rollback: bool):
-        if self._pending is not None or (self.panel.worker is not None and self.panel.worker.isRunning()):
+        if self._pending is not None or any(w is not None and w.isRunning()
+                for w in (self.panel.worker, self.panel.github_updates.worker)):
             return
         try:
             ip = address(self.ip.text())
@@ -279,22 +289,18 @@ class OtaDialog(QDialog):
         ) != QMessageBox.StandardButton.Yes:
             return
         self.controller.settings.setValue("otaLanIp", ip)
-        self.upload.setEnabled(False)
-        self.rollback.setEnabled(False)
-        self.pair_button.setEnabled(False)
-        self.disable_button.setEnabled(False)
-        self.panel.flash_button.setEnabled(False)
+        for button in (self.upload, self.rollback, self.pair_button, self.disable_button,
+                       self.probe_button, self.download_button, self.panel.flash_button):
+            button.setEnabled(False)
         self.status.setText("OTA: перевірка і передавання…")
         self.panel.worker = OtaWorker(ip, key, None if rollback else self.path, self.panel)
         self.panel.worker.outcome.connect(self._ota_finished)
         self.panel.worker.start()
 
     def _ota_finished(self, ok, message):
-        self.upload.setEnabled(True)
-        self.rollback.setEnabled(True)
-        self.pair_button.setEnabled(True)
-        self.disable_button.setEnabled(True)
-        self.panel.flash_button.setEnabled(True)
+        for button in (self.upload, self.rollback, self.pair_button, self.disable_button,
+                       self.probe_button, self.download_button, self.panel.flash_button):
+            button.setEnabled(True)
         self.status.setText(message)
         self.controller.log("OTA: " + message)
 
@@ -305,4 +311,5 @@ class OtaDialog(QDialog):
         if self._pending is not None:
             self.status.setText("Очікуємо підтвердження ESP32.")
             return
-        super().reject()
+        if not self.embedded:
+            super().reject()

@@ -156,6 +156,8 @@ class GitHubUpdatePanel(QGroupBox):
             self.maintenance.selected_sha256 = sha
             self.maintenance.status.setText("OTA BIN · " + name)
             self.maintenance.status.setToolTip(sha)
+            self.maintenance.ota_dialog.path = self._last_destination
+            self.maintenance.ota_dialog.file.setText(name)
             self.status.setText("OTA BIN завантажено")
         elif component == "firmware":
             self.maintenance.firmware_path = self._last_destination
