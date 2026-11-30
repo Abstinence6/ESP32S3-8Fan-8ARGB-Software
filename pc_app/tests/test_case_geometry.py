@@ -44,6 +44,22 @@ class TestGeometry(unittest.TestCase):
         m.resize([600,250,520],SIZES)
         self.assertEqual(m.dimensions,(600,250,520))
 
+    def test_cpu_mount_matches_reference_board_after_case_resize(self):
+        from pc_app.case_artwork import build_artwork, VINGA_ELEGANT_DIMENSIONS
+        model=CaseGeometry.load('',LEGACY,SIZES)
+        for dims in ((450,210,450),VINGA_ELEGANT_DIMENSIONS):
+            model.resize(dims,SIZES)
+            _,parts=build_artwork(dims)
+            socket=next(p for p in parts if p.role=="cpu")
+            x,y,z=model.cpu_center()
+            self.assertEqual(z,(socket.low[2]+socket.high[2])/2)
+            self.assertEqual(x,(socket.low[0]+socket.high[0])/2)
+            model.mount(1,'free',120)
+            model.mount(1,'cpu',120)
+            self.assertEqual(model.fan(1)['xyz'][2],z)
+            self.assertEqual(model.fan(1)['rotation'],[0,0,90])
+            self.assertTrue(model.fits(model.fan_box(1,120)))
+
     def test_cpu_free_position_rotation_and_migration(self):
         model=CaseGeometry.load('',LEGACY,SIZES)
         legacy=json.loads(model.dumps())

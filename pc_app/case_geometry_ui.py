@@ -5,19 +5,19 @@ import math
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF, QPixmap, QLinearGradient, QBrush
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QFormLayout,
-    QComboBox, QSpinBox, QLabel, QDialog, QDialogButtonBox, QCheckBox, QSizePolicy)
+    QComboBox, QSpinBox, QLabel, QDialog, QDialogButtonBox, QCheckBox, QSizePolicy, QPushButton)
 try:
     from .case_geometry import (PLANES, PLANE_LABELS, VIEW_LABELS, VIEW_DIRECTIONS,
                                 VIEW_AXES, FREE_MOUNTS, STRIP_LENGTH_MAX, STRIP_WIDTH,
                                 STRIP_THICKNESS, box_edges, depth, hull, project)
     from .case_layout import FIRST_SPATIAL
-    from .case_artwork import build_artwork, vertices, FACES
+    from .case_artwork import build_artwork, vertices, FACES, VINGA_ELEGANT_DIMENSIONS
 except ImportError:
     from case_geometry import (PLANES, PLANE_LABELS, VIEW_LABELS, VIEW_DIRECTIONS,
                                VIEW_AXES, FREE_MOUNTS, STRIP_LENGTH_MAX, STRIP_WIDTH,
                                 STRIP_THICKNESS, box_edges, depth, hull, project)
     from case_layout import FIRST_SPATIAL
-    from case_artwork import build_artwork, vertices, FACES
+    from case_artwork import build_artwork, vertices, FACES, VINGA_ELEGANT_DIMENSIONS
 
 # Material colors are stable across views; only the theme and face lighting vary.
 MATERIALS = {
@@ -146,7 +146,7 @@ class CaseProjectionCanvas(QWidget):
             a.setPen(Qt.PenStyle.NoPen)
             glass=QColor("#6988a5" if dark else "#97b3cb");glass.setAlpha(24)
             a.setBrush(glass);a.drawPolygon(self._outline(corners))
-            shell,hardware=build_artwork(model.dimensions,model.cpu_center(),cooler)
+            shell,hardware=build_artwork(model.dimensions,cooler)
             identity=((1,0,0),(0,1,0),(0,0,1))
             def part_depth(part):
                 return depth(self.mode,[(x+y)/2 for x,y in zip(part.low,part.high)])
@@ -554,13 +554,19 @@ class CasePlacementControls(QWidget):
 def edit_case_dimensions(owner):
     dialog=QDialog(owner);dialog.setWindowTitle("Розміри корпусу")
     layout=QVBoxLayout(dialog)
-    hint=QLabel("Введи реальні внутрішні розміри. Початкові 450 × 210 × 450 мм — умовний шаблон, не паспорт Vinga. Товщина вентиляторів на схемі 25 мм.")
+    hint=QLabel("Введи виміряні внутрішні розміри. Шаблон Vinga Elegant використовує паспортні зовнішні габарити, лише як орієнтир для пропорцій. Збережені координати зміняться тільки після підтвердження нових розмірів.")
     hint.setWordWrap(True);layout.addWidget(hint)
     form=QFormLayout();spins=[]
     for name,value in zip(("X · глибина","Y · ширина","Z · висота"),owner.physical_geometry.dimensions):
         spin=QSpinBox();spin.setRange(160,1000);spin.setSuffix(" мм");spin.setValue(value)
         form.addRow(name,spin);spins.append(spin)
     layout.addLayout(form)
+    preset=QPushButton("Vinga Elegant · 391 × 205 × 325 мм")
+    preset.setAccessibleName("Заповнити габарити Vinga Elegant")
+    preset.setToolTip("Паспортні зовнішні розміри: X=391, Y=205, Z=325 мм. Для точності заміни виміряними внутрішніми.")
+    def fill_preset():
+        for spin,value in zip(spins,VINGA_ELEGANT_DIMENSIONS):spin.setValue(value)
+    preset.clicked.connect(fill_preset);layout.addWidget(preset)
     snap=QCheckBox("Сітка 10 мм при перетягуванні");snap.setChecked(owner.snap_enabled)
     layout.addWidget(snap)
     buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel)

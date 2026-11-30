@@ -8,6 +8,11 @@ from __future__ import annotations
 import json
 import math
 
+try:
+    from .case_artwork import reference_cpu_center
+except ImportError:
+    from case_artwork import reference_cpu_center
+
 KEY = "caseGeometryV1"
 DEFAULT_DIMENSIONS = (450, 210, 450)
 PLANES = {"front": (0, 1), "rear": (0, -1), "top": (2, 1), "bottom": (2, -1),
@@ -200,8 +205,7 @@ class CaseGeometry:
         return tuple(pos)
 
     def cpu_center(self):
-        d,w,h=self.dimensions
-        return [min(100,d//2),w-6,min(205,h//2)]
+        return reference_cpu_center(self.dimensions)
 
     def mount(self,ch,plane,size):
         if plane not in PLANE_LABELS:raise ValueError("Invalid mount")

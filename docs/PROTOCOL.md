@@ -111,8 +111,15 @@ Bars that cannot fit are shown with a warning, not silently resized. There
 are still eight physical ARGB outputs, not additional virtual hardware.
 The 2.5D ring/bar effects are representative previews of the existing
 channel output, not a new per-pixel XYZ firmware mapping.
-The starting chassis dimensions (450 x 210 x 450 mm) and 25 mm fan thickness
-are illustrative; configure actual internal dimensions in the desktop UI.
+The original generic chassis template (450 x 210 x 450 mm) and 25 mm fan
+thickness are illustrative. The case dimensions dialog offers a Vinga Elegant
+preset of 391 x 205 x 325 mm (depth x width x height), based on published
+external dimensions; measure the interior for accurate placement. The preset
+only fills the dialog: it changes geometry after confirmation, never on load.
+The reference mATX PCB remains 244 x 244 mm and is anchored near the upper
+rear mounting area, with CPU socket, RAM and GPU following the same origin.
+The nominal front/top PSU envelope is 86 x 150 x 140 mm; the position is
+illustrative, not verified against a measured chassis.
 
 Physical placements are stored locally as caseGeometryV1, separate from
 caseLayoutV1 (the existing firmware-compatible XY effect geometry).
