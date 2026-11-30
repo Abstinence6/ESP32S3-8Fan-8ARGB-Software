@@ -89,7 +89,7 @@ def probe_ota(ip: str, *, request=_request) -> tuple[str, str, int]:
     return nonce, target, limit
 
 
-def perform(ip: str, key: str, path: str | None, *, request=_request) -> str:
+def perform(ip: str, key: str, path: str | None, *, request=_request, expected_sha256=None) -> str:
     ip = address(ip)
     secret = key_bytes(key)
     nonce, target, limit = probe_ota(ip, request=request)
@@ -98,6 +98,8 @@ def perform(ip: str, key: str, path: str | None, *, request=_request) -> str:
     else:
         operation = "upload"
         data, digest = inspect_ota(path, target)
+        if expected_sha256 is not None and digest!=expected_sha256:
+            raise ValueError("OTA BIN змінився після перевірки GitHub SHA-256")
         if len(data) > limit:
             raise ValueError("Образ не поміщається в OTA-слот")
     mac = signature(secret, nonce, operation, target, len(data), digest)

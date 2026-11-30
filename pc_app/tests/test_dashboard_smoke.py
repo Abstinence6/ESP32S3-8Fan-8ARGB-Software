@@ -2167,7 +2167,7 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertIn("заблоковано", panel.status.text())
         self.window.port = None
 
-    def test_github_update_panel_does_not_auto_flash(self):
+    def test_github_update_panel_requires_explicit_update_action(self):
         shell = self.window.dashboard
         panel = shell.maintenance_panel.github_updates
         self.assertIn("GitHub", panel.title())
@@ -2179,6 +2179,12 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertFalse(panel.page_button.isEnabled())
         self.assertFalse(panel.ota_download.isEnabled())
         self.assertFalse(shell.maintenance_panel.firmware_path)
+        self.assertEqual(panel.latest_ota_button.text(),"Оновити OTA")
+        self.assertEqual(panel.latest_usb_button.text(),"Оновити USB")
+        from unittest.mock import patch
+        with patch.object(shell.maintenance_panel,"_latest_preflight",side_effect=ValueError("not ready")), patch("maintenance_ui.LatestApplicationWorker") as worker:
+            shell.maintenance_panel.start_latest("usb")
+            worker.assert_not_called()
 
     def test_windows_sensor_helper_and_poll_interval_use_all_sources(self):
         from unittest.mock import patch
@@ -2642,7 +2648,13 @@ class DashboardSmokeTests(unittest.TestCase):
         with patch.object(self.window,"send") as send:
             self.window.resize(1920,1080)
             self.app.processEvents()
-            self.assertEqual(panel._cards_layout.direction(),QBoxLayout.Direction.LeftToRight)
+            self.assertIn("Оновлення ESP32",panel.github_updates.title())
+            self.assertTrue(panel.github_updates.latest_usb_button.isVisible())
+            self.assertTrue(panel.github_updates.latest_ota_button.isVisible())
+            self.assertFalse(panel.usb_card.isVisible())
+            panel.advanced.setChecked(True)
+            self.app.processEvents()
+            self.assertTrue(panel.usb_card.isVisible())
             self.assertEqual(ota.port_label.text(),"8765")
             self.assertFalse(any(b.text()=="LAN…" for b in panel.findChildren(QPushButton)))
             actions=(ota.pair_button,ota.disable_button,ota.probe_button,
@@ -3408,6 +3420,22 @@ class DashboardSmokeTests(unittest.TestCase):
             settings.handle_line("LAN READY=1 ENABLED=1 AUTH=0 API=2 ACTIVE=0 IP=192.168.1.9 PORT=8766")
             self.assertEqual(settings.ip.text(),"192.168.1.9")
             self.assertIn("без ключа",settings.status.text())
+
+    def test_latest_firmware_worker_checks_version_before_verified_download(self):
+        from unittest.mock import patch
+        from github_updates import Release
+        from github_update_ui import LatestApplicationWorker
+        release=Release("v2.0.0","",{})
+        results=[]
+        for current,expected in (("v2.0.0",False),("v2.0.1",False),("v1.0.0",True),("development",False)):
+            worker=LatestApplicationWorker(current,"temp/firmware.bin")
+            worker.outcome.connect(lambda *args:results.append(args))
+            with patch("github_update_ui.latest_release",return_value=release),patch("github_update_ui.download_release",return_value=("verified-sha",2048)) as download:
+                worker.run()
+                if expected:download.assert_called_once_with(release,"firmware","temp/firmware.bin",application=True)
+                else:download.assert_not_called()
+        self.assertEqual(results[2][2:],("verified-sha",2048))
+        self.assertTrue(results[-1][1])
 
     def test_ota_status_is_logged_in_embedded_panel(self):
         from unittest.mock import patch

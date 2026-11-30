@@ -3,25 +3,34 @@ from __future__ import annotations
 import os
 import time
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (
     QFileDialog, QGroupBox, QHBoxLayout, QLabel,
-    QMessageBox, QProgressBar, QPushButton, QVBoxLayout, QSizePolicy, QBoxLayout,
+    QMessageBox, QProgressBar, QPushButton, QVBoxLayout, QSizePolicy, QWidget, QCheckBox,
 )
 
 try:
     from .config_backup import to_json, from_json, restore_settings
     from .firmware_update import inspect_flash_image, flash_firmware, flash_preflight
     from .serial_owner import SerialProxyClient
-    from .github_update_ui import GitHubUpdatePanel
+    from .github_update_ui import GitHubUpdatePanel, LatestApplicationWorker
     from .lan_ota_ui import OtaDialog
+    from .github_updates import FIRMWARE_TARGET, stable_version, update_status
+    from .lan_ota import address
+    from .ota_credentials import SETTING, unprotect
+
 except ImportError:
     from config_backup import to_json, from_json, restore_settings
     from firmware_update import inspect_flash_image, flash_firmware, flash_preflight
     from serial_owner import SerialProxyClient
-    from github_update_ui import GitHubUpdatePanel
+    from github_update_ui import GitHubUpdatePanel, LatestApplicationWorker
     from lan_ota_ui import OtaDialog
+    from github_updates import FIRMWARE_TARGET, stable_version, update_status
+    from lan_ota import address
+    from ota_credentials import SETTING, unprotect
+
 
 
 class FlashWorker(QThread):
@@ -54,65 +63,178 @@ class MaintenancePanel(QGroupBox):
         self.worker = None
         self.firmware_path = ""
         self.selected_sha256 = ""
+        self.device_release=""
+        self.ota_target=""
+        self.ota_ready=self.ota_enabled=False
+        self.ota_ip=""
+        self._auto_context=None
+        self._auto_result=None
+        self._expected_version=None
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0,0,0,0)
         layout.setSpacing(12)
         self.github_updates = GitHubUpdatePanel(self)
         self.github_updates.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
-        self._cards_layout = QBoxLayout(QBoxLayout.Direction.TopToBottom)
-        self._cards_layout.setSpacing(12)
-        self._cards_layout.addWidget(self.github_updates,1)
-        self.usb_card = usb = QGroupBox("USB · прошивка ESP32-S3")
-        usb_layout = QVBoxLayout(usb)
-        self.ota_card = ota = QGroupBox("OTA через Wi-Fi")
-        ota_layout = QVBoxLayout(ota)
-        flash_row = QHBoxLayout()
-        choose = QPushButton("Вибрати BIN…")
-        choose.clicked.connect(self.choose_firmware)
-        flash_row.addWidget(choose)
-        self.status = QLabel("Прошивка не вибрана")
-        self.status.setWordWrap(True)
-        self.status.setMinimumWidth(0)
-        flash_row.addWidget(self.status, 1)
-        usb_layout.addLayout(flash_row)
-        self.flash_button = QPushButton("Прошити ESP32 через USB")
+        layout.addWidget(self.github_updates)
+        unified=self.github_updates.layout()
+        self.status=QLabel("Обери спосіб оновлення; BIN буде завантажено автоматично.")
+        self.status.setWordWrap(True);self.status.setMinimumWidth(0)
+        unified.addWidget(self.status)
+        self.progress=QProgressBar();self.progress.setVisible(False)
+        unified.addWidget(self.progress)
+        self.ota_active_offset=None;self.ota_supported=False
+        self.ota_dialog=OtaDialog(self,embedded=True)
+        unified.addWidget(self.ota_dialog)
+        self.advanced=QCheckBox("Додатково: локальні BIN, відновлення та відкат")
+        unified.addWidget(self.advanced)
+        self.usb_card=QWidget()
+        usb_layout=QVBoxLayout(self.usb_card);usb_layout.setContentsMargins(0,0,0,0)
+        row=QHBoxLayout()
+        choose=QPushButton("Вибрати локальний BIN…");choose.clicked.connect(self.choose_firmware)
+        row.addWidget(choose)
+        self.flash_button=QPushButton("Прошити локальний BIN через USB")
         self.flash_button.clicked.connect(self.flash)
-        self.flash_button.setProperty("role","primary")
-        self.flash_button.setToolTip("Перед записом перевір живлення вентиляторів. FULL BIN стирає NVS.")
-        usb_layout.addWidget(self.flash_button)
-        self.progress = QProgressBar()
-        self.progress.setVisible(False)
-        self.ota_active_offset = None
-        self.ota_supported = False
-        self.ota_dialog = OtaDialog(self, embedded=True)
-        ota_layout.addWidget(self.ota_dialog)
-        usb_layout.addWidget(self.progress)
-        info = QLabel("FULL BIN скидає NVS. Перед записом забезпеч незалежне охолодження ПК.")
-        info.setWordWrap(True)
-        info.setProperty("role", "minor")
-        usb_layout.addWidget(info)
-        self._cards_layout.addWidget(usb,1)
-        layout.addLayout(self._cards_layout)
-        layout.addWidget(ota)
-        self._arrange_cards()
+        row.addWidget(self.flash_button);usb_layout.addLayout(row)
+        info=QLabel("FULL BIN — лише відновлення: запис з 0x0 скидає NVS. Автоматичне оновлення використовує application BIN.")
+        info.setWordWrap(True);info.setProperty("role","minor")
+        usb_layout.addWidget(info);unified.addWidget(self.usb_card)
+        self.advanced.toggled.connect(self._set_advanced)
+        self._set_advanced(False)
+        self.github_updates._update_buttons()
 
-    def _arrange_cards(self):
-        required = 2 * max(self.github_updates.minimumSizeHint().width(),
-                           self.usb_card.minimumSizeHint().width()) + self._cards_layout.spacing()
-        direction = (QBoxLayout.Direction.LeftToRight if self.width() >= required
-                     else QBoxLayout.Direction.TopToBottom)
-        if self._cards_layout.direction() != direction:
-            self._cards_layout.setDirection(direction)
-            self.updateGeometry()
+    def _set_advanced(self,visible):
+        self.usb_card.setVisible(visible)
+        self.github_updates.set_advanced(visible)
+        self.ota_dialog.set_advanced(visible)
 
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self._arrange_cards()
+    def busy(self):
+        release=getattr(getattr(self,"github_updates",None),"worker",None)
+        ota=getattr(self,"ota_dialog",None)
+        return bool(self._auto_context is not None or (ota is not None and ota._pending is not None)
+                    or any(w is not None and w.isRunning() for w in (self.worker,release)))
 
-    def showEvent(self, event):
-        super().showEvent(event)
-        self._arrange_cards()
+    def clear_device(self):
+        self.device_release=""
+        self.ota_target="";self.ota_ip=""
+        self.ota_ready=self.ota_enabled=False
+        self.ota_active_offset=None;self.ota_supported=False
+
+    def set_device_version(self,fields):
+        self.device_release=str(fields.get("RELEASE",""))
+        if self._expected_version and stable_version(self.device_release):
+            expected=self._expected_version
+            if stable_version(expected)==stable_version(self.device_release):
+                self.status.setText(f"Оновлення підтверджено: ESP32 {self.device_release}")
+                self._expected_version=None
+            else:
+                self.status.setText(f"Очікувалась {expected}, ESP32 повідомив {self.device_release}; оновлення не підтверджено")
+        if self.github_updates.release and not self.busy():
+            self.github_updates._checked(self.github_updates.release,"")
+
+    def _latest_preflight(self,method):
+        port=self.controller.port
+        if not port or stable_version(self.device_release) is None:
+            raise ValueError("Підключи ESP32 і дочекайся VERSION")
+        if self.ota_target!=FIRMWARE_TARGET or not self.ota_supported or not self.ota_ready:
+            raise ValueError("Не підтверджено сумісний N16R8 Prototype R2 та його OTA-розмітку")
+        state=str(getattr(self.controller.dashboard,"current_pc_state","unknown"))
+        if state=="on":raise ValueError("ПК увімкнений: перепрошивання заборонено")
+        if method=="usb":
+            if getattr(port,"is_lan",False):raise ValueError("Для USB потрібен COM-порт")
+            flash_preflight(state,is_proxy=isinstance(port,SerialProxyClient))
+            if self.ota_active_offset!=0x10000:
+                raise ValueError("USB application дозволено лише при підтвердженому активному 0x10000. Використай OTA; FULL — окреме відновлення.")
+            com=str(getattr(port,"port",None) or self.controller.port_box.currentData())
+            if not com or com=="None" or com=="LAN":raise ValueError("Не визначено COM")
+            return com
+        if method=="ota":
+            ip=address(self.ota_dialog.ip.text())
+            if not self.ota_enabled or ip!=self.ota_ip:
+                raise ValueError("Підготуй OTA та підтвердь IP поточного ESP32")
+            unprotect(str(self.controller.settings.value(SETTING,"")))
+            return ip
+        raise ValueError("Невідомий спосіб оновлення")
+
+    def start_latest(self,method):
+        if self.busy():return
+        try:destination=self._latest_preflight(method)
+        except (OSError,ValueError) as exc:
+            self.status.setText("Оновлення заблоковано: "+str(exc));return
+        if QMessageBox.warning(self,"Оновлення ESP32",
+                "Автоматично завантажити останній стабільний application BIN і прошити через "+method.upper()+"? "
+                "Підтвердь, що ПК вимкнено або контролер ізольований, fail-ON вентиляторів перевірено, PWR_SW ізольовано. "
+                "NVS зберігається; ESP32 перезапуститься.",
+                QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No)!=QMessageBox.StandardButton.Yes:return
+        try:directory=TemporaryDirectory(prefix="fanargb-update-")
+        except OSError as exc:self.status.setText(str(exc));return
+        path=str(Path(directory.name)/"firmware.bin")
+        self._auto_context=dict(method=method,destination=destination,port=self.controller.port,
+                                release=self.device_release,directory=directory,path=path)
+        self._auto_result=None
+        self.usb_card.setEnabled(False);self.ota_dialog.setEnabled(False);self.advanced.setEnabled(False)
+        self.progress.setRange(0,0);self.progress.show()
+        self.status.setText("GitHub: перевірка останньої версії та SHA-256…")
+        self.github_updates.worker=LatestApplicationWorker(self.device_release,path,self.github_updates)
+        self.github_updates.worker.outcome.connect(self._store_latest_result)
+        self.github_updates.worker.finished.connect(self._latest_download_finished)
+        self.github_updates._update_buttons()
+        self.github_updates.worker.start()
+
+    def _store_latest_result(self,release,error,digest,size):
+        self._auto_result=(release,error,digest,size)
+
+    def _latest_download_finished(self):
+        ctx=self._auto_context
+        if not ctx:return
+        release,error,digest,size=self._auto_result or (None,"Завантаження не підтверджено","",0)
+        if error or release is None:
+            self._end_latest("GitHub: "+(error or "Немає релізу"));return
+        self.github_updates.release=release
+        self.github_updates._checked(release,"")
+        if not digest:
+            self._end_latest("Оновлення не потрібне: "+release.tag);return
+        try:
+            if self.controller.port is not ctx["port"] or self.device_release!=ctx["release"]:
+                raise ValueError("Підключення або версія ESP32 змінилися під час завантаження")
+            if self._latest_preflight(ctx["method"])!=ctx["destination"]:
+                raise ValueError("Ціль оновлення змінилася")
+            actual,length,offset=inspect_flash_image(ctx["path"])
+            if actual!=digest or length!=size or offset!="0x10000":
+                raise ValueError("Application BIN не збігається з перевіреним GitHub образом")
+        except (OSError,ValueError) as exc:
+            self._end_latest("Оновлення заблоковано: "+str(exc));return
+        ctx["tag"]=release.tag
+        self.firmware_path=ctx["path"];self.selected_sha256=digest
+        self.ota_dialog.path=ctx["path"];self.ota_dialog.file.setText("Перевірений "+release.tag)
+        self.status.setText("Перевірено "+release.tag+" · запис "+ctx["method"].upper()+"…")
+        # The existing USB/OTA implementations recheck the safety preflight.
+        # The already confirmed single action may proceed without a second dialog.
+        started=(self.flash() if ctx["method"]=="usb" else
+                 self.ota_dialog.start(False,confirmed=True,expected_sha256=digest))
+        if not started:self._end_latest("Запис не розпочато: перевір стан ПК та підключення")
+        elif self.worker is not None:self.worker.finished.connect(self.github_updates._update_buttons)
+
+    def _end_latest(self,message):
+        ctx=self._auto_context
+        self._auto_context=None;self._auto_result=None
+        if ctx:
+            if self.firmware_path==ctx["path"]:self.firmware_path="";self.selected_sha256=""
+            if self.ota_dialog.path==ctx["path"]:
+                self.ota_dialog.path="";self.ota_dialog.file.setText("OTA BIN не вибрано")
+            ctx["directory"].cleanup()
+        self.progress.hide();self.usb_card.setEnabled(True);self.ota_dialog.setEnabled(True);self.advanced.setEnabled(True)
+        self.status.setText(message);self.controller.log("Оновлення ESP32: "+message)
+        self.github_updates._update_buttons()
+
+    def _latest_written(self,success,message):
+        ctx=self._auto_context
+        if not ctx:return
+        if success:
+            self._expected_version=ctx["tag"]
+            message=f"Образ {ctx['tag']} записано; після перезапуску підключи ESP32 для перевірки VERSION."
+        self._end_latest(message)
 
     def open_ota(self) -> None:
         self.ota_dialog.choose_current()
@@ -126,6 +248,10 @@ class MaintenancePanel(QGroupBox):
     def handle_ota_line(self, line: str) -> None:
         if line.startswith("OTA "):
             fields = dict(x.split("=", 1) for x in line.split() if "=" in x)
+            self.ota_target=fields.get("TARGET","")
+            self.ota_ready=fields.get("READY")=="1"
+            self.ota_enabled=fields.get("ENABLED")=="1"
+            self.ota_ip=fields.get("IP","")
             try:
                 self.ota_active_offset = int(fields["ACTIVE"])
             except (KeyError, ValueError):
@@ -224,12 +350,14 @@ class MaintenancePanel(QGroupBox):
             self.controller.log("Прошивання: " + str(exc))
             return
 
-        port = str(self.controller.port_box.currentData())
+        port = str(getattr(self.controller.port,"port",None) or self.controller.port_box.currentData())
         if not port or port == "None":
             self.status.setText("Не визначено COM-порт")
             return
-        # "Прошити" is the sole explicit action; no modal STEND, checkbox
-        # or second confirmation after image/hash/preflight validation.
+        if offset=="0x0" and QMessageBox.warning(self,"FULL BIN · NVS RESET",
+                "Повний образ скине GPIO, Wi-Fi, профілі та інші налаштування NVS. Записати?",
+                QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No)!=QMessageBox.StandardButton.Yes:return
         if state != "off":
             self.controller.log(
                 "Прошивання: стан ПК не підтверджено OFF; "
@@ -245,11 +373,16 @@ class MaintenancePanel(QGroupBox):
         )
         self.worker = FlashWorker(port, self.firmware_path, actual_digest, self)
         self.worker.outcome.connect(self._finished)
+        self.worker.finished.connect(self.github_updates._update_buttons)
         self.worker.start()
+        self.github_updates._update_buttons()
+        return True
 
     def _finished(self, success: bool, message: str) -> None:
         self.progress.setVisible(False)
         self.flash_button.setEnabled(True)
+        if self._auto_context is not None:
+            self._latest_written(success,message);return
         self.status.setText(message)
         self.controller.log(
             ("ESP32-S3: " if success else "Помилка ESP32-S3: ") + message

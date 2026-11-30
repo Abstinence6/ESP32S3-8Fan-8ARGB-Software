@@ -1101,8 +1101,7 @@ class FanArgbWindow(QMainWindow):
         self.connect_button.setText("Підключити")
         self.reset_curve_feedback()
         self.dashboard.set_connected(False)
-        self.dashboard.maintenance_panel.ota_active_offset = None
-        self.dashboard.maintenance_panel.ota_supported = False
+        self.dashboard.maintenance_panel.clear_device()
         self.fault_gate.reset()
         self.tach_monitor.reset()
         self._update_tray_tooltip()
@@ -1329,6 +1328,7 @@ class FanArgbWindow(QMainWindow):
                 dc_ready = {"0": False, "1": True}.get(fields.get("DC_READY", ""))
                 self.dashboard.note_esp_response(dc_ready)
                 maintenance = self.dashboard.maintenance_panel
+                maintenance.set_device_version(fields)
                 maintenance.ota_supported = fields.get("OTA_LAN") == "1"
                 maintenance.ota_active_offset = None
                 if maintenance.ota_supported:
@@ -2918,7 +2918,7 @@ class FanArgbWindow(QMainWindow):
         maintenance = self.dashboard.maintenance_panel
         worker = getattr(maintenance, "worker", None)
         release_worker = maintenance.github_updates.worker
-        if (maintenance.ota_dialog._pending is not None
+        if (maintenance.busy()
                 or any(w is not None and w.isRunning() for w in (worker, release_worker))):
             QMessageBox.warning(
                 self, "ESP32-S3",

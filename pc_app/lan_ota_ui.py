@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 from PySide6.QtCore import QSettings, QThread, QTimer, Signal, Qt
 from PySide6.QtWidgets import (
     QDialog, QDialogButtonBox, QFormLayout, QLabel, QLineEdit, QPushButton,
-    QMessageBox, QFileDialog, QHBoxLayout, QVBoxLayout, QGridLayout,
+    QMessageBox, QFileDialog, QHBoxLayout, QVBoxLayout, QGridLayout, QWidget,
 )
 try:
     from .lan_ota import PORT, address, perform, probe_ota, inspect_ota
@@ -23,13 +23,15 @@ except ImportError:
 class OtaWorker(QThread):
     outcome = Signal(bool, str)
 
-    def __init__(self, ip, key, path, parent=None):
+    def __init__(self, ip, key, path, parent=None, *, expected_sha256=None):
         super().__init__(parent)
         self.ip, self.key, self.path = ip, key, path
+        self.expected_sha256=expected_sha256
 
     def run(self):
         try:
-            result = perform(self.ip, self.key, self.path)
+            result = (perform(self.ip,self.key,self.path,expected_sha256=self.expected_sha256)
+                      if self.expected_sha256 is not None else perform(self.ip,self.key,self.path))
         except Exception as exc:
             self.outcome.emit(False, str(exc))
         else:
@@ -107,12 +109,13 @@ class OtaDialog(QDialog):
         self.file = QLabel("OTA BIN не вибрано")
         self.file.setWordWrap(True)
         self.file.setMinimumWidth(0)
-        file_row = QHBoxLayout()
+        self.file_controls=QWidget()
+        file_row=QHBoxLayout(self.file_controls);file_row.setContentsMargins(0,0,0,0)
         self.choose_button = QPushButton("Вибрати application BIN…")
         self.choose_button.clicked.connect(self.choose)
         file_row.addWidget(self.choose_button)
         file_row.addWidget(self.file, 1)
-        layout.addLayout(file_row)
+        layout.addWidget(self.file_controls)
 
         self.action_row = ActionFlowLayout(spacing=8)
         self.pair_button = QPushButton("Підготувати OTA через USB")
@@ -145,6 +148,11 @@ class OtaDialog(QDialog):
             self.resize(640, self.sizeHint().height())
         self.choose_current()
 
+    def set_advanced(self,visible):
+        self.file_controls.setVisible(visible)
+        for button in (self.probe_button,self.download_button,self.rollback,self.upload,self.disable_button):
+            button.setVisible(visible)
+
     def choose_current(self):
         port = self.controller.port
         if port and getattr(port, "is_lan", False):
@@ -171,7 +179,9 @@ class OtaDialog(QDialog):
             button.setEnabled(False)
         self.panel.worker = OtaPrepareWorker(ip, destination, self.panel)
         self.panel.worker.outcome.connect(self._prepared)
+        self.panel.worker.finished.connect(self.panel.github_updates._update_buttons)
         self.panel.worker.start()
+        self.panel.github_updates._update_buttons()
 
     def _prepared(self, ok, message, path):
         for button in (self.probe_button, self.download_button, self.upload, self.rollback, self.pair_button, self.disable_button, self.panel.flash_button):
@@ -200,6 +210,7 @@ class OtaDialog(QDialog):
             self._pair_timer.start(5000)
         else:
             self._pair_timer.stop()
+        self.panel.github_updates._update_buttons()
 
     def _pair_timeout(self):
         self._pending = None
@@ -280,7 +291,7 @@ class OtaDialog(QDialog):
             self.path = path
             self.file.setText(path)
 
-    def start(self, rollback: bool):
+    def start(self, rollback: bool, *, confirmed=False, expected_sha256=None):
         if self._pending is not None or any(w is not None and w.isRunning()
                 for w in (self.panel.worker, self.panel.github_updates.worker)):
             return
@@ -292,12 +303,13 @@ class OtaDialog(QDialog):
         except ValueError as exc:
             self.status.setText(str(exc))
             return
-        if QMessageBox.warning(
+        if not confirmed and QMessageBox.warning(
             self, "Безпечне OTA",
             "Підтвердь, що ПК вимкнено або тестується ізольований контролер, "
             "живлення та fail-ON вентиляторів незалежно перевірено, PWR_SW ізольовано. "
             "ESP32 перезавантажиться. NVS не стирається. Продовжити?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
         ) != QMessageBox.StandardButton.Yes:
             return
         self.controller.settings.setValue("otaLanIp", ip)
@@ -305,9 +317,14 @@ class OtaDialog(QDialog):
                        self.probe_button, self.download_button, self.panel.flash_button):
             button.setEnabled(False)
         self.status.setText("OTA: перевірка і передавання…")
-        self.panel.worker = OtaWorker(ip, key, None if rollback else self.path, self.panel)
+        args=(ip,key,None if rollback else self.path,self.panel)
+        self.panel.worker=(OtaWorker(*args,expected_sha256=expected_sha256)
+                           if expected_sha256 is not None else OtaWorker(*args))
         self.panel.worker.outcome.connect(self._ota_finished)
+        self.panel.worker.finished.connect(self.panel.github_updates._update_buttons)
         self.panel.worker.start()
+        self.panel.github_updates._update_buttons()
+        return True
 
     def _ota_finished(self, ok, message):
         for button in (self.upload, self.rollback, self.pair_button, self.disable_button,
@@ -315,6 +332,7 @@ class OtaDialog(QDialog):
             button.setEnabled(True)
         self.status.setText(message)
         self.controller.log("OTA: " + message)
+        if self.panel._auto_context is not None:self.panel._latest_written(ok,message)
 
     def reject(self):
         if self.panel.worker is not None and self.panel.worker.isRunning():

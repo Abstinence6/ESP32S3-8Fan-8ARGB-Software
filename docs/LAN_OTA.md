@@ -63,3 +63,7 @@ Once OTA has selected app1, blindly writing an application to USB address
 0x10000 is not a reliable update. The Windows USB path blocks application-only
 writes when the active slot of an OTA-capable connected device is unknown or
 not at 0x10000. Prefer OTA or full USB recovery with NVS reset after backups.
+
+
+## Unified latest-release update
+The Firmware tab now exposes **Check updates / Update OTA / Update USB** in one workspace. Check is read-only. Either update button requires one explicit maintenance confirmation; it resolves the latest stable release and validates the complete release manifest and image SHA-256, then writes the application BIN without a save-file dialog. The already installed or newer stable version is not rewritten. Unknown versions, unknown/mismatched board target, changed connection, known PC ON, missing OTA credentials or unconfirmed active USB slot block the automatic operation. USB application writes are still restricted to the confirmed active 0x10000 partition; if OTA moved the active app to app1 use OTA, or deliberately select manual FULL recovery (NVS reset). There is no automatic fallback to FULL, downgrade, background flashing, or claim that transfer acknowledgement proves a successful boot. Reconnect after reboot to confirm the reported version. Pairing, rollback, manual BIN selection and optional archive downloads remain available in the expanded advanced section. No firmware-side safety interlock is changed.

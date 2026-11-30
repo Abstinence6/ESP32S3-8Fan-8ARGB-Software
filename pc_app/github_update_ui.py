@@ -11,11 +11,11 @@ from PySide6.QtWidgets import (
 
 try:
     from .github_updates import (
-        PACKAGES, Release, download_release, latest_release,
+        PACKAGES, Release, download_release, latest_release, update_status,
     )
 except ImportError:
     from github_updates import (
-        PACKAGES, Release, download_release, latest_release,
+        PACKAGES, Release, download_release, latest_release, update_status,
     )
 
 
@@ -29,6 +29,29 @@ class ReleaseCheckWorker(QThread):
             self.outcome.emit(None, str(exc))
         else:
             self.outcome.emit(release, "")
+
+
+class LatestApplicationWorker(QThread):
+    """Resolve one stable release and extract a verified application, never FULL."""
+    outcome=Signal(object,str,str,int)
+
+    def __init__(self,current,destination,parent=None):
+        super().__init__(parent)
+        self.current=current;self.destination=destination
+
+    def run(self):
+        try:
+            release=latest_release(component="firmware")
+            state=update_status(self.current,release.tag)
+            if state in ("current","installed_newer"):
+                self.outcome.emit(release,"","",0)
+                return
+            if state!="newer":
+                raise ValueError("Версію ESP32 не підтверджено; автоматичний запис заборонено")
+            digest,size=download_release(release,"firmware",self.destination,application=True)
+            self.outcome.emit(release,"",digest,size)
+        except (OSError,ValueError,TypeError,KeyError) as exc:
+            self.outcome.emit(None,str(exc),"",0)
 
 
 class ReleaseDownloadWorker(QThread):
@@ -60,7 +83,7 @@ except ImportError:
 
 class GitHubUpdatePanel(QGroupBox):
     def __init__(self, maintenance):
-        super().__init__("GitHub Releases")
+        super().__init__("Оновлення ESP32 · GitHub Releases")
         self.maintenance = maintenance
         self.release: Release | None = None
         self.worker: QThread | None = None
@@ -74,6 +97,13 @@ class GitHubUpdatePanel(QGroupBox):
         self.check_button.setProperty("role","primary")
         self.check_button.clicked.connect(self.check)
         buttons.addWidget(self.check_button)
+        self.latest_ota_button=QPushButton("Оновити OTA")
+        self.latest_ota_button.setProperty("role","primary")
+        self.latest_ota_button.clicked.connect(lambda:self.maintenance.start_latest("ota"))
+        buttons.addWidget(self.latest_ota_button)
+        self.latest_usb_button=QPushButton("Оновити USB")
+        self.latest_usb_button.clicked.connect(lambda:self.maintenance.start_latest("usb"))
+        buttons.addWidget(self.latest_usb_button)
         self.firmware_button = QPushButton("FULL BIN…")
         self.firmware_button.clicked.connect(lambda: self.download("firmware"))
         buttons.addWidget(self.firmware_button)
@@ -89,15 +119,21 @@ class GitHubUpdatePanel(QGroupBox):
         self._update_buttons()
 
     def _update_buttons(self) -> None:
-        idle = self.worker is None or not self.worker.isRunning()
+        idle = not self.maintenance.busy()
         self.check_button.setEnabled(idle)
+        self.latest_ota_button.setEnabled(idle)
+        self.latest_usb_button.setEnabled(idle)
         ready = idle and self.release is not None
         self.firmware_button.setEnabled(ready)
         self.ota_download.setEnabled(ready)
         self.page_button.setEnabled(ready)
 
+    def set_advanced(self,visible):
+        for button in (self.firmware_button,self.ota_download,self.page_button):
+            button.setVisible(visible)
+
     def check(self) -> None:
-        if self.worker is not None and self.worker.isRunning():
+        if self.maintenance.busy():
             return
         self.release = None
         self.status.setText("Перевіряю стабільний реліз на GitHub…")
@@ -112,7 +148,10 @@ class GitHubUpdatePanel(QGroupBox):
             self.status.setText("GitHub: " + (error or "Некоректний реліз"))
             return
         self.release = release
-        self.status.setText(f"GitHub: {release.tag} · обери BIN")
+        current=self.maintenance.device_release
+        state=update_status(current,release.tag)
+        detail={"newer":"доступне оновлення","current":"актуальна версія","installed_newer":"встановлена новіша версія","unknown":"підключи ESP32 для визначення версії"}.get(state,"некоректна версія")
+        self.status.setText(f"ESP32: {current or 'невідомо'} · GitHub: {release.tag} · {detail}")
         self._update_buttons()
 
     def open_release_page(self) -> None:
@@ -120,7 +159,7 @@ class GitHubUpdatePanel(QGroupBox):
             QDesktopServices.openUrl(QUrl(self.release.page))
 
     def download(self, component: str) -> None:
-        if component not in ("firmware", "ota") or self.release is None or self.worker is not None and self.worker.isRunning():
+        if component not in ("firmware", "ota") or self.release is None or self.maintenance.busy():
             return
         package = "firmware" if component == "ota" else component
         name, filename = PACKAGES[package]
