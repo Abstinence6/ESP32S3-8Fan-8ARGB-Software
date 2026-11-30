@@ -1,6 +1,6 @@
 """A native, height-for-width action row, wrapping only when space runs out."""
 from PySide6.QtCore import QRect, QSize, Qt
-from PySide6.QtWidgets import QLayout, QWidget, QBoxLayout, QSizePolicy
+from PySide6.QtWidgets import QLayout, QWidget, QBoxLayout, QSizePolicy, QGridLayout
 
 
 class ActionFlowLayout(QLayout):
@@ -99,6 +99,44 @@ class ResponsiveCardPair(QWidget):
         if direction != self.row.direction():
             self.row.setDirection(direction)
             self.updateGeometry()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.arrange()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.arrange()
+
+
+class ResponsiveCardGrid(QWidget):
+    """Equal-width v57 columns; collapse to a single column if necessary."""
+
+    def __init__(self, cards, parent=None, *, spacing=12):
+        super().__init__(parent)
+        self.cards = tuple(cards)
+        self.grid = QGridLayout(self)
+        self.grid.setContentsMargins(0, 0, 0, 0)
+        self.grid.setSpacing(spacing)
+        self.columns = 0
+        for card in self.cards:
+            card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.arrange()
+
+    def arrange(self):
+        required = max(760, 2 * max(card.minimumSizeHint().width() for card in self.cards) +
+                       self.grid.spacing())
+        columns = 2 if self.width() >= required else 1
+        if columns == self.columns:
+            return
+        self.columns = columns
+        for card in self.cards:
+            self.grid.removeWidget(card)
+        for i, card in enumerate(self.cards):
+            self.grid.addWidget(card, i // columns, i % columns)
+        self.grid.setColumnStretch(0, 1)
+        self.grid.setColumnStretch(1, 1 if columns == 2 else 0)
+        self.updateGeometry()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

@@ -20,7 +20,9 @@ class SensorCharts(QWidget):
         self._filter = ""
         root = QVBoxLayout(self)
         root.setContentsMargins(6, 6, 6, 6)
+        root.setSpacing(12)
         controls = QHBoxLayout()
+        controls.setSpacing(10)
         self.unit = QComboBox()
         self.unit.addItem("Температура · °C", "°C")
         controls.addWidget(self.unit)
@@ -36,7 +38,7 @@ class SensorCharts(QWidget):
         controls.addWidget(self.window)
         root.addLayout(controls)
         self.plot = pg.PlotWidget()
-        self.plot.setMinimumHeight(175)
+        self.plot.setMinimumHeight(260)
         palette = self.palette()
         self.plot.setBackground(palette.color(QPalette.ColorRole.Base))
         for axis in ("left", "bottom"):
@@ -49,6 +51,7 @@ class SensorCharts(QWidget):
                                     symbolBrush="#69b4ff")
         root.addWidget(self.plot)
         self.status = QLabel("Очікуємо реальні показання NWinfo…")
+        self.status.setProperty("role","minor")
         self.status.setWordWrap(True)
         root.addWidget(self.status)
         self.unit.currentIndexChanged.connect(self._populate_sensors)

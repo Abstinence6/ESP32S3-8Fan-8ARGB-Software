@@ -37,7 +37,7 @@ from device_settings_ui import DeviceSettingsPanel
 from diagnostics_ui import DiagnosticPanel
 from diagnostics import FanHealth
 from sensor_manager_ui import SensorManagerPanel
-from responsive_layout import ResponsiveCardPair, ActionFlowLayout
+from responsive_layout import ResponsiveCardPair, ResponsiveCardGrid, ActionFlowLayout
 from game_sync_ui import GameSyncDialog
 from fan_animation import FanRotor
 from v28_widgets import FanChannelTile, LedRing
@@ -119,6 +119,12 @@ QGroupBox#maintenanceWorkspace { background: transparent; border: 0; margin: 0; 
 QFrame#settingsForm, QFrame#channelConfigCard {
     background: palette(base); border: 1px solid palette(mid); border-radius: 9px;
 }
+QFrame#networkDiagram { background: palette(button); border: 1px solid palette(mid); border-radius: 8px; }
+QFrame#networkDiagram QLabel { background: transparent; }
+QFrame#groupReading { background: transparent; border: 0; border-bottom: 1px solid palette(mid); }
+QTableWidget#applicationRuleTable { border-radius: 7px; }
+QTableWidget#applicationRuleTable QLineEdit, QTableWidget#applicationRuleTable QComboBox,
+QTableWidget#applicationRuleTable QSpinBox { padding: 4px 6px; }
 QFrame#channelConfigCard QScrollArea, QWidget#channelConfigTable {
     background-color: palette(base);
 }
@@ -228,6 +234,11 @@ _NAV_PATHS = {
     "usb": '<path d="M12 22V3m-3 3 3-3 3 3M12 14 6 8m0 0v-3m6 12 6-5m0 0V9"/><circle cx="6" cy="4" r="1.5"/><rect x="16" y="6" width="4" height="4"/>',
     "trash": '<path d="M4 6h16M9 6V3h6v3m-9 0 1 15h10l1-15M10 10v7m4-7v7"/>',
     "copy": '<rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V3H3v13h5"/>',
+    "arrow": '<path d="M3 12h17m-6-6 6 6-6 6"/>',
+    "home": '<path d="M3 10.5 12 3l9 7.5V21h-6v-7H9v7H3Z"/>',
+    "plus": '<path d="M12 5v14M5 12h14"/>',
+    "bolt": '<path d="m13 2-9 12h7l-1 8 10-12h-8Z"/>',
+    "sliders": '<path d="M5 3v18M12 3v18M19 3v18"/><path d="M2 8h6m1 8h6m1-7h6"/>',
 }
 
 def _nav_icon(key,color):
@@ -824,7 +835,17 @@ class DashboardShell(QWidget):
                 for index, icon in enumerate(icons):
                     tabs.setTabIcon(index, _nav_icon(icon, color))
             panel=self.device_settings
+            for diagram in (panel.wifi_diagram,panel.mqtt_diagram):
+                for label,key in diagram.icons:
+                    label.setPixmap(_nav_icon(key,color).pixmap(18,18))
+            app_panel=self.application_profiles_panel
             buttons=[
+                (self.case_layout.identify_button,"bolt"),
+                (self.fan_curve_numeric,"sliders"),(app_panel.add_button,"plus"),
+                (app_panel.simulate_button,"bolt"),(app_panel.save_button,"save"),
+                (panel.refresh_button,"refresh"),(panel.wifi_save,"save"),
+                (panel.wifi_disable,"off"),(panel.mqtt_save,"save"),
+                (panel.lan_settings_button,"link"),
                 (panel.channel_read_buttons["FAN"],"refresh"),(panel.channel_read_buttons["ARGB"],"refresh"),
                 (panel.channel_save_buttons["FAN"],"save"),(panel.channel_save_buttons["ARGB"],"save"),
                 (panel.argb_names_save,"save"),(panel.fan_pwm_refresh,"refresh"),(panel.fan_pwm_save,"save"),
@@ -1781,12 +1802,16 @@ class DashboardShell(QWidget):
         chart.setContentsMargins(0,0,0,0)
         chart.setSpacing(6)
         chart.addWidget(curve_box)
+        self.curve_footer = QHBoxLayout()
+        self.curve_footer.setSpacing(10)
         self.fan_curve_operating = _label("Робоча точка: —", "minor", True)
-        chart.addWidget(self.fan_curve_operating)
+        self.fan_curve_operating.setMinimumWidth(0)
+        self.curve_footer.addWidget(self.fan_curve_operating,1)
         self.fan_curve_numeric = QPushButton("Редагувати точки числами…")
         self.fan_curve_numeric.setToolTip("Змінює локальну чернетку; запис у ESP32 — окремою кнопкою.")
         self.fan_curve_numeric.clicked.connect(self.controller.edit_curve_numbers)
-        chart.addWidget(self.fan_curve_numeric, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.curve_footer.addWidget(self.fan_curve_numeric)
+        chart.addLayout(self.curve_footer)
         split.addWidget(self._fan_chart_column)
         split.addWidget(self.fan_control_panel)
         self.fan_control_panel.setMaximumWidth(16777215)
@@ -2440,11 +2465,10 @@ class DashboardShell(QWidget):
         network_actions.addWidget(self.controller.openrgb_reference_button)
         network_layout.addLayout(network_actions)
         network_layout.addStretch(1)
-        self.rgb_network_pair=ResponsiveCardPair(self.sdk_card,self.network_card)
-        openrgb_layout.addWidget(self.rgb_network_pair)
         self.game_sync_card=QGroupBox("Ігрова синхронізація")
         self.game_sync_layout=QVBoxLayout(self.game_sync_card)
-        openrgb_layout.addWidget(self.game_sync_card)
+        self.rgb_network_grid=ResponsiveCardGrid((self.sdk_card,self.network_card,self.game_sync_card))
+        openrgb_layout.addWidget(self.rgb_network_grid)
         self.game_sync_panel=None
         # Keep the old container owned; its real controls are now mounted
         # in these cards and its other legacy actions are detached below.
@@ -2963,7 +2987,13 @@ class DashboardShell(QWidget):
         self.sensor_manager = SensorManagerPanel(self.controller)
         graphs = _ActiveTabPage()
         gl = QVBoxLayout(graphs)
-        gl.addWidget(chart)
+        gl.setContentsMargins(0,10,0,0)
+        self.sensor_chart_card=QGroupBox("Графіки датчиків")
+        chart_card_layout=QVBoxLayout(self.sensor_chart_card)
+        chart_card_layout.setContentsMargins(8,8,8,8)
+        chart_card_layout.addWidget(chart)
+        gl.addWidget(self.sensor_chart_card)
+        gl.addStretch(1)
         chart.show()
         self._sensor_service_pages.append((graphs,"Графіки"))
         # The tab remains discoverable in production, but the existing
@@ -3411,6 +3441,12 @@ class DashboardShell(QWidget):
                 for tile in self.fan_group_board.group_tiles.values():
                     if tile.isVisible():
                         tile.rotor.advance(delta)
+                for ch,(row,rotor,_,_) in self.fan_group_board.reading_rows.items():
+                    if row.isVisible():
+                        if self.is_channel_available(ch) and not self._fan_telemetry_stale(ch):
+                            rotor.advance(delta)
+                        elif rotor.rpm:
+                            rotor.set_rpm(0)
             if self.fan_live_rotor.isVisible():
                 self.fan_live_rotor.advance(delta)
             return

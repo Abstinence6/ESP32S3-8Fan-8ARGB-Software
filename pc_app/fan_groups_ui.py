@@ -19,9 +19,11 @@ except ImportError:
 from PySide6.QtCore import Qt, QTimer, Signal
 try:
     from .v28_widgets import FanChannelTile
+    from .fan_animation import FanRotor
     from .channel_names_ui import plain_tooltip
 except ImportError:
     from v28_widgets import FanChannelTile
+    from fan_animation import FanRotor
     from channel_names_ui import plain_tooltip
 try:
     from .monitor import MAX_ALL, MAX_CPU_GPU, GROUP_AVG, GROUP_MAX, GROUP_WEIGHTED
@@ -471,8 +473,30 @@ class FanGroupBoard(QWidget):
         self.title = QLabel()
         self.title.setProperty("role","labelTitle")
         ir.addWidget(self.title)
-        self.readings = QLabel()
-        self.readings.setWordWrap(True)
+        self.readings = QWidget()
+        reading_layout = QVBoxLayout(self.readings)
+        reading_layout.setContentsMargins(0, 0, 0, 0)
+        reading_layout.setSpacing(3)
+        self.reading_rows = {}
+        for ch in range(1,9):
+            row = QFrame()
+            row.setObjectName("groupReading")
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(0,3,0,4)
+            rl.setSpacing(7)
+            rotor = FanRotor(row)
+            rotor.setFixedSize(26,26)
+            rl.addWidget(rotor)
+            rl.addWidget(QLabel(f"FAN {ch:02d}"),1)
+            rpm = QLabel("— RPM")
+            rpm.setProperty("role","labelTitle")
+            rl.addWidget(rpm,1)
+            pwm = QLabel("—%")
+            pwm.setProperty("role","minor")
+            rl.addWidget(pwm)
+            reading_layout.addWidget(row)
+            row.hide()
+            self.reading_rows[ch]=(row,rotor,rpm,pwm)
         ir.addWidget(self.readings)
         ir.addWidget(QLabel("Спільне джерело"))
         self.source = QComboBox()
@@ -868,12 +892,16 @@ class FanGroupBoard(QWidget):
         self.refresh_group_tiles()
         group=self.active_group()
         if not group:return
-        values=[]
-        for ch in group.channels:
+        for ch,(row,rotor,rpm,pwm) in self.reading_rows.items():
+            member=ch in group.channels
+            row.setVisible(member)
             status=self.controller.fan_status.get(ch)
-            fresh=status and not self.shell._fan_telemetry_stale(ch) and self.shell.is_connected
-            values.append(f"FAN {ch:02d}     "+(f"{status.rpm if status.rpm_feedback else '—'} RPM · {status.pwm}%" if fresh else "— RPM · —%"))
-        self.readings.setText("\n".join(values))
+            fresh=bool(member and status and not self.shell._fan_telemetry_stale(ch) and self.shell.is_connected)
+            tach=bool(fresh and status.rpm_feedback)
+            rpm.setText(f"{status.rpm} RPM" if tach else "— RPM")
+            pwm.setText(f"{status.pwm}%" if fresh else "—%")
+            rotor.set_rpm(status.rpm if tach and not status.fault else 0)
+            rotor.setToolTip("Вимір TACH; за відсутності свіжих даних — без обертання.")
         ready=self.ready()
         self.manual_button.setEnabled(ready)
         self.auto_button.setEnabled(ready)

@@ -1218,6 +1218,9 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertTrue(self.window.grab().save(str(target), "PNG"))
             self.assertGreater(target.stat().st_size, 10_000)
         shell = self.window.dashboard
+        from application_profiles import AppRule
+        shell.application_profiles_panel.add_rule(AppRule("cs2.exe","Performance",10))
+        shell.application_profiles_panel.add_rule(AppRule("blender.exe","Balanced",5))
         for page, tab, index in (
             ("fans", "control", 0), ("fans", "apps", 1), ("fans", "channels", 2),
             ("argb", "control", 0), ("argb", "network", 1), ("argb", "channels", 2),
@@ -1229,6 +1232,19 @@ class DashboardSmokeTests(unittest.TestCase):
             target = output / f"v57-{page}-{tab}.png"
             self.assertTrue(self.window.grab().save(str(target), "PNG"))
             self.assertGreater(target.stat().st_size, 10_000)
+        shell.show_page("fans")
+        shell.fan_control_tabs.setCurrentIndex(0)
+        board=shell.fan_group_board
+        board.begin()
+        board.name.setText("Радіатор")
+        shell.fan_channel_buttons[1].click()
+        shell.fan_channel_buttons[3].click()
+        board.finish()
+        board.refresh_live()
+        self.app.processEvents()
+        target=output/"v57-fans-group.png"
+        self.assertTrue(self.window.grab().save(str(target),"PNG"))
+        self.assertGreater(target.stat().st_size,10_000)
         shell.show_page("esp32")
         self.assertTrue(panel.select_tab("wifi"))
         for width, height in ((1080, 760), (1510, 930)):
@@ -2161,6 +2177,12 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertTrue(shell.sdk_host.isReadOnly())
         self.assertEqual(shell.sdk_host.text(),"127.0.0.1")
         self.assertTrue(shell.game_sync_panel.isVisible())
+        self.window.resize(1920,1080)
+        self.app.processEvents()
+        grid=shell.rgb_network_grid
+        self.assertEqual(grid.columns,2)
+        self.assertIs(grid.grid.itemAtPosition(1,0).widget(),shell.game_sync_card)
+        self.assertIsNone(grid.grid.itemAtPosition(1,1))
         with patch.object(self.window,"send",return_value=True) as send:
             shell.sdk_port.setValue(6751)
             shell.sdk_apply.click()
@@ -2201,6 +2223,107 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertTrue(game.isVisible())
             self.window.open_game_sync()
             self.assertEqual(shell.argb_workspace_tabs.currentIndex(),1)
+            send.assert_not_called()
+
+    def test_v57_application_rule_table_persistence_and_simulation(self):
+        from unittest.mock import patch
+        from application_profiles import AppRule, loads
+        shell=self.window.dashboard
+        panel=shell.application_profiles_panel
+        self.window.show()
+        shell.show_page("fans")
+        shell.fan_control_tabs.setCurrentIndex(1)
+        self.app.processEvents()
+        self.assertEqual([panel.table.horizontalHeaderItem(i).text() for i in range(3)],
+                         ["EXE", "Профіль", "Пріоритет"])
+        with patch.object(self.window,"send") as send:
+            panel.enabled.setChecked(True)
+            panel.add_rule(AppRule("Game.EXE","Performance",80))
+            panel.add_rule(AppRule("render.exe","Balanced",50))
+            self.assertEqual(panel.table.rowCount(),2)
+            panel.simulate_button.click()
+            self.assertIn("game.exe → Performance",panel.status.text())
+            self.assertFalse(loads(str(self.window.settings.value("appProfileRulesV1",""))))
+            panel.save_button.click()
+            saved=loads(str(self.window.settings.value("appProfileRulesV1")))
+            self.assertEqual(saved,(AppRule("game.exe","Performance",80),AppRule("render.exe","Balanced",50)))
+            panel.add_rule(AppRule("GAME.EXE","Silent",99))
+            panel.save_button.click()
+            self.assertIn("дублікати",panel.status.text())
+            self.assertEqual(loads(str(self.window.settings.value("appProfileRulesV1"))),saved)
+            panel.table.cellWidget(2,3).click()
+            self.assertEqual(panel.table.rowCount(),2)
+            panel.table.cellWidget(0,3).click()
+            panel.save_button.click()
+            self.assertEqual(loads(str(self.window.settings.value("appProfileRulesV1"))),(saved[1],))
+            send.assert_not_called()
+
+    def test_v57_group_reading_rows_and_curve_footer(self):
+        from unittest.mock import patch
+        shell=self.window.dashboard
+        board=shell.fan_group_board
+        self.window.show()
+        shell.show_page("fans")
+        self.assertIs(shell.curve_footer.itemAt(0).widget(),shell.fan_curve_operating)
+        self.assertIs(shell.curve_footer.itemAt(1).widget(),shell.fan_curve_numeric)
+        with patch.object(self.window,"send",return_value=True) as send:
+            shell.set_connected(True,"COM5")
+            board.begin()
+            board.name.setText("Тест")
+            shell.fan_channel_buttons[1].click()
+            shell.fan_channel_buttons[3].click()
+            board.finish()
+            for ch,pwm,rpm in ((1,35,1100),(3,65,1500)):
+                self.window.handle_line(f"CH {ch} FAN={pwm}% RPM={rpm} TEMP=450 MODE=auto SENSOR=ok TYPE=3 FAULT=0")
+            board.refresh_live()
+            self.app.processEvents()
+            row,rotor,rpm,pwm=board.reading_rows[1]
+            self.assertFalse(row.isHidden())
+            self.assertEqual(rpm.text(),"1100 RPM")
+            self.assertEqual(pwm.text(),"35%")
+            self.assertEqual(rotor.rpm,1100)
+            self.assertTrue(board.reading_rows[2][0].isHidden())
+            self.assertEqual(board.reading_rows[3][2].text(),"1500 RPM")
+            with patch.object(shell,"_fan_telemetry_stale",return_value=True):
+                board.refresh_live()
+                self.assertEqual(rpm.text(),"— RPM")
+                self.assertEqual(pwm.text(),"—%")
+                self.assertEqual(rotor.rpm,0)
+            shell.set_fan_installed_mask(251)
+            board.refresh_live()
+            self.assertTrue(board.reading_rows[3][0].isHidden())
+            self.assertEqual(board.model.groups[0].channels,(1,3))
+            send.assert_not_called()
+
+    def test_v57_network_diagrams_use_readback_and_chart_card(self):
+        from unittest.mock import patch
+        shell=self.window.dashboard
+        panel=shell.device_settings
+        self.window.show()
+        shell.show_page("esp32")
+        with patch.object(self.window,"send",return_value=True) as send:
+            panel.select_tab("wifi")
+            self.app.processEvents()
+            self.assertTrue(panel.wifi_diagram.isVisible())
+            panel.handle_line("WIFI_CONFIG ENABLED=1 CONNECTED=1 SSID_HEX=54657374 PASSWORD_SET=1 IP=192.168.1.10")
+            self.assertIn("Test",panel.wifi_diagram.details[1].text())
+            self.assertIn("192.168.1.10",panel.wifi_diagram.details[1].text())
+            panel.wifi_ssid.setText("unsaved")
+            self.assertNotIn("unsaved",panel.wifi_diagram.details[1].text())
+            panel.select_tab("mqtt")
+            self.app.processEvents()
+            self.assertTrue(panel.mqtt_diagram.isVisible())
+            panel.handle_line("MQTT_CONFIG ENABLED=1 CONNECTED=1 HOST_HEX=6D7174742E6C6F63616C "
+                "PORT=1883 USER_HEX=- AUTH=0 DISCOVERY=1 TEMP_ALLOW=0 STORAGE_OK=1 TOPIC=esp32fan/demo")
+            self.assertIn("mqtt.local:1883",panel.mqtt_diagram.details[1].text())
+            self.assertIn("Стан HA не перевірено",panel.mqtt_diagram.details[2].text())
+            panel.set_connected(False)
+            self.assertNotIn("192.168.1.10",panel.wifi_diagram.details[1].text())
+            self.assertNotIn("mqtt.local",panel.mqtt_diagram.details[1].text())
+            panel.select_tab("charts")
+            self.app.processEvents()
+            self.assertTrue(shell.sensor_chart_card.isVisible())
+            self.assertTrue(shell.sensor_chart_card.isAncestorOf(self.window.sensor_charts))
             send.assert_not_called()
 
     def test_v57_firmware_and_console_layout(self):
@@ -2604,16 +2727,40 @@ class DashboardSmokeTests(unittest.TestCase):
         with patch.object(self.window, "port", object()), patch.object(self.window, "send", return_value=True) as send:
             panel.set_identify_supported(True)
             self.assertTrue(panel.identify_button.isEnabled())
+            self.assertEqual(panel.identify_button.text(),"Блимнути ARGB 04")
             panel.identify_button.click()
+            self.assertFalse(panel.identify_button.isEnabled())
+            panel._identify()
             send.assert_called_once_with("IDENTIFY 4")
+            self.assertIsNone(panel._identify_started)
+            self.window.handle_line("OK IDENTIFY CH=3")
+            self.assertIsNone(panel._identify_started)
             self.window.handle_line("OK IDENTIFY CH=4")
+            self.assertEqual(panel._identify_channel,4)
+            self.assertTrue(panel._identify_on)
+            with patch("case_layout_ui.time.monotonic",return_value=panel._identify_started+.3):
+                panel._tick_identify()
+                self.assertFalse(panel._identify_on)
+            with patch("case_layout_ui.time.monotonic",return_value=panel._identify_started+.6):
+                panel._tick_identify()
+                self.assertTrue(panel._identify_on)
             self.assertIn("підтвердив", panel.status.text())
             self.assertIn("підтвердив", panel.identify_status.text())
             self.assertFalse(panel.identify_status.isHidden())
             panel.set_mask(0xf7)
+            self.assertIsNone(panel._identify_channel)
             self.assertFalse(panel.identify_button.isEnabled())
             panel._identify()
             send.assert_called_once_with("IDENTIFY 4")
+            panel.set_mask(255)
+            self.assertTrue(panel.identify_button.isEnabled())
+            panel.identify_button.click()
+            with patch("case_layout_ui.time.monotonic",return_value=panel._identify_requested+3.1):
+                panel._tick_identify()
+            self.assertIsNone(panel._identify_channel)
+            self.assertTrue(panel.identify_button.isEnabled())
+            self.assertIn("немає підтвердження",panel.identify_status.text())
+            self.assertEqual(send.call_count,2)
 
     def test_v28_workspace_health_and_local_curve_readout(self):
         from unittest.mock import patch

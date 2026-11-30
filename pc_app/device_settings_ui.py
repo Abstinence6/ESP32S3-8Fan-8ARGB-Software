@@ -102,6 +102,53 @@ class _ChannelTableScroll(QScrollArea):
         return QSize(0,self.minimumHeight())
 
 
+class NetworkDiagram(QFrame):
+    """Configuration topology; endpoint text comes only from ESP32 readback."""
+
+    def __init__(self, nodes):
+        super().__init__()
+        self.setObjectName("networkDiagram")
+        row = QHBoxLayout(self)
+        row.setContentsMargins(10,9,10,9)
+        row.setSpacing(8)
+        self.icons = []
+        self.details = []
+        for index, (icon, title, initial) in enumerate(nodes):
+            if index:
+                arrow = QLabel()
+                arrow.setFixedSize(18,18)
+                arrow.setAccessibleName("→")
+                row.addWidget(arrow)
+                self.icons.append((arrow,"arrow"))
+            node = QWidget()
+            node.setMinimumWidth(0)
+            column = QVBoxLayout(node)
+            column.setContentsMargins(0,0,0,0)
+            column.setSpacing(3)
+            heading = QHBoxLayout()
+            image = QLabel()
+            image.setFixedSize(18,18)
+            heading.addWidget(image)
+            self.icons.append((image,icon))
+            label = QLabel(title)
+            label.setProperty("role","labelTitle")
+            label.setWordWrap(True)
+            heading.addWidget(label,1)
+            column.addLayout(heading)
+            detail = QLabel(initial)
+            detail.setTextFormat(Qt.TextFormat.PlainText)
+            detail.setWordWrap(True)
+            detail.setMinimumWidth(0)
+            detail.setProperty("role","minor")
+            column.addWidget(detail)
+            self.details.append(detail)
+            row.addWidget(node,1)
+
+    def update_details(self, *details):
+        for label, value in zip(self.details, details):
+            label.setText(value)
+
+
 class DeviceSettingsPanel(QWidget):
     def __init__(self, controller):
         super().__init__()
@@ -174,6 +221,11 @@ class DeviceSettingsPanel(QWidget):
         wifi_form.setFieldGrowthPolicy(
             QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow
         )
+        self.wifi_diagram = NetworkDiagram((
+            ("esp32","ESP32","Немає даних"),
+            ("wifi","Wi-Fi","Стан не зчитано"),
+        ))
+        wifi_form.addRow(self.wifi_diagram)
         self.wifi_status = QLabel("Немає даних")
         self.wifi_status.setWordWrap(False)
         self.wifi_status.setMinimumWidth(0)
@@ -229,6 +281,12 @@ class DeviceSettingsPanel(QWidget):
         mqtt_form.setFieldGrowthPolicy(
             QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow
         )
+        self.mqtt_diagram = NetworkDiagram((
+            ("esp32","ESP32","Немає даних"),
+            ("link","MQTT broker","Стан не зчитано"),
+            ("home","Home Assistant","Discovery · —"),
+        ))
+        mqtt_form.addRow(self.mqtt_diagram)
         self.mqtt_status = QLabel("Немає даних")
         self.mqtt_status.setWordWrap(False)
         self.mqtt_status.setMinimumWidth(0)
@@ -1381,6 +1439,8 @@ class DeviceSettingsPanel(QWidget):
             self.rgb_action_status.setText("Підключи ESP32 для зміни параметрів")
             self.wifi_status.setText("ESP32 не підключено")
             self.mqtt_status.setText("ESP32 не підключено")
+            self.wifi_diagram.update_details("Не підключено","Стан не зчитано")
+            self.mqtt_diagram.update_details("Не підключено","Стан не зчитано","Discovery · —")
         self._update_buttons()
 
     def set_version(self, version: int, serial_version: int = 5) -> None:
@@ -1859,6 +1919,9 @@ class DeviceSettingsPanel(QWidget):
             self._fail("Некоректна відповідь Wi-Fi від ESP32")
             return
         self.wifi_config = new
+        network_text=(ssid + " · " + str(new["ip"]) if new["connected"] else
+                      ssid + " · очікує мережу" if new["enabled"] else "Вимкнено")
+        self.wifi_diagram.update_details("Остання відповідь ESP32",network_text)
         shell=getattr(self.controller,"dashboard",None)
         if shell is not None:
             shell.set_network_wifi_state(new)
@@ -1897,6 +1960,10 @@ class DeviceSettingsPanel(QWidget):
             self._fail("Некоректна відповідь MQTT від ESP32")
             return
         self.mqtt_config = new
+        broker=f"{new['host']}:{new['port']}" if new["host"] else "Не задано"
+        state="підключено" if new["connected"] else "офлайн" if new["enabled"] else "вимкнено"
+        self.mqtt_diagram.update_details("Остання відповідь ESP32",f"{broker} · {state}",
+            ("Discovery · увімкнено" if new["discovery"] else "Discovery · вимкнено") + "\nСтан HA не перевірено")
         self._mqtt_known = True
         self._update_buttons()
         self._mark_ready_if_initial_read()

@@ -231,6 +231,13 @@ class FanItem(QGraphicsObject):
         count = counts[self.channel-1] if counts and len(counts)==8 else 24
         paint_ring(p, QRectF(-42,-42,84,84), self.preview, count=count,
                    angle=self.angle, leds=bool(self.owner.installed_mask & (1 << (self.channel-1))))
+        # ACK-triggered identification illustration is separate from the
+        # effect draft. It must never alter the stored or requested colors.
+        if self.owner._identify_channel == self.channel and self.owner._identify_on:
+            p.setPen(_pen("#ffffff",3.5));p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawEllipse(QRectF(-35,-35,70,70))
+            p.setPen(_pen("#ffffff",1.7))
+            p.drawRoundedRect(QRectF(-46,-46,92,92),10,10)
         # A real RPM / PWM status marker, never generated demo telemetry.
         shell=getattr(self.owner.controller,"dashboard",None)
         status=shell._fan_statuses.get(self.channel) if shell else None
@@ -388,6 +395,13 @@ class CaseLayoutPanel(QWidget):
         self.controller=controller
         self.supported=False
         self.identify_supported=False
+        self._identify_channel=None
+        self._identify_started=None
+        self._identify_requested=0.0
+        self._identify_on=False
+        self.identify_timer=QTimer(self)
+        self.identify_timer.setInterval(40)
+        self.identify_timer.timeout.connect(self._tick_identify)
         self.mask=255
         self.pending=None
         self.active_masks={}
@@ -467,8 +481,8 @@ class CaseLayoutPanel(QWidget):
             if dot=='→':self.route_legend=[marker,caption_label]
         status_legend.addStretch(1)
         canvas_box.addLayout(status_legend)
-        self.identify_button=QPushButton("Блимнути ARGB")
-        self.identify_button.setToolTip("Три спалахи; ефект і NVS не змінюються.")
+        self.identify_button=QPushButton("Блимнути ARGB 01")
+        self.identify_button.setToolTip("Три спалахи вибраного каналу; ефект і NVS не змінюються.")
         self.identify_button.clicked.connect(self._identify)
         self.identify_button.setEnabled(False)
         legend.addWidget(self.identify_button)
@@ -1158,23 +1172,69 @@ class CaseLayoutPanel(QWidget):
             self.pending=None
             self.active_masks.clear()
             self.identify_supported=False
+            self._clear_identify()
             self.identify_status.hide()
         self._buttons()
 
     def set_identify_supported(self, value):
         self.identify_supported=bool(value)
-        if not value:self.identify_status.hide()
+        if not value:
+            self._clear_identify()
+            self.identify_status.hide()
         self._buttons()
 
     def _can_identify(self):
         return (self.identify_supported and bool(self.controller.port) and
-                self.pending is None and bool(self.mask & self.installed_mask & (1 << (self.selected-1))))
+                self.pending is None and self._identify_channel is None and
+                bool(self.mask & self.installed_mask & (1 << (self.selected-1))))
+
+    def _clear_identify(self):
+        ch=self._identify_channel
+        self.identify_timer.stop()
+        self._identify_channel=None
+        self._identify_started=None
+        self._identify_on=False
+        if ch in self.fans:
+            self.fans[ch].update()
+
+    def _tick_identify(self):
+        ch=self._identify_channel
+        if ch is None:
+            self.identify_timer.stop()
+            return
+        if not self.identify_supported or not self.controller.port or not (self.mask & self.installed_mask & (1 << (ch-1))):
+            self._clear_identify()
+            self._buttons()
+            return
+        now=time.monotonic()
+        if self._identify_started is None:
+            if now-self._identify_requested>=3:
+                self._clear_identify()
+                self._show_identify_status(f"ARGB {ch:02d} · немає підтвердження ESP32")
+                self._buttons()
+            return
+        elapsed=now-self._identify_started
+        if elapsed>=1.5:
+            self._clear_identify()
+            self._buttons()
+            return
+        on=int(elapsed/.25)%2==0
+        if on!=self._identify_on:
+            self._identify_on=on
+            self.fans[ch].update()
 
     def _identify(self):
         if not self._can_identify():return
         ch=self.selected
-        if self.controller.send(f"IDENTIFY {ch}"):
-            self._show_identify_status(f"ARGB {ch:02d} · запит індикації надіслано")
+        self._identify_channel=ch
+        self._identify_requested=time.monotonic()
+        self._show_identify_status(f"ARGB {ch:02d} · очікуємо підтвердження ESP32")
+        self.identify_timer.start()
+        self._buttons()
+        if not self.controller.send(f"IDENTIFY {ch}"):
+            self._clear_identify()
+            self._show_identify_status(f"ARGB {ch:02d} · команда не надіслана")
+            self._buttons()
 
     def _show_identify_status(self,text):
         self.status.setText(text)
@@ -1187,7 +1247,16 @@ class CaseLayoutPanel(QWidget):
         for b in (self.read,self.stop):b.setEnabled(ready)
         self.group.setEnabled(self.pending is None)
         self._refresh_group_buttons()
+        if self._identify_channel is not None and (not self.identify_supported or not self.controller.port or
+                not (self.mask & self.installed_mask & (1 << (self._identify_channel-1)))):
+            self._clear_identify()
+        self.identify_button.setText(f"Блимнути ARGB {self.selected:02d}")
         self.identify_button.setEnabled(self._can_identify())
+        self.identify_button.setToolTip(
+            "Ідентифікація триває" if self._identify_channel is not None else
+            "Потрібні з'єднання та підтримка IDENTIFY у прошивці" if not self.identify_supported or not self.controller.port else
+            "Вибраний ARGB-канал недоступний" if not (self.mask & self.installed_mask & (1 << (self.selected-1))) else
+            "Три спалахи вибраного ARGB; ефект і NVS не змінюються.")
 
     def _apply(self,persist):
         if not self.supported or self.pending is not None or not self.controller.port:return
@@ -1222,10 +1291,21 @@ class CaseLayoutPanel(QWidget):
 
     def handle_line(self,line):
         if line.startswith("OK IDENTIFY CH="):
-            self._show_identify_status("ESP32 підтвердив індикацію ARGB " + line.split("=")[-1] + " · три спалахи")
+            try:
+                ch=int(line.split("=")[-1])
+            except ValueError:
+                return True
+            if ch == self._identify_channel and self._identify_started is None:
+                self._identify_started=time.monotonic()
+                self._identify_on=True
+                self.fans[ch].update()
+                self._show_identify_status(f"ESP32 підтвердив індикацію ARGB {ch:02d} · три спалахи")
             return True
         if line.startswith("ERR IDENTIFY"):
-            self._show_identify_status("Індикація недоступна: " + line)
+            if self._identify_channel is not None and self._identify_started is None:
+                self._clear_identify()
+                self._show_identify_status("Індикація недоступна: " + line)
+                self._buttons()
             return True
         if line.startswith("ERR FXGROUP"):
             self.deadline.stop();self.pending=None;self._buttons();self.status.setText(line);return True
