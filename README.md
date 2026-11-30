@@ -402,4 +402,4 @@ Development/CI artifacts are identified as development, with the exact commit wh
 
 ### Resonance avoidance, group MQTT and local web control
 
-See [advanced controls](docs/ADVANCED_CONTROLS.md) for the two per-fan RPM exclusion ranges, new Home Assistant group entities, and optional key-protected local web dashboard.
+See [advanced controls](docs/ADVANCED_CONTROLS.md) for firmware-level per-fan RPM exclusion ranges (the desktop editor was removed in UX v71), Home Assistant group entities, and the optional key-protected local web dashboard.

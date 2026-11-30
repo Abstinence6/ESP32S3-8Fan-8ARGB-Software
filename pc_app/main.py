@@ -1385,7 +1385,6 @@ class FanArgbWindow(QMainWindow):
                     self.pid_tune_dialog.set_supported(self.pid_tune_supported)
                 self.cooling_assist_supported = fields.get("ASSIST_NVS") == "1"
                 self.dashboard.device_settings.assist_dialog.set_supported(self.cooling_assist_supported)
-                self.dashboard.device_settings.resonance_panel.set_supported(fields.get("RESONANCE")=="1")
                 self.dashboard.device_settings.web_control.set_supported(fields.get("WEB_CONTROL")=="1")
                 self.dashboard.device_settings.ha_group_status.setText(
                     ("HA Discovery: 8 ARGB-груп · ефект, яскравість, швидкість, ON/OFF · 30 алгоритмів"

@@ -76,24 +76,16 @@ class DashboardSmokeTests(unittest.TestCase):
     def tearDown(self):
         self.window.close()
 
-    def test_resonance_panel_waits_for_readback_and_rejects_overlap(self):
-        from unittest.mock import patch
-        panel=self.window.dashboard.device_settings.resonance_panel
-        with patch.object(self.window,"send",return_value=True) as send:
-            panel.set_connected(True);panel.set_mask(255);panel.set_supported(True)
-            self.assertFalse(panel.apply.isEnabled())
-            panel.refresh()
-            send.assert_called_with("RESON? 1")
-            panel.handle_line("RESON CH=1 LOW1=0 HIGH1=0 LOW2=0 HIGH2=0 READY=1")
-            for spin,value in zip(panel.bands,(900,1100,1000,1200)):spin.setValue(value)
-            send.reset_mock();panel.save();send.assert_not_called()
-            panel.bands[2].setValue(1300);panel.bands[3].setValue(1400)
-            panel.save();send.assert_called_with("RESON 1 900 1100 1300 1400")
-            self.assertFalse(panel.apply.isEnabled())
-            panel.handle_line("OK RESON")
-            send.assert_called_with("RESON? 1")
-            panel.handle_line("RESON CH=1 LOW1=900 HIGH1=1100 LOW2=1300 HIGH2=1400 READY=1")
-            self.assertIn("Збережено і перевірено",panel.status.text())
+    def test_resonance_editor_removed_from_fan_channels(self):
+        from PySide6.QtWidgets import QGroupBox
+        shell = self.window.dashboard
+        panel = shell.device_settings
+        shell.show_page("fans")
+        shell.fan_control_tabs.setCurrentIndex(2)
+        self.assertFalse(hasattr(panel, "resonance_panel"))
+        self.assertFalse(any("резонанс" in w.title().lower()
+                             for w in panel.channel_page.findChildren(QGroupBox)))
+        self.assertTrue(hasattr(panel, "web_control"))
 
     def test_web_panel_usb_key_and_verified_status(self):
         from unittest.mock import patch

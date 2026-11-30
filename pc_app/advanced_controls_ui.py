@@ -1,142 +1,14 @@
-"""Optional feature panels embedded into existing FAN Channels and Wi-Fi tabs."""
+"""Optional web control panel embedded in the existing Wi-Fi tab."""
 from __future__ import annotations
 import secrets
 from PySide6.QtCore import QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QApplication,QComboBox,QFormLayout,QGroupBox,QHBoxLayout,
-    QLabel,QLineEdit,QPushButton,QSpinBox,QVBoxLayout)
+from PySide6.QtWidgets import (QApplication,QFormLayout,QGroupBox,QHBoxLayout,
+    QLabel,QLineEdit,QPushButton)
 try:
-    from .advanced_controls_protocol import resonance_command,parse_resonance,web_key_command,parse_web_status
+    from .advanced_controls_protocol import web_key_command,parse_web_status
 except ImportError:
-    from advanced_controls_protocol import resonance_command,parse_resonance,web_key_command,parse_web_status
-
-
-class ResonancePanel(QGroupBox):
-    def __init__(self,controller,parent=None):
-        super().__init__("Резонансні діапазони RPM",parent)
-        self.controller=controller
-        self.connected=self.supported=False
-        self.mask=0
-        self.pending=None
-        self.confirmed=None
-        self.timer=QTimer(self);self.timer.setSingleShot(True)
-        self.timer.timeout.connect(lambda:self._finish("Немає підтвердження ESP32; перечитай параметри"))
-        form=QFormLayout(self)
-        self.channel=QComboBox()
-        for ch in range(1,9):self.channel.addItem(f"FAN {ch:02d}",ch)
-        self.channel.currentIndexChanged.connect(self._selected)
-        form.addRow("Вентилятор",self.channel)
-        self.bands=[]
-        for n in (1,2):
-            row=QHBoxLayout()
-            for edge in ("від","до"):
-                spin=QSpinBox();spin.setRange(0,20000);spin.setSpecialValueText("Вимкнено")
-                spin.setSuffix(" RPM");spin.setAccessibleName(f"Діапазон {n} {edge}")
-                spin.valueChanged.connect(self._buttons)
-                self.bands.append(spin);row.addWidget(spin)
-            form.addRow(f"Діапазон {n}",row)
-        note=QLabel("0 / 0 — вимкнути діапазон. Авто та задані RPM, лише 3-pin із калібруванням і достовірним TACH. Захист, ручний PWM та калібрування мають пріоритет.")
-        note.setWordWrap(True);form.addRow(note)
-        row=QHBoxLayout()
-        self.read=QPushButton("Зчитати");self.read.clicked.connect(self.refresh)
-        self.apply=QPushButton("Зберегти в ESP32");self.apply.clicked.connect(self.save)
-        self.apply.setProperty("role","primary")
-        row.addWidget(self.read);row.addWidget(self.apply);form.addRow(row)
-        self.status=QLabel("Підключи ESP32");self.status.setWordWrap(True);form.addRow(self.status)
-        self._buttons()
-
-    def _available(self):
-        ch=self.channel.currentData()
-        return self.connected and self.supported and ch is not None and bool(self.mask&(1<<(ch-1)))
-
-    def _buttons(self,*_args):
-        ready=self._available() and self.pending is None
-        self.channel.setEnabled(self.connected and self.supported and self.pending is None)
-        self.read.setEnabled(ready)
-        for spin in self.bands:spin.setEnabled(ready and self.confirmed is not None)
-        self.apply.setEnabled(ready and self.confirmed is not None)
-
-    def _selected(self,*_args):
-        self.confirmed=None
-        self.status.setText("Зчитай діапазони вибраного FAN")
-        self._buttons()
-
-    def set_mask(self,mask):
-        self.mask=mask&255
-        for i in range(self.channel.count()):
-            self.channel.model().item(i).setEnabled(bool(self.mask&(1<<i)))
-        if self.mask and not self.mask&(1<<self.channel.currentIndex()):
-            if self.pending:self._finish("Склад доступних FAN змінився; перечитай параметри")
-            self.channel.setCurrentIndex((self.mask&-self.mask).bit_length()-1)
-        self._buttons()
-
-    def set_connected(self,value):
-        self.connected=bool(value)
-        if not value:
-            self.supported=False;self.mask=0;self.pending=None;self.confirmed=None;self.timer.stop()
-            self.status.setText("ESP32 не підключено")
-        self._buttons()
-
-    def set_supported(self,value):
-        self.supported=bool(value)
-        if not value:
-            self.pending=None;self.confirmed=None;self.timer.stop()
-            self.status.setText("Потрібна прошивка з RESONANCE=1")
-        elif self.confirmed is None and self.pending is None:
-            self.status.setText("Зчитай діапазони вибраного FAN")
-        self._buttons()
-
-    def _finish(self,message):
-        self.timer.stop();self.pending=None;self.confirmed=None
-        self.status.setText(message);self._buttons()
-
-    def _request(self,stage,ch,wanted,command):
-        self.pending=(stage,ch,wanted)
-        self._buttons()
-        if not self.controller.send(command):
-            self._finish("Не вдалося надіслати команду")
-            return
-        self.timer.start(5000)
-
-    def refresh(self):
-        if not self._available() or self.pending:return
-        self.confirmed=None
-        ch=self.channel.currentData()
-        self.status.setText("Зчитування…")
-        self._request("read",ch,None,f"RESON? {ch}")
-
-    def save(self):
-        if not self._available() or self.pending or self.confirmed is None:return
-        ch=self.channel.currentData();values=tuple(s.value() for s in self.bands)
-        try:command=resonance_command(ch,values)
-        except ValueError as exc:self.status.setText(str(exc));return
-        self.status.setText("Очікуємо запис NVS і зчитування…")
-        self._request("ack",ch,values,command)
-
-    def handle_line(self,line):
-        if line=="OK RESON":
-            if self.pending and self.pending[0]=="ack":
-                _,ch,wanted=self.pending
-                self._request("verify",ch,wanted,f"RESON? {ch}")
-            return True
-        if line.startswith("ERR RESON"):
-            if self.pending:self._finish("ESP32 відхилила запис; перечитай діапазони")
-            return True
-        if not line.startswith("RESON "):return False
-        try:ch,values,ready=parse_resonance(line)
-        except ValueError:
-            if self.pending:self._finish("Некоректна відповідь ESP32")
-            return True
-        if not self.pending or self.pending[1]!=ch or self.pending[0]=="ack":return True
-        stage,_,wanted=self.pending
-        self.pending=None;self.timer.stop()
-        self.confirmed=values
-        for spin,value in zip(self.bands,values):spin.setValue(value)
-        state="Готовий за TACH/калібруванням" if ready else "Неактивний: потрібні калібрування і достовірний TACH"
-        text="Збережено і перевірено" if stage=="verify" and wanted==values else "Зчитано з ESP32"
-        if stage=="verify" and wanted!=values:text="Readback не збігається — запис не підтверджено"
-        self.status.setText(text+" · "+state);self._buttons()
-        return True
+    from advanced_controls_protocol import web_key_command,parse_web_status
 
 
 class WebControlPanel(QGroupBox):
