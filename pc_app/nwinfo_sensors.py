@@ -27,6 +27,19 @@ except ImportError:
     from autostart import is_elevated
 
 
+SENSOR_POLL_KEY = "sensorPollIntervalMs"
+SENSOR_POLL_MS_OPTIONS = (500, 1000, 1500, 2000, 3000)
+
+
+def sensor_poll_interval_ms(value) -> int:
+    """Validated PC polling preference; never lengthen the thermal watchdog."""
+    try:
+        interval = int(str(value))
+    except (TypeError, ValueError):
+        return 2000
+    return interval if interval in SENSOR_POLL_MS_OPTIONS else 2000
+
+
 def standard_user_mode() -> bool:
     return os.name == "nt" and not is_elevated()
 
@@ -390,6 +403,7 @@ class NwinfoSensorSampler:
             and (p != "ZEN" or vendor != "intel")
         )
         self._active_providers = self._permitted_providers
+        self._poll_interval_ms = 2000
         self._owns_executor = executor is None
         self._executor = executor if executor is not None else ThreadPoolExecutor(
             max_workers=len(self._active_providers), thread_name_prefix="NWinfoProvider"
@@ -414,6 +428,11 @@ class NwinfoSensorSampler:
             except ImportError:
                 from sensor_helper import SensorHelperClient
             self._helper_client = SensorHelperClient()
+
+    def set_poll_interval_ms(self, interval) -> None:
+        # CPU/GPU use the chosen target interval. Slow disk/platform probes
+        # retain independent limits; failed providers retain their backoff.
+        self._poll_interval_ms = sensor_poll_interval_ms(interval)
 
     def set_enabled(self, providers: set[str]) -> None:
         """User-managed sensor sources. Disabled sources cannot supply stale data."""
@@ -505,7 +524,9 @@ class NwinfoSensorSampler:
                     else:
                         self.problems.pop(provider, None)
                     self._failures.pop(provider, None)
-                    self._next_scan[provider] = now + self._frequency[provider]
+                    interval = (self._poll_interval_ms / 1000
+                                if provider in ("CPU", "GPU") else self._frequency[provider])
+                    self._next_scan[provider] = now + interval
                 else:
                     # Some platforms do not have Zen, Intel, DIMM thermistors
                     # or supported disk counters; absence is not an error.
@@ -548,7 +569,8 @@ class NwinfoSensorSampler:
 
         for provider in self._active_providers:
             if self.unprivileged and provider in _ELEVATED_PROVIDERS:
-                if provider == "CPU" and provider not in self._inflight:
+                if (provider == "CPU" and provider not in self._inflight
+                        and now >= self._next_scan[provider]):
                     self._inflight[provider] = self._executor.submit(_fetch_standard_cpu_metrics)
                 continue
             if provider not in self._inflight and now >= self._next_scan[provider]:

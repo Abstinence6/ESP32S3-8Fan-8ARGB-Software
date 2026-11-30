@@ -41,7 +41,6 @@ from fan_animation import FanRotor
 from v28_widgets import FanChannelTile, LedRing
 from channel_names_ui import ChannelNames, ChannelTitle, plain_tooltip
 from protocol import FanStatus
-from monitor import resolve_temperature
 from PySide6.QtWidgets import (
     QBoxLayout, QButtonGroup, QCheckBox, QComboBox, QFrame, QGridLayout, QGroupBox, QHBoxLayout,
     QLabel, QLayout, QPushButton, QProgressBar, QRadioButton, QScrollArea, QSplitter, QColorDialog,
@@ -2778,47 +2777,7 @@ class DashboardShell(QWidget):
         self.controller.sensor_tabs.removeTab(self.controller.sensor_tabs.indexOf(chart))
         self.controller.sensor_tabs.setCurrentIndex(0)
         self._sensor_service_pages.append((readings,"Показники ПК"))
-        mapping = _ActiveTabPage()
-        ml=QVBoxLayout(mapping)
-        panel=QFrame()
-        panel.setObjectName("quietCard")
-        form=QVBoxLayout(panel)
-        form.addWidget(_label("Датчики → FAN","labelTitle"))
-        grid=QGridLayout()
-        for col,title in enumerate(("Вентилятор","Джерело","Значення","")):
-            grid.addWidget(_label(title,"sectionLabel"),0,col)
-        self._sensor_mapping_buttons=[]
-        self._sensor_mapping_rows={}
-        self._sensor_mapping_drafts={}
-        for ch,source in enumerate(self.controller.source_boxes,1):
-            title=_label(f"FAN {ch:02d}","labelTitle",True)
-            combo=QComboBox()
-            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-            combo.setMinimumContentsLength(12)
-            combo.setAccessibleName(f"Джерело FAN {ch:02d}")
-            value=_label("— °C","minor")
-            button=QPushButton("Крива")
-            button.clicked.connect(lambda _=False,c=ch:self.open_fan(c))
-            combo.activated.connect(lambda i,c=ch,b=combo:self._sensor_mapping_drafts.__setitem__(c,b.itemData(i)))
-            for col,widget in enumerate((title,combo,value,button)):grid.addWidget(widget,ch,col)
-            self._sensor_mapping_rows[ch]=(title,combo,value,button)
-            self._sensor_mapping_buttons.append((ch,button))
-        grid.setColumnStretch(1,1)
-        form.addLayout(grid)
-        self.sensor_mapping_save=QPushButton("Зберегти джерела")
-        self.sensor_mapping_save.setProperty("role","primary")
-        self.sensor_mapping_save.clicked.connect(self.save_sensor_mapping)
-        form.addWidget(self.sensor_mapping_save,alignment=Qt.AlignmentFlag.AlignRight)
-        ml.addWidget(panel)
-        ml.addStretch(1)
-        self._sensor_service_pages.append((mapping,"Прив’язка до FAN"))
-        self.refresh_sensor_mapping()
         self.sensor_manager = SensorManagerPanel(self.controller)
-        providers = _ActiveTabPage()
-        pl = QVBoxLayout(providers)
-        pl.addWidget(self.sensor_manager)
-        pl.addStretch(1)
-        self._sensor_service_pages.append((providers,"Джерела даних"))
         graphs = _ActiveTabPage()
         gl = QVBoxLayout(graphs)
         gl.addWidget(chart)
@@ -2842,46 +2801,6 @@ class DashboardShell(QWidget):
         ll.addWidget(self.hardware_sensor)
         ll.addStretch(1)
         self._local_sensor_page=local
-
-    def refresh_sensor_mapping(self):
-        if not hasattr(self,"_sensor_mapping_rows"):return
-        c=self.controller
-        fresh=time.monotonic()-c.last_temperature_sample_at<=7.0
-        for ch,(title,combo,value,button) in self._sensor_mapping_rows.items():
-            source=c.source_boxes[ch-1]
-            chosen=self._sensor_mapping_drafts.get(ch,source.currentData())
-            choices=[(source.itemText(i),source.itemData(i)) for i in range(source.count())]
-            blocked=combo.blockSignals(True)
-            if choices!=[(combo.itemText(i),combo.itemData(i)) for i in range(combo.count())]:
-                combo.clear()
-                for label,ident in choices:combo.addItem(label,ident)
-            idx=combo.findData(chosen)
-            combo.setCurrentIndex(idx if idx>=0 else combo.findData(source.currentData()))
-            combo.blockSignals(blocked)
-            visible=self.is_channel_installed(ch)
-            for widget in (title,combo,value,button):widget.setVisible(visible)
-            title.setText(self.channel_names.title("FAN",ch))
-            # Show the prospective value of the selected source, not a fabricated
-            # temperature or the unrelated live ESP input.
-            reading=resolve_temperature(str(combo.currentData()),c.temperatures,
-                c.sensor_groups[ch],c.sensor_weights[ch]) if fresh else None
-            value.setText(f"{reading:.1f} °C" if reading is not None else "— °C")
-
-    def save_sensor_mapping(self):
-        c=self.controller
-        for ch,chosen in list(self._sensor_mapping_drafts.items()):
-            if not self.is_channel_installed(ch):continue
-            source=c.source_boxes[ch-1]
-            idx=source.findData(chosen)
-            if idx<0:continue
-            self._sensor_mapping_drafts.pop(ch,None)
-            c._inline_source_drafts.pop(ch,None)
-            if idx==source.currentIndex():
-                c.source_changed(ch)
-            else:
-                source.setCurrentIndex(idx)
-        c.settings.sync()
-        self.refresh_sensor_mapping()
 
     def _refresh_sensor_summary_cards(self):
         if not hasattr(self,"sensor_summary_cards"):return
@@ -2996,6 +2915,7 @@ class DashboardShell(QWidget):
         wl.setContentsMargins(0, 12, 0, 0)
         self.settings_panel = DesktopSettingsPanel(self.controller)
         wl.addWidget(self.settings_panel)
+        wl.addWidget(self.sensor_manager)
         backup = self._service_group("Імпорт / експорт конфігурації", preset_row, config_files)
         self._expandable_panel(wl, "Резервні копії", backup)
         wl.addStretch(1)
@@ -3449,7 +3369,6 @@ class DashboardShell(QWidget):
         self._refresh_attention_count()
         self._reflow_fan_cards()
         self._refresh_fan_detail()
-        self.refresh_sensor_mapping()
         if getattr(self.controller, "dashboard", None) is self:
             self.controller.refresh_curve_feedback()
 
@@ -3460,7 +3379,6 @@ class DashboardShell(QWidget):
         )
         self._refresh_overview_metrics()
         self._refresh_sensor_summary_cards()
-        self.refresh_sensor_mapping()
 
     def set_bridge_state(self, enabled: bool, frames: int = 0) -> None:
         if enabled:

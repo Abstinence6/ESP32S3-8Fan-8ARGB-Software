@@ -1240,7 +1240,7 @@ class DashboardSmokeTests(unittest.TestCase):
 
     def test_workspaces_are_focused_and_responsive(self):
         shell = self.window.dashboard
-        self.assertEqual(shell.service_workspace_tabs.count(), 7)
+        self.assertEqual(shell.service_workspace_tabs.count(), 5)
         self.window.show()
         for width in (1080, 1510):
             self.window.resize(width, 850)
@@ -1862,21 +1862,29 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertFalse(panel.ota_download.isEnabled())
         self.assertFalse(shell.maintenance_panel.firmware_path)
 
-    def test_sensor_mapping_draft_does_not_change_route_until_saved(self):
+    def test_windows_sensor_helper_and_poll_interval_use_all_sources(self):
         from unittest.mock import patch
-        from monitor import MAX_ALL, MAX_CPU_GPU
+        from nwinfo_sensors import SENSOR_POLL_KEY
         shell=self.window.dashboard
-        source=self.window.source_boxes[0]
-        source.setCurrentIndex(source.findData(MAX_ALL))
-        shell.refresh_sensor_mapping()
-        combo=shell._sensor_mapping_rows[1][1]
-        with patch.object(self.window,"send") as send:
-            combo.setCurrentIndex(combo.findData(MAX_CPU_GPU))
-            combo.activated.emit(combo.currentIndex())
-            self.assertEqual(source.currentData(),MAX_ALL)
-            shell.save_sensor_mapping()
-            self.assertEqual(source.currentData(),MAX_CPU_GPU)
+        manager=shell.sensor_manager
+        self.window.show()
+        shell.show_page("service")
+        shell.service_workspace_tabs.setCurrentIndex(2)
+        self.app.processEvents()
+        self.assertTrue(manager.isVisible())
+        self.assertFalse(hasattr(manager,"checkboxes"))
+        self.assertFalse(hasattr(shell,"_sensor_mapping_rows"))
+        self.assertEqual(set(self.window.sensor_sampler.active_providers),
+                         set(self.window.sensor_sampler.permitted_providers))
+        with patch.object(self.window,"send") as send, patch.object(self.window,"refresh_temperatures") as refresh:
+            manager.poll_interval.setCurrentIndex(manager.poll_interval.findData(500))
+            self.assertEqual(self.window.temperature_timer.interval(),500)
+            self.assertEqual(self.window.sensor_sampler._poll_interval_ms,500)
+            self.assertEqual(int(self.window.settings.value(SENSOR_POLL_KEY)),500)
+            manager.force_scan_button.click()
+            refresh.assert_called_once()
             send.assert_not_called()
+        self.window.set_sensor_poll_interval(2000)
 
     def test_global_profile_capture_uses_wire_state_without_writes(self):
         from unittest.mock import patch
@@ -3363,16 +3371,16 @@ class DashboardSmokeTests(unittest.TestCase):
             shell.show_page("service")
             tabs=shell.service_workspace_tabs
             self.assertEqual([tabs.tabText(i) for i in range(tabs.count())],
-                ["Консоль","Прошивка","Windows","Показники ПК","Прив’язка до FAN","Джерела даних","Графіки"])
+                ["Консоль","Прошивка","Windows","Показники ПК","Графіки"])
             self.assertEqual(self.window.sensor_tabs.count(),2)
             self.assertNotIn("sensors",shell.nav)
             tabs.setCurrentIndex(3)
             self.app.processEvents()
             self.assertTrue(self.window.sensor_table.isVisible())
-            tabs.setCurrentIndex(5)
+            tabs.setCurrentIndex(2)
             self.app.processEvents()
             self.assertTrue(shell.sensor_manager.isVisible())
-            tabs.setCurrentIndex(6)
+            tabs.setCurrentIndex(4)
             self.app.processEvents()
             self.assertTrue(self.window.sensor_charts.isVisible())
             shell.show_page("esp32")

@@ -34,7 +34,7 @@ from monitor import (
     GROUP_AVG, GROUP_MAX, GROUP_WEIGHTED, MAX_ALL, MAX_CPU_GPU,
     TemperatureSensor,
 )
-from nwinfo_sensors import NwinfoSensorSampler
+from nwinfo_sensors import NwinfoSensorSampler, SENSOR_POLL_KEY, sensor_poll_interval_ms
 from sensor_charts import SensorCharts
 import feature_flags as features
 from brightness_widgets import BrightnessSlider
@@ -146,9 +146,10 @@ class FanArgbWindow(QMainWindow):
         self.argb_rgb_supported = False
         self.targb_full_supported = False
         self.sensor_sampler = NwinfoSensorSampler()
-        saved_providers = str(self.settings.value("nwinfoProviders", ""))
-        if saved_providers:
-            self.sensor_sampler.set_enabled(set(saved_providers.split(",")))
+        # Always use every provider supported on this PC. Ignore legacy
+        # user-selected subsets; unsupported hardware is still excluded.
+        self.sensor_poll_ms = sensor_poll_interval_ms(self.settings.value(SENSOR_POLL_KEY, 2000))
+        self.sensor_sampler.set_poll_interval_ms(self.sensor_poll_ms)
         self.temperature_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="NWinfoResults")
         self._last_sensor_issue: str | None = None
         self.safe_filter = SafeTemperatureFilter()
@@ -204,7 +205,7 @@ class FanArgbWindow(QMainWindow):
         self.reconnect_timer.start(5000)
         self.temperature_timer = QTimer(self)
         self.temperature_timer.timeout.connect(self.refresh_temperatures)
-        self.temperature_timer.start(2000)
+        self.temperature_timer.start(self.sensor_poll_ms)
         self.temperature_result_timer = QTimer(self)
         self.temperature_result_timer.timeout.connect(self.apply_temperature_result)
         self.temperature_result_timer.start(100)
@@ -1500,6 +1501,13 @@ class FanArgbWindow(QMainWindow):
             cursor.movePosition(QTextCursor.MoveOperation.Start)
             cursor.select(QTextCursor.SelectionType.BlockUnderCursor)
             cursor.removeSelectedText()
+
+    def set_sensor_poll_interval(self, value) -> None:
+        self.sensor_poll_ms = sensor_poll_interval_ms(value)
+        self.settings.setValue(SENSOR_POLL_KEY, self.sensor_poll_ms)
+        self.sensor_sampler.set_poll_interval_ms(self.sensor_poll_ms)
+        if hasattr(self, "temperature_timer"):
+            self.temperature_timer.setInterval(self.sensor_poll_ms)
 
     def refresh_temperatures(self) -> None:
         # A separate worker runs bundled NWinfo; the Qt GUI stays responsive.

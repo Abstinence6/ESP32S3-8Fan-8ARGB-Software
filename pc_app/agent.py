@@ -13,7 +13,7 @@ from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor, Future
 
 try:
-    from .nwinfo_sensors import NwinfoSensorSampler
+    from .nwinfo_sensors import NwinfoSensorSampler, SENSOR_POLL_KEY, sensor_poll_interval_ms
     from .sensor_pipeline import (
         routes_from_settings, plan_sensor_telemetry,
         choose_automatic_profile, automatic_profile_commands,
@@ -32,7 +32,7 @@ try:
     )
     from .protocol import parse_status
 except ImportError:  # packaged as a standalone PyInstaller entrypoint
-    from nwinfo_sensors import NwinfoSensorSampler
+    from nwinfo_sensors import NwinfoSensorSampler, SENSOR_POLL_KEY, sensor_poll_interval_ms
     from sensor_pipeline import (
         routes_from_settings, plan_sensor_telemetry,
         choose_automatic_profile, automatic_profile_commands,
@@ -105,9 +105,8 @@ def run_agent() -> int:
     temp_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="SensorAgent")
     process_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ProcessProfile")
     sensor_sampler = NwinfoSensorSampler()
-    stored_providers = str(settings.value("nwinfoProviders", ""))
-    if stored_providers:
-        sensor_sampler.set_enabled(set(stored_providers.split(",")))
+    # All permitted sources are active, including in background mode.
+    sensor_sampler.set_poll_interval_ms(settings.value(SENSOR_POLL_KEY, 2000))
     smooth_filter = SafeTemperatureFilter()
     auto_profiles = AutoProfileSelector()
     app_policy = ApplicationProfilePolicy()
@@ -212,7 +211,10 @@ def run_agent() -> int:
                                 vals = [int(v) for v in fields[1:]]
                                 if all(1 <= n <= 170 for n in vals): led_counts = vals
                     if not owner.has_client and now >= next_temps and temp_future is None:
-                        next_temps = now + 2.0
+                        settings.sync()
+                        interval = sensor_poll_interval_ms(settings.value(SENSOR_POLL_KEY, 2000))
+                        sensor_sampler.set_poll_interval_ms(interval)
+                        next_temps = now + interval / 1000
                         temp_future = temp_executor.submit(sensor_sampler.poll)
                     if temp_future is not None and temp_future.done():
                         try:
