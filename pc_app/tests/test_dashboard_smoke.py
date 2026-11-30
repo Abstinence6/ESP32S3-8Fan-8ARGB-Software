@@ -606,7 +606,8 @@ class DashboardSmokeTests(unittest.TestCase):
         self.app.processEvents()
         with patch.object(self.window,"send") as send, patch.object(self.window,"queue_rgb") as queue:
             case.select_fan(1)
-            self.assertTrue(case.preview_draft.isChecked())
+            self.assertFalse(hasattr(case,"preview_draft"))
+            self.assertFalse(hasattr(case,"preview_note"))
             shell.scene_box.setCurrentIndex(shell.scene_box.findData("static"))
             shell.static_color=(100,200,40)
             shell.static_brightness.setValue(128)
@@ -634,11 +635,7 @@ class DashboardSmokeTests(unittest.TestCase):
             shell.set_argb_installed_mask(251)
             case._preview(2.0)
             self.assertFalse(case.fans[3].preview)
-            case.preview_draft.setChecked(False)
-            case._preview(2.0)
-            self.assertFalse(case.fans[1].preview)
-            self.assertIn("не вимір LED",case.preview_note.text())
-            case.preview_draft.setChecked(True)
+            self.assertEqual(case.fans[1].preview,expected[1])
             case.select_fan(1)
             case._preview(2.0)
             self.assertFalse(case.group_editor_active)
@@ -1194,7 +1191,6 @@ class DashboardSmokeTests(unittest.TestCase):
             if key=="argb":case.select_fan(3)
             elif key=="case":
                 case.edit_group(1)
-                case.preview_draft.setChecked(True)
                 case._preview()
             self.app.processEvents()
             target = output / f"{key}.png"
@@ -1217,7 +1213,6 @@ class DashboardSmokeTests(unittest.TestCase):
                 if key=="argb":case.select_fan(3)
                 elif key=="case":
                     case.edit_group(1)
-                    case.preview_draft.setChecked(True)
                     case._preview()
                 self.app.processEvents()
                 file = output / f"{key}-{width}.png"

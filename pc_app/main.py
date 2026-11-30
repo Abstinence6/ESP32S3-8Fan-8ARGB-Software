@@ -1801,7 +1801,6 @@ class FanArgbWindow(QMainWindow):
             box.setToolTip(box.currentText())
             self.dashboard.set_fan_source(ch, box.currentText())
         self.sync_inline_source()
-        self.dashboard.refresh_sensor_mapping()
 
     def source_changed(self, ch: int) -> None:
         box = self.source_boxes[ch - 1]
@@ -1809,7 +1808,6 @@ class FanArgbWindow(QMainWindow):
         self.settings.setValue(f"source{ch}", box.currentData())
         self.dashboard.set_fan_source(ch, box.currentText())
         self.sync_inline_source()
-        self.dashboard.refresh_sensor_mapping()
 
     def _update_secondary_box(self) -> None:
         if not hasattr(self, "secondary_source_box"):

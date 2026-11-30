@@ -429,11 +429,6 @@ class CaseLayoutPanel(QWidget):
         canvas,canvas_box=_card()
         heading=QHBoxLayout()
         heading.addWidget(_label("Vinga Elegant · mATX","labelTitle"),1)
-        self.preview_draft=QCheckBox("Передперегляд ефекту")
-        self.preview_draft.setChecked(True)
-        self.preview_draft.setToolTip("Локальна симуляція вибраного ефекту на корпусі. Не надсилає команди ESP32.")
-        self.preview_draft.toggled.connect(lambda _: self._preview())
-        heading.addWidget(self.preview_draft)
         canvas_box.addLayout(heading)
         # v34: the case itself is the selector. Keep local view-state
         # controls for existing settings/handlers, not as a visible toolbar.
@@ -481,8 +476,6 @@ class CaseLayoutPanel(QWidget):
         self.identify_status=_label('')
         self.identify_status.hide()
         canvas_box.addWidget(self.identify_status)
-        self.preview_note=_label("Чернетка ефекту · локально")
-        canvas_box.addWidget(self.preview_note)
         left=QWidget()
         self.map_column=left
         left_layout=QVBoxLayout(left);left_layout.setContentsMargins(0,0,0,0);left_layout.setSpacing(10)
@@ -1105,17 +1098,12 @@ class CaseLayoutPanel(QWidget):
         if counts is None or len(counts)!=8:counts=[24]*8
         shell=getattr(self.controller,"dashboard",None)
         frames={}
-        caption="Останні відомі команди / кадри · не вимір LED"
-        if self.preview_draft.isChecked():
-            if self.group_editor_active:
-                caption="Чернетка групи · локально, без запису в ESP32"
-                try:frames=preview_group(self._effective_group(),self.data["positions"],counts,now)
-                except (ValueError,IndexError):frames={}
-                if not frames:caption="Чернетка групи · немає доступних каналів"
-            elif shell is not None:
-                frames,note=shell.case_argb_draft_frames(now,counts)
-                caption=note+" · без запису в ESP32"
-        if self.preview_note.text()!=caption:self.preview_note.setText(caption)
+        # Always show the selected draft. The preview never sends commands.
+        if self.group_editor_active:
+            try:frames=preview_group(self._effective_group(),self.data["positions"],counts,now)
+            except (ValueError,IndexError):frames={}
+        elif shell is not None:
+            frames,_=shell.case_argb_draft_frames(now,counts)
         for ch,fan in self.fans.items():
             available=bool((self.mask & self.installed_mask) & (1 << (ch-1)))
             known_available=bool(shell and shell.is_connected and not shell._demo and available)
