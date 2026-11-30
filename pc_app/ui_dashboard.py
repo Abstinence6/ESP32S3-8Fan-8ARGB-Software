@@ -841,7 +841,7 @@ class DashboardShell(QWidget):
             app_panel=self.application_profiles_panel
             buttons=[
                 (self.case_layout.identify_button,"bolt"),
-                (self.fan_curve_numeric,"sliders"),(app_panel.add_button,"plus"),
+                (app_panel.add_button,"plus"),
                 (app_panel.simulate_button,"bolt"),(app_panel.save_button,"save"),
                 (panel.refresh_button,"refresh"),(panel.wifi_save,"save"),
                 (panel.wifi_disable,"off"),(panel.mqtt_save,"save"),
@@ -1807,10 +1807,6 @@ class DashboardShell(QWidget):
         self.fan_curve_operating = _label("Робоча точка: —", "minor", True)
         self.fan_curve_operating.setMinimumWidth(0)
         self.curve_footer.addWidget(self.fan_curve_operating,1)
-        self.fan_curve_numeric = QPushButton("Редагувати точки числами…")
-        self.fan_curve_numeric.setToolTip("Змінює локальну чернетку; запис у ESP32 — окремою кнопкою.")
-        self.fan_curve_numeric.clicked.connect(self.controller.edit_curve_numbers)
-        self.curve_footer.addWidget(self.fan_curve_numeric)
         chart.addLayout(self.curve_footer)
         split.addWidget(self._fan_chart_column)
         split.addWidget(self.fan_control_panel)

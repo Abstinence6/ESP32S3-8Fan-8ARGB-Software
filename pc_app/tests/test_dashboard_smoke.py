@@ -1592,7 +1592,6 @@ class DashboardSmokeTests(unittest.TestCase):
 
     def test_numeric_curve_editor_is_local_validated_and_uses_existing_save(self):
         from unittest.mock import patch
-        from PySide6.QtCore import QPoint
         from PySide6.QtWidgets import QDialog, QDialogButtonBox, QSpinBox
         from protocol import DEFAULT_CURVE, make_curve_command
 
@@ -1606,13 +1605,11 @@ class DashboardSmokeTests(unittest.TestCase):
         self.window.show()
         shell.show_page("fans")
         self.app.processEvents()
-        button = shell.fan_curve_numeric
-        scroll = shell.stack.currentWidget()
-        scroll.ensureWidgetVisible(button)
-        self.assertTrue(scroll.viewport().rect().contains(
-            button.mapTo(scroll.viewport(), QPoint(button.width() - 1, button.height() - 1))))
+        self.assertFalse(hasattr(shell, "fan_curve_numeric"))
         with patch.object(self.window, "send", return_value=True) as send:
-            button.click()
+            # Keep testing the internal validation routine without a visible
+            # numerical editor button.
+            self.window.edit_curve_numbers()
             dialog = self.window.findChild(QDialog, "curveNumericEditor")
             spins = dialog.findChildren(QSpinBox)
             self.assertEqual(len(spins), 10)
@@ -2265,7 +2262,8 @@ class DashboardSmokeTests(unittest.TestCase):
         self.window.show()
         shell.show_page("fans")
         self.assertIs(shell.curve_footer.itemAt(0).widget(),shell.fan_curve_operating)
-        self.assertIs(shell.curve_footer.itemAt(1).widget(),shell.fan_curve_numeric)
+        self.assertEqual(shell.curve_footer.count(),1)
+        self.assertFalse(hasattr(shell,"fan_curve_numeric"))
         with patch.object(self.window,"send",return_value=True) as send:
             shell.set_connected(True,"COM5")
             board.begin()
