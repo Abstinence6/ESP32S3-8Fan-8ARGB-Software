@@ -2046,6 +2046,37 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertFalse(panel._sensor_pins)
             self.assertEqual(panel.pc_saved_pins.text(), "—")
 
+    def test_uart_gpio_candidates_follow_firmware_capability(self):
+        from unittest.mock import patch
+        panel=self.window.dashboard.device_settings.gpio_dialog
+        with patch.object(self.window,"send",return_value=True):
+            panel.set_connected(True)
+            panel.set_supported(True, n16r8=True, prototype=True, roles=True)
+            pwm=panel.controls["PWM",1]
+            pwr,sense=panel.pc_pin_controls
+            self.assertFalse(pwm.model().item(pwm.findData(43)).isEnabled())
+            self.assertFalse(sense.model().item(sense.findData(44)).isEnabled())
+            self.assertEqual(pwr.findData(43),-1)
+            panel.set_connected(False)
+            panel.set_connected(True)
+            panel.set_supported(True,n16r8=True,prototype=True,roles=True,uart_free=True)
+            panel.handle_line("GPIO PWM 21 17 39 42 6 16 10 14")
+            panel.handle_line("GPIO TACH 47 11 40 2 5 15 9 13")
+            panel.handle_line("GPIO ARGB 48 18 41 1 4 7 8 12")
+            panel.handle_line("GPIO PC 38 44")
+            panel.handle_line("GPIO_END REBOOT=0")
+            self.assertTrue(pwm.model().item(pwm.findData(43)).isEnabled())
+            self.assertEqual(pwr.currentData(),38)
+            self.assertEqual(sense.currentData(),44)
+            panel._observe_sensor_pin("DS18B20",43)
+            self.assertFalse(sense.model().item(sense.findData(43)).isEnabled())
+            panel.set_connected(False)
+            panel.set_connected(True)
+            panel.set_supported(True,n16r8=True,prototype=True,roles=True)
+            self.assertFalse(pwm.model().item(pwm.findData(43)).isEnabled())
+            self.assertFalse(sense.model().item(sense.findData(44)).isEnabled())
+            panel.set_connected(False)
+
     def test_n16r8_gpio_factory_uses_active_rerouted_pinmap(self):
         from unittest.mock import patch
         from PySide6.QtWidgets import QMessageBox
