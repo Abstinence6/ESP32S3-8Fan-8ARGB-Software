@@ -3545,6 +3545,37 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertEqual(panel.device_api_version,0)
             with self.assertRaises(ValueError):panel._latest_preflight("ota")
 
+    def test_usb_update_requests_fresh_slot_before_confirmation(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QMessageBox
+        panel=self.window.dashboard.maintenance_panel
+        port=SimpleNamespace(port="COM23",is_lan=False)
+        reply="OTA READY=1 ENABLED=1 TARGET=FANARGB-OTA-V1:N16R8-PROTO2-DC IP=192.168.1.230 PORT=8765 ACTIVE=65536"
+        with patch.object(self.window,"port",port), patch.object(self.window,"send",return_value=True) as send, patch.object(QMessageBox,"warning",return_value=QMessageBox.StandardButton.No) as confirm:
+            panel.set_device_version({"VERSION":"13","SERIAL":"8"})
+            self.assertIsNone(panel.ota_active_offset)
+            panel.start_latest("usb")
+            send.assert_called_once_with("OTA?");confirm.assert_not_called()
+            self.assertTrue(panel.busy())
+            self.window.handle_line(reply)
+            self.app.processEvents()
+            confirm.assert_called_once()
+            self.assertEqual(panel.ota_active_offset,65536)
+            self.assertFalse(panel.busy())
+            # Even a populated cache must not start flashing before fresh evidence.
+            confirm.reset_mock();panel.start_latest("usb");confirm.assert_not_called()
+            self.window.handle_line(reply.replace("PROTO2-DC","PROTO2-LOCKED"))
+            self.app.processEvents();confirm.assert_not_called()
+            self.assertIn("TARGET=",panel.status.text())
+            panel.start_latest("usb")
+            panel._cancel_usb_probe("USB: timeout")
+            self.window.handle_line(reply);self.app.processEvents()
+            confirm.assert_not_called();self.assertFalse(panel.busy())
+            panel.start_latest("usb");panel.clear_device()
+            self.window.handle_line(reply);self.app.processEvents()
+            confirm.assert_not_called();self.assertFalse(panel.busy())
+
     def test_ota_finished_without_result_releases_controls(self):
         from unittest.mock import patch
         from types import SimpleNamespace

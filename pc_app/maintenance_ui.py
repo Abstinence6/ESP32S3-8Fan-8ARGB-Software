@@ -5,7 +5,7 @@ import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import QThread, Signal, QTimer
 from PySide6.QtWidgets import (
     QFileDialog, QGroupBox, QHBoxLayout, QLabel,
     QMessageBox, QProgressBar, QPushButton, QVBoxLayout, QSizePolicy, QWidget, QMenu,
@@ -74,6 +74,10 @@ class MaintenancePanel(QGroupBox):
         self._auto_context=None
         self._auto_result=None
         self._expected_version=None
+        self._usb_probe=None
+        self._usb_probe_timer=QTimer(self)
+        self._usb_probe_timer.setSingleShot(True)
+        self._usb_probe_timer.timeout.connect(lambda:self._cancel_usb_probe("USB: немає відповіді OTA? за 5 с; перевір консоль ESP32"))
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0,0,0,0)
@@ -144,7 +148,7 @@ class MaintenancePanel(QGroupBox):
     def busy(self):
         release=getattr(getattr(self,"github_updates",None),"worker",None)
         ota=getattr(self,"ota_dialog",None)
-        return bool(self._auto_context is not None or (ota is not None and ota._pending is not None)
+        return bool(self._usb_probe is not None or self._auto_context is not None or (ota is not None and ota._pending is not None)
                     or any(w is not None and w.isRunning() for w in (self.worker,release)))
 
     def clear_device(self):
@@ -153,6 +157,8 @@ class MaintenancePanel(QGroupBox):
         self.ota_target="";self.ota_ip=""
         self.ota_ready=self.ota_enabled=False
         self.ota_active_offset=None;self.ota_supported=False
+        if self._usb_probe is not None:
+            self._cancel_usb_probe("USB: ESP32 відключено під час зчитування OTA?")
 
     def set_device_version(self,fields):
         try:self.device_api_version=max(0,int(fields.get("VERSION",0)))
@@ -168,20 +174,23 @@ class MaintenancePanel(QGroupBox):
         if self.github_updates.release and not self.busy():
             self.github_updates._checked(self.github_updates.release,"")
 
-    def _latest_preflight(self,method):
+    def _latest_preflight(self,method,*,require_slot=True):
         port=self.controller.port
         if not port or self.device_api_version <= 0:
             raise ValueError("Підключи ESP32 і дочекайся відповіді VERSION?")
         state=str(getattr(self.controller.dashboard,"current_pc_state","unknown"))
         if state=="on":raise ValueError("ПК увімкнений: перепрошивання заборонено")
         if method=="usb":
-            if self.ota_target!=FIRMWARE_TARGET or not self.ota_supported or not self.ota_ready:
-                raise ValueError("USB: потрібна відповідь OTA? з сумісною ціллю та розміткою")
             if getattr(port,"is_lan",False):raise ValueError("Для USB потрібен COM-порт")
             flash_preflight(state,is_proxy=isinstance(port,SerialProxyClient))
-            offset=self.ota_active_offset
-            if type(offset) is not int or not 0x10000<=offset<0x1000000 or offset%0x10000:
-                raise ValueError("Не підтверджено активний application-слот. Використай OTA або окреме відновлення.")
+            if require_slot:
+                if self.ota_target!=FIRMWARE_TARGET:
+                    raise ValueError("USB: TARGET="+(self.ota_target or "невідомий")+"; очікується "+FIRMWARE_TARGET)
+                if not self.ota_supported or not self.ota_ready:
+                    raise ValueError("USB: OTA? не підтвердив READY=1 та сумісну розмітку")
+                offset=self.ota_active_offset
+                if type(offset) is not int or not 0x10000<=offset<0x1000000 or offset%0x10000:
+                    raise ValueError("USB: не підтверджено активний application-слот (ACTIVE="+str(offset)+")")
             com=str(getattr(port,"port",None) or self.controller.port_box.currentData())
             if not com or com=="None" or com=="LAN":raise ValueError("Не визначено COM")
             return com
@@ -200,9 +209,41 @@ class MaintenancePanel(QGroupBox):
 
     def start_latest(self,method):
         if self.busy():return
+        if method!="usb":
+            self._start_latest_verified(method);return
+        try:self._latest_preflight("usb",require_slot=False)
+        except (OSError,ValueError) as exc:
+            message="Оновлення заблоковано: "+str(exc)
+            self.status.setText(message);self.controller.log(message);return
+        # Never depend on OTA? sent only at connect time. The same explicit
+        # click starts a bounded read-only discovery, then the normal dialog.
+        probe=self._usb_probe=(self.controller.port,)
+        self.status.setText("USB: зчитую активний слот ESP32 (OTA?)…")
+        self.github_updates._update_buttons()
+        self._usb_probe_timer.start(5000)
+        if not self.controller.send("OTA?") and self._usb_probe is probe:
+            self._cancel_usb_probe("USB: не вдалося надіслати OTA?")
+
+    def _cancel_usb_probe(self,message):
+        if self._usb_probe is None:return
+        self._usb_probe_timer.stop();self._usb_probe=None
+        self.status.setText(message);self.controller.log(message)
+        self.github_updates._update_buttons()
+
+    def _finish_usb_probe(self,probe):
+        if self._usb_probe is not probe:return
+        if self.controller.port is not probe[0]:
+            self._cancel_usb_probe("USB: підключення ESP32 змінилося");return
+        self._usb_probe_timer.stop();self._usb_probe=None
+        self.github_updates._update_buttons()
+        self._start_latest_verified("usb")
+
+    def _start_latest_verified(self,method):
+        if self.busy():return
         try:destination=self._latest_preflight(method)
         except (OSError,ValueError) as exc:
-            self.status.setText("Оновлення заблоковано: "+str(exc));return
+            message="Оновлення заблоковано: "+str(exc)
+            self.status.setText(message);self.controller.log(message);return
         original_port=self.controller.port
         original_release=self.device_release
         original_api=self.device_api_version
@@ -272,7 +313,9 @@ class MaintenancePanel(QGroupBox):
         # The already confirmed single action may proceed without a second dialog.
         started=(self.flash() if ctx["method"]=="usb" else
                  self.ota_dialog.start(False,confirmed=True,expected_sha256=digest))
-        if not started:self._end_latest("Запис не розпочато: перевір стан ПК та підключення")
+        if not started:
+            detail=self.status.text() if ctx["method"]=="usb" else self.ota_dialog.status.text()
+            self._end_latest("Запис не розпочато: "+detail)
         # Each transport owns its terminal cleanup on the GUI thread.
 
     def _end_latest(self,message):
@@ -321,6 +364,12 @@ class MaintenancePanel(QGroupBox):
                 self.ota_active_offset = None
         if self.ota_dialog is not None:
             self.ota_dialog.handle_line(line)
+        if self._usb_probe is not None and line.startswith("OTA "):
+            probe=self._usb_probe
+            # Run the modal confirmation outside the serial receive handler.
+            QTimer.singleShot(0,lambda:self._finish_usb_probe(probe))
+        elif self._usb_probe is not None and line.startswith("ERR OTA"):
+            self._cancel_usb_probe("USB: "+line)
 
     def export_settings(self) -> None:
         path, _ = QFileDialog.getSaveFileName(
