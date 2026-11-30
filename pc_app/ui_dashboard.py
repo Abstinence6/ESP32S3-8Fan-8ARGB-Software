@@ -611,7 +611,7 @@ class DashboardShell(QWidget):
             ("channels", "Канали FAN / ARGB"), ("groups", "Групи вентиляторів"),
             ("argb", "ARGB у ESP32"), ("fan", "TACH і пороги"),
             ("windows", "Windows"), ("firmware", "Прошивка"),
-            ("gpio", "GPIO"), ("local", "Датчики ESP32"),
+            ("gpio", "GPIO · піни та датчики ESP32"),
             ("console", "Консоль"), ("charts", "Графіки"),
         ):
             choices.append((
@@ -825,7 +825,7 @@ class DashboardShell(QWidget):
                     self.device_settings.channel_icon_labels[kind,ch].setPixmap(pixmap)
             for index, key in enumerate(self.device_settings._tab_keys):
                 icon = {"windows": "windows", "firmware": "esp32", "wifi": "wifi",
-                        "mqtt": "link", "gpio": "esp32", "local": "sensors",
+                        "mqtt": "link", "gpio": "esp32",
                         "console": "logs", "charts": "chart"}[key]
                 self.service_workspace_tabs.setTabIcon(index, _nav_icon(icon, color))
             for tabs, icons in (
@@ -857,7 +857,7 @@ class DashboardShell(QWidget):
                 (self.sensor_manager.remove_helper_button,"trash"),(self.console_clear_button,"trash"),
             ]
             if features.PC_POWER:
-                buttons.extend(((self.pc_gpio_button,"esp32"),(self.pc_refresh_button,"refresh"),
+                buttons.extend(((self.pc_refresh_button,"refresh"),
                     (self.pc_buttons["on"],"check"),(self.pc_buttons["off"],"off"),
                     (self.pc_buttons["force"],"off")))
             buttons.append((panel.gpio_dialog.pc_pin_refresh,"refresh"))
@@ -2901,9 +2901,6 @@ class DashboardShell(QWidget):
         pc_box.setTitle("Керування")
         pc_box.setMinimumHeight(110)
         layout.addWidget(pc_box)
-        self.pc_gpio_button = QPushButton("Налаштування GPIO")
-        self.pc_gpio_button.clicked.connect(lambda: self._open_device_tab("gpio"))
-        layout.addWidget(self.pc_gpio_button, alignment=Qt.AlignmentFlag.AlignLeft)
         for i in range(pc_box.layout().count()):
             control = pc_box.layout().itemAt(i).widget()
             if isinstance(control, QPushButton):
@@ -3002,27 +2999,6 @@ class DashboardShell(QWidget):
         gl.addStretch(1)
         chart.show()
         self._sensor_service_pages.append((graphs,"Графіки"))
-        # The tab remains discoverable in production, but the existing
-        # feature flag still blocks all hardware access and configuration.
-        local=_ActiveTabPage()
-        ll=QVBoxLayout(local)
-        if not features.LOCAL_ESP_SENSORS:
-            notice=QFrame()
-            notice.setObjectName("systemBanner")
-            notice.setProperty("state","warning")
-            notice_layout=QVBoxLayout(notice)
-            notice_layout.addWidget(_label("Локальні датчики вимкнено","labelTitle",True))
-            notice_layout.addWidget(_label("DS18B20 / NTC недоступні у поточній конфігурації проєкту. Налаштування пінів — у вкладці GPIO.", "minor",True))
-            ll.addWidget(notice)
-            self.hardware_sensor.hide()
-        else:
-            ll.addWidget(self.hardware_sensor)
-        local_gpio_button = QPushButton("Налаштування GPIO")
-        local_gpio_button.clicked.connect(lambda: self._open_device_tab("gpio"))
-        ll.addWidget(local_gpio_button, alignment=Qt.AlignmentFlag.AlignLeft)
-        ll.addStretch(1)
-        self._local_sensor_page=local
-
     def _refresh_sensor_summary_cards(self):
         if not hasattr(self,"sensor_summary_cards"):return
         c=self.controller
@@ -3049,12 +3025,12 @@ class DashboardShell(QWidget):
         self.device_settings.detach_operational_tabs()
         self.device_settings.gpio_dialog.mount_sensor_gpio(
             self.hardware_sensor, features.LOCAL_ESP_SENSORS)
-        if not features.LOCAL_ESP_SENSORS:
+        if features.LOCAL_ESP_SENSORS:
+            self.device_settings.gpio_dialog.layout().addWidget(self.hardware_sensor)
+        else:
             self.hardware_sensor.setParent(self)
             self.hardware_sensor.hide()
             self.hardware_sensor.setEnabled(False)
-        if self._local_sensor_page is not None:
-            self.device_settings.add_local_sensor_tab(self._local_sensor_page)
         self.device_settings.fan_groups.setParent(self)
         self.device_settings.fan_groups.hide()
         # Board is the single visible group editor; the original dialog retains

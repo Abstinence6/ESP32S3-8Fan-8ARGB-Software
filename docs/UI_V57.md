@@ -33,3 +33,7 @@ The v58 identify action shows the selected channel, prevents overlapping request
 ## v60 PC Power and auxiliary GPIO
 
 Restored the PC Power workspace, with the existing confirmed power actions and a link to GPIO. The original DS18B20 and NTC editors are mounted in GPIO, not duplicated on the sensor-readings page. PC pin assignments are read-only firmware information; the existing compile-time hardware guard remains unchanged. No unsafe defaults or automatic pin assignment were added. The v60 mockup simulates PC power actions only.
+
+## v61 — unified GPIO workspace
+
+The separate ESP32 sensors tab is merged into GPIO. The existing sensor configuration and (when supported by the build) live readings and graph share that workspace. Disabled sensor controls retain the existing safety restrictions. Legacy `local` tab selection resolves to `gpio`. The GPIO shortcut on the PC Power page is removed; power actions and GPIO readback are unchanged.

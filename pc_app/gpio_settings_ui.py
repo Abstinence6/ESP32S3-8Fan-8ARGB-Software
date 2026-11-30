@@ -70,6 +70,7 @@ class GpioSettingsDialog(QDialog):
                 grid.addWidget(box, ch, col)
                 self.controls[(kind, ch)] = box
         scroller.setWidget(holder)
+        scroller.setMinimumHeight(holder.sizeHint().height() + 2 * scroller.frameWidth() + 4)
         root.addWidget(scroller)
         actions = QHBoxLayout()
         self.refresh_button = QPushButton("Прочитати з ESP")

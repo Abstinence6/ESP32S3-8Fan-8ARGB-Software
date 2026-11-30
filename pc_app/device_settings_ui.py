@@ -1240,13 +1240,6 @@ class DeviceSettingsPanel(QWidget):
         self._fit_active_tab()
         self._show_tab_actions(0)
 
-    def add_local_sensor_tab(self, page) -> None:
-        """Mount DS18B20/NTC without duplicating hardware controls or flags."""
-        self._tab_keys=(*self._tab_keys,'local')
-        self._tab_policies.append(page.sizePolicy())
-        self.tabs.addTab(page,'Датчики ESP32')
-        self._fit_active_tab()
-
     def merge_workspace_tabs(self, extra_pages) -> None:
         """Mount the v57 Windows and controller pages into one native tab bar."""
         existing = {
@@ -1256,8 +1249,10 @@ class DeviceSettingsPanel(QWidget):
         }
         for key, title, widget in extra_pages:
             existing[key] = (title, widget, widget.sizePolicy())
-        order = ("windows", "firmware", "wifi", "mqtt", "gpio", "local", "console", "charts")
+        order = ("windows", "firmware", "wifi", "mqtt", "gpio", "console", "charts")
         previous = str(self.controller.settings.value("settingsWorkspaceTabV57", "windows"))
+        if previous == "local":
+            previous = "gpio"
         self.tabs.blockSignals(True)
         try:
             while self.tabs.count():
@@ -1299,6 +1294,8 @@ class DeviceSettingsPanel(QWidget):
             self.action_stack.setCurrentIndex(action_index)
 
     def select_tab(self, key: str) -> bool:
+        if key == "local":  # Legacy saved navigation / callers.
+            key = "gpio"
         if key not in self._tab_keys:
             return False
         self.tabs.setCurrentIndex(self._tab_keys.index(key))
@@ -1319,7 +1316,7 @@ class DeviceSettingsPanel(QWidget):
                 policy.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
             widget.setSizePolicy(policy)
             widget.updateGeometry()
-        if self._tab_keys[self.tabs.currentIndex()] in ("local", "windows", "firmware", "console", "charts"):
+        if self._tab_keys[self.tabs.currentIndex()] in ("gpio", "windows", "firmware", "console", "charts"):
             self.tabs.setMaximumHeight(16777215)
         else:
             self.tabs.setMaximumHeight(max(page.sizeHint().height(), page.minimumSizeHint().height())

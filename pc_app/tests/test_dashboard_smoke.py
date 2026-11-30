@@ -180,7 +180,7 @@ class DashboardSmokeTests(unittest.TestCase):
         panel = shell.device_settings
         self.assertEqual([panel.tabs.tabText(i) for i in range(panel.tabs.count())],
                          ["Windows", "Прошивка", "Wi-Fi", "MQTT / HA", "GPIO",
-                          "Датчики ESP32", "Консоль", "Графіки"])
+                          "Консоль", "Графіки"])
         self.assertTrue(shell.fan_control_tabs.widget(2).isAncestorOf(panel.fan_ppr))
         self.assertTrue(shell.stack.widget(shell.page_index["argb"])
                         .isAncestorOf(panel.rgb_count))
@@ -1211,7 +1211,7 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertGreater(target.stat().st_size, 10_000)
         panel = self.window.dashboard.device_settings
         self.window.dashboard.show_page("esp32")
-        for tab_key in ("windows", "firmware", "wifi", "mqtt", "gpio", "local", "console", "charts"):
+        for tab_key in ("windows", "firmware", "wifi", "mqtt", "gpio", "console", "charts"):
             self.assertTrue(panel.select_tab(tab_key))
             self.app.processEvents()
             target = output / f"esp32-{tab_key}.png"
@@ -1285,7 +1285,7 @@ class DashboardSmokeTests(unittest.TestCase):
 
     def test_workspaces_are_focused_and_responsive(self):
         shell = self.window.dashboard
-        self.assertEqual(shell.service_workspace_tabs.count(), 8)
+        self.assertEqual(shell.service_workspace_tabs.count(), 7)
         self.window.show()
         for width in (1080, 1510):
             self.window.resize(width, 850)
@@ -2112,7 +2112,7 @@ class DashboardSmokeTests(unittest.TestCase):
             panel = shell.device_settings
             self.assertIs(shell.service_workspace_tabs, panel.tabs)
             self.assertEqual(panel._tab_keys,
-                ("windows", "firmware", "wifi", "mqtt", "gpio", "local", "console", "charts"))
+                ("windows", "firmware", "wifi", "mqtt", "gpio", "console", "charts"))
             self.assertTrue(panel.select_tab("windows"))
             self.app.processEvents()
             self.assertTrue(shell.sensor_manager.isVisible())
@@ -2695,11 +2695,13 @@ class DashboardSmokeTests(unittest.TestCase):
         self.window.show()
         shell.show_page("pc")
         self.app.processEvents()
-        self.assertTrue(shell.pc_gpio_button.isVisible())
+        self.assertFalse(hasattr(shell, "pc_gpio_button"))
         self.assertFalse(shell.pc_buttons["on"].isEnabled())
-        shell.pc_gpio_button.click()
+        shell.show_page("esp32")
+        self.assertTrue(shell.device_settings.select_tab("gpio"))
         self.app.processEvents()
         self.assertIs(shell.device_settings.tabs.currentWidget(), gpio)
+        self.assertNotIn("local", shell.device_settings._tab_keys)
         panel = shell.hardware_sensor
         self.assertTrue(gpio.isAncestorOf(panel.gpio_card))
         self.assertTrue(gpio.isAncestorOf(panel.ds_gpio))
@@ -2725,10 +2727,10 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertFalse(panel.ntc_supported)
         self.assertFalse(panel.available)
         self.assertFalse(shell.temperature_source_button.isEnabled())
-        shell.device_settings.select_tab("local")
+        self.assertTrue(shell.device_settings.select_tab("local"))  # legacy alias
         self.app.processEvents()
-        self.assertFalse(shell.device_settings.tabs.currentWidget().isAncestorOf(panel.ds_gpio))
-        self.assertFalse(panel.ds_gpio.isVisible())
+        self.assertIs(shell.device_settings.tabs.currentWidget(), gpio)
+        self.assertTrue(panel.ds_gpio.isVisible())
 
     def test_pc_power_pin_readback_and_state_gating(self):
         from unittest.mock import patch
@@ -3299,7 +3301,7 @@ class DashboardSmokeTests(unittest.TestCase):
         panel=shell.device_settings
         self.window.show()
         shell.show_page("esp32")
-        self.assertEqual(panel.tabs.count(),8)
+        self.assertEqual(panel.tabs.count(),7)
         self.assertTrue(panel.select_tab("gpio"))
         self.app.processEvents()
         self.assertIs(panel.tabs.currentWidget(),panel.gpio_dialog)
@@ -3403,7 +3405,7 @@ class DashboardSmokeTests(unittest.TestCase):
 
     def test_esp32_tabs_preserve_safe_readback_and_password_masking(self):
         panel = self.window.dashboard.device_settings
-        self.assertEqual(panel.tabs.count(), 8)
+        self.assertEqual(panel.tabs.count(), 7)
         self.assertFalse(panel.tabs.tabBar().drawBase())
         self.assertTrue(panel.select_tab("mqtt"))
         self.assertFalse(panel.select_tab("unsupported"))
@@ -3517,7 +3519,7 @@ class DashboardSmokeTests(unittest.TestCase):
         for row in panel.channel_rows["FAN"].values():
             self.assertTrue(panel.channel_tables["FAN"].isAncestorOf(row["fallback"]))
             self.assertEqual((row["fallback"].minimum(),row["fallback"].maximum()),(0,100))
-        self.assertEqual(panel.tabs.count(), 8)
+        self.assertEqual(panel.tabs.count(), 7)
         sent = []
         self.window.send = lambda command: sent.append(command) or True
         shell.set_connected(True, "COM7")
@@ -3873,7 +3875,7 @@ class DashboardSmokeTests(unittest.TestCase):
             tabs=shell.service_workspace_tabs
             self.assertEqual([tabs.tabText(i) for i in range(tabs.count())],
                 ["Windows","Прошивка","Wi-Fi","MQTT / HA","GPIO",
-                 "Датчики ESP32","Консоль","Графіки"])
+                 "Консоль","Графіки"])
             self.assertEqual(self.window.sensor_tabs.count(),2)
             self.assertNotIn("sensors",shell.nav)
             self.assertTrue(shell.device_settings.select_tab("windows"))
@@ -3884,9 +3886,10 @@ class DashboardSmokeTests(unittest.TestCase):
             self.app.processEvents()
             self.assertTrue(self.window.sensor_charts.isVisible())
             shell.show_page("esp32")
-            self.assertTrue(shell.device_settings.select_tab("local"))
+            self.assertTrue(shell.device_settings.select_tab("gpio"))
             self.app.processEvents()
             self.assertTrue(shell.hardware_sensor.isVisible())
+            self.assertTrue(shell.device_settings.gpio_dialog.isAncestorOf(shell.hardware_sensor))
             send.assert_not_called()
 
     def test_nwinfo_local_sensors_reach_gui_and_fan_choices(self):
@@ -3968,7 +3971,7 @@ class DashboardSmokeTests(unittest.TestCase):
         shell.set_connected(True, "TEST")
         self.window.show()
         shell.show_page("esp32")
-        self.assertTrue(shell.device_settings.select_tab("local"))
+        self.assertTrue(shell.device_settings.select_tab("gpio"))
         self.window.handle_line("HTEMP ENABLED=1 VALID=0")
         self.app.processEvents()
         # Global sensor hardware may expose an ADC GPIO selector, but
@@ -3979,7 +3982,8 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertTrue(gpio.isAncestorOf(panel.ds_gpio))
         self.assertTrue(gpio.isAncestorOf(panel.ntc_gpio))
         self.assertTrue(panel.ntc_box.isAncestorOf(panel.ntc_gpio))
-        self.assertFalse(panel.ntc_gpio.isVisible())
+        self.assertTrue(panel.ntc_gpio.isVisible())
+        self.assertFalse(panel.ntc_gpio.isEnabled())
         self.assertTrue(panel.rescan.isVisible())
 
         # New firmware exposes the global NTC editor; the per-FAN controls
