@@ -50,6 +50,19 @@ class BackupTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_backup(export_settings(Settings({"installedChannelMaskV1": invalid})))
 
+    def test_physical_case_and_fan_sizes_backup(self):
+        from pc_app.case_geometry import CaseGeometry
+        from pc_app.case_layout import DEFAULT_POSITIONS
+        sizes=[120,140,92,80,120,120,120,120]
+        geometry=CaseGeometry.load("",DEFAULT_POSITIONS,sizes)
+        geometry.mount(2,"tray",140)
+        source=Settings({"caseGeometryV1":geometry.dumps(),"caseFanSizesV1":str(sizes)})
+        destination=Settings()
+        self.assertEqual(restore_settings(destination,export_settings(source)),2)
+        self.assertEqual(CaseGeometry.loads(destination.data["caseGeometryV1"],sizes).dumps(),geometry.dumps())
+        for key,value in (("caseGeometryV1",'{"version":1}'),("caseFanSizesV1","[1]")):
+            with self.assertRaises(ValueError):validate_backup(export_settings(Settings({key:value})))
+
     def test_malformed_key_rejected_before_writes(self):
         destination = Settings({"autoProfiles": "false"})
         backup = {"schema": 1, "application": "FanARGBControl",

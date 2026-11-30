@@ -3391,6 +3391,48 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertTrue(case._stacked)
         self.assertEqual(shell.stack.currentWidget().horizontalScrollBar().maximum(),0)
 
+    def test_physical_case_views_share_geometry_and_do_not_write(self):
+        from unittest.mock import patch
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QMessageBox
+        from pc_app.case_geometry import CaseGeometry, KEY as PHYSICAL_KEY
+        shell=self.window.dashboard
+        panel=shell.case_layout
+        shell.show_page("argb")
+        self.window.resize(1510,930);self.window.show()
+        self.app.processEvents()
+        panel.select_fan(3)
+        old=[list(p) for p in panel.data["positions"]]
+        with patch.object(self.window,"send") as send:
+            for mode in ("iso","front","top","side"):
+                panel.projection_choice.setCurrentIndex(panel.projection_choice.findData(mode))
+                self.app.processEvents()
+                self.assertIs(panel.view_stack.currentWidget(),panel.physical_canvas)
+                self.assertEqual(panel.physical_canvas.mode,mode)
+                self.assertFalse(panel.physical_canvas.grab().isNull())
+            controls=panel.geometry_controls
+            controls.plane.setCurrentIndex(controls.plane.findData("front"))
+            controls.air.setCurrentIndex(controls.air.findData("in"))
+            controls.coords[1].setValue(100);controls.coords[2].setValue(220)
+            controls.coords[2].editingFinished.emit()
+            model=panel.physical_geometry
+            self.assertEqual(model.fan(3)["xyz"][1:],[100,220])
+            self.assertFalse(controls.coords[0].isEnabled())
+            panel.projection_choice.setCurrentIndex(panel.projection_choice.findData("top"))
+            self.assertEqual(model.fan(3)["xyz"][1:],[100,220])
+            self.assertEqual(panel.data["positions"],old)
+            stored=CaseGeometry.loads(str(self.window.settings.value(PHYSICAL_KEY)),panel.fan_sizes)
+            self.assertEqual(stored.fan(3),model.fan(3))
+            panel.projection_choice.setCurrentIndex(panel.projection_choice.findData("xy"))
+            self.assertIs(panel.view_stack.currentWidget(),panel.view)
+            self.assertTrue(controls.isHidden())
+            with patch.object(QMessageBox,"question",return_value=QMessageBox.StandardButton.Yes):
+                panel.copy_physical_xy.click()
+            self.assertEqual(panel.data["positions"][2][:2],model.legacy_xy(3))
+            self.assertEqual(panel.data["positions"][2][2],old[2][2])
+            self.assertEqual(model.fan(3)["xyz"][1:],[100,220])
+            send.assert_not_called()
+
     def test_case_layout_drag_rotation_and_group_draft_do_not_write(self):
         from unittest.mock import patch
         shell=self.window.dashboard

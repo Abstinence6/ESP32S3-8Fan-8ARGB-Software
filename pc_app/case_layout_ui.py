@@ -17,11 +17,18 @@ from PySide6.QtWidgets import (QWidget,QHBoxLayout,QVBoxLayout,QFormLayout,QGrap
     QGraphicsScene,QGraphicsObject,QGraphicsItem,QLabel,QComboBox,QSpinBox,QCheckBox,
     QPushButton,QListWidget,QListWidgetItem,QAbstractItemView,QColorDialog,
     QFrame,QGridLayout,QSizePolicy,QDialog,QDialogButtonBox,QLineEdit,QInputDialog,QSlider,
-    QBoxLayout,QStyledItemDelegate,QStyle)
+    QBoxLayout,QStyledItemDelegate,QStyle,QStackedWidget,QMessageBox)
 try:
     from .case_layout import (KEY,LAYOUTS,FIRST_SPATIAL,MAX_LAYOUT,GROUP_PRESETS,MODES,DEFAULT_POSITIONS,LEGACY_DEFAULT_POSITIONS,CASE_W,CASE_H,FAN_SIZE,FAN_SIZES_MM,FAN_VIEW_MARGIN,load_fan_sizes,GRID,clamp_position,loads,dumps,group_command,parse_group,parse_group_geometry,preview_group)
 except ImportError:
     from case_layout import (KEY,LAYOUTS,FIRST_SPATIAL,MAX_LAYOUT,GROUP_PRESETS,MODES,DEFAULT_POSITIONS,LEGACY_DEFAULT_POSITIONS,CASE_W,CASE_H,FAN_SIZE,FAN_SIZES_MM,FAN_VIEW_MARGIN,load_fan_sizes,GRID,clamp_position,loads,dumps,group_command,parse_group,parse_group_geometry,preview_group)
+
+try:
+    from .case_geometry import CaseGeometry, KEY as PHYSICAL_KEY, VIEWS, VIEW_LABELS
+    from .case_geometry_ui import CaseProjectionCanvas, CasePlacementControls, edit_case_dimensions
+except ImportError:
+    from case_geometry import CaseGeometry, KEY as PHYSICAL_KEY, VIEWS, VIEW_LABELS
+    from case_geometry_ui import CaseProjectionCanvas, CasePlacementControls, edit_case_dimensions
 
 # Chassis follows the current theme; ring artwork retains its contrast.
 ACCENT = "#6bbdff"
@@ -446,6 +453,10 @@ class CaseLayoutPanel(QWidget):
         if [p[:2] for p in self.data["positions"]]==[list(p[:2]) for p in LEGACY_DEFAULT_POSITIONS]:
             for p,new in zip(self.data["positions"],DEFAULT_POSITIONS):p[:2]=new[:2]
             controller.settings.setValue(KEY,dumps(self.data))
+        self.physical_geometry=CaseGeometry.load(str(controller.settings.value(PHYSICAL_KEY,"")),
+                                                 self.data["positions"],self.fan_sizes)
+        # Save the migrated physical layout once, independently of later FXGROUP readbacks.
+        controller.settings.setValue(PHYSICAL_KEY,self.physical_geometry.dumps())
         self.installed_mask=255
         self.fan_installed_mask=255
         self.channel_names=None
@@ -466,8 +477,23 @@ class CaseLayoutPanel(QWidget):
         self._workspace_width_limit=None
         canvas,canvas_box=_card()
         heading=QHBoxLayout()
-        heading.addWidget(_label("Vinga Elegant · mATX","labelTitle"),1)
+        heading.addWidget(_label("Корпус · 2.5D","labelTitle"),1)
         canvas_box.addLayout(heading)
+        view_row=QHBoxLayout()
+        self.projection_choice=QComboBox()
+        self.projection_choice.setAccessibleName("Проєкція корпусу")
+        for mode in VIEWS:self.projection_choice.addItem(VIEW_LABELS[mode],mode)
+        self.projection_choice.addItem("ARGB XY","xy")
+        view_row.addWidget(self.projection_choice,1)
+        self.case_dimensions=QPushButton("Розміри…")
+        self.case_dimensions.clicked.connect(lambda:edit_case_dimensions(self))
+        view_row.addWidget(self.case_dimensions)
+        self.copy_physical_xy=QPushButton("XY з макета")
+        self.copy_physical_xy.clicked.connect(self._copy_physical_to_xy)
+        view_row.addWidget(self.copy_physical_xy)
+        canvas_box.addLayout(view_row)
+        self.geometry_note=_label("")
+        canvas_box.addWidget(self.geometry_note)
         # v34: the case itself is the selector. Keep local view-state
         # controls for existing settings/handlers, not as a visible toolbar.
         self.appearance=QComboBox(self);self.appearance.addItems(("Vinga Elegant","Каркас","Схема"))
@@ -486,7 +512,13 @@ class CaseLayoutPanel(QWidget):
         self.view.setMaximumHeight(round(610*CASE_H/CASE_W))
         self.view.setMinimumWidth(260)
         self.view.setMaximumWidth(610)
-        canvas_box.addWidget(self.view,alignment=Qt.AlignmentFlag.AlignHCenter)
+        self.physical_canvas=CaseProjectionCanvas(self)
+        self.view_stack=QStackedWidget()
+        self.view_stack.setMinimumSize(260,300)
+        self.view_stack.setMaximumSize(610,542)
+        self.view_stack.addWidget(self.physical_canvas)
+        self.view_stack.addWidget(self.view)
+        canvas_box.addWidget(self.view_stack,alignment=Qt.AlignmentFlag.AlignHCenter)
         self.fans={}
         for ch,pos in enumerate(self.data["positions"],1):
             item=FanItem(self,ch)
@@ -571,6 +603,7 @@ class CaseLayoutPanel(QWidget):
         for i in range(1,9):self.selection.addItem(f"FAN {i:02d} / ARGB {i:02d}",i)
         self.selection.currentIndexChanged.connect(lambda: self.select_fan(self.selection.currentData()))
         self.selection.setParent(fan_card)
+        fan_box.addWidget(self.selection)
         self.selection.hide()
         selected_info=QHBoxLayout()
         self.selected_info=selected_info
@@ -600,6 +633,8 @@ class CaseLayoutPanel(QWidget):
         self.fan_size.setCurrentIndex(self.fan_size.findData(self.fan_sizes[self.selected-1]))
         self.fan_size.currentIndexChanged.connect(self._fan_size_changed)
         size_row.addWidget(self.fan_size,1);fan_box.addLayout(size_row)
+        self.geometry_controls=CasePlacementControls(self)
+        fan_box.addWidget(self.geometry_controls)
         # A single angle control matches the approved layout. Shift+wheel
         # and the numeric spinbox remain available for exact adjustment.
         self.rotate_buttons=[]
@@ -729,12 +764,53 @@ class CaseLayoutPanel(QWidget):
         for field in (self.gap,self.speed,self.bright,self.fade): field.valueChanged.connect(self._changed)
         for field in (self.direction,self.boot): field.toggled.connect(self._changed)
         self.loading=False
+        self.projection_choice.currentIndexChanged.connect(self._projection_changed)
+        view=str(controller.settings.value("caseProjectionV1","iso"))
+        self.projection_choice.setCurrentIndex(max(0,self.projection_choice.findData(view)))
+        self._projection_changed()
         self._load()
         self.select_fan(1,activate=False)
         self.set_group_editor(False)
         self.set_supported(False)
         self.timer=QTimer(self);self.timer.setInterval(60);self.timer.timeout.connect(self._preview);self.timer.start()
         self.deadline=QTimer(self);self.deadline.setSingleShot(True);self.deadline.timeout.connect(self._timeout)
+
+    def _projection_changed(self):
+        mode=self.projection_choice.currentData()
+        physical=mode!="xy"
+        if physical:self.physical_canvas.set_mode(mode)
+        self.view_stack.setCurrentWidget(self.physical_canvas if physical else self.view)
+        self.case_dimensions.setVisible(physical)
+        self.copy_physical_xy.setVisible(not physical)
+        self.selection.setVisible(physical)
+        self.geometry_controls.setVisible(physical)
+        self.geometry_note.setText(("Обери канал · ізометрія для огляду; перетягування у видах збоку, спереду та зверху." if mode=="iso" else
+                                   "Перетягни вентилятор вздовж його площини. Потік: IN — вдув, OUT — видув." if physical else
+                                   "Окрема XY-геометрія просторових ARGB-ефектів. XY з макета змінює лише локальну чернетку."))
+        self.controller.settings.setValue("caseProjectionV1",mode)
+        self.geometry_controls.refresh(force=True)
+        self.physical_canvas.update()
+
+    def _physical_changed(self,save=True):
+        if save:self.controller.settings.setValue(PHYSICAL_KEY,self.physical_geometry.dumps())
+        if hasattr(self,"geometry_controls"):self.geometry_controls.refresh(force=True)
+        self.physical_canvas.update()
+
+    def _copy_physical_to_xy(self):
+        if self.pending is not None:return
+        if QMessageBox.question(self,"Геометрія ARGB XY",
+                "Замінити локальні XY-позиції всіх 8 каналів проєкцією фізичного макета збоку? "
+                "Дані ESP32 не зміняться до застосування групи.",
+                QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No)!=QMessageBox.StandardButton.Yes:return
+        self.loading=True
+        try:
+            for ch in range(1,9):
+                xy=self.physical_geometry.legacy_xy(ch)
+                self.data["positions"][ch-1][:2]=xy
+                self.fans[ch].setPos(*xy)
+        finally:self.loading=False
+        self.save_local();self._draw_links();self._update_inspector()
+        self.status.setText("XY-чернетка оновлена з фізичного макета · ESP32 не змінено")
 
     def mount_individual_editor(self, editor):
         """Reparent the existing zone controls; retain all protocol handlers."""
@@ -803,6 +879,7 @@ class CaseLayoutPanel(QWidget):
         self.backdrop.dark = bool(dark)
         self.view.setBackgroundBrush(QBrush(QColor("#101318" if dark else "#eef2f7")))
         self.backdrop.update()
+        self.physical_canvas.update()
         for fan in self.fans.values():fan.update()
         self.order.viewport().update()
 
@@ -1130,6 +1207,8 @@ class CaseLayoutPanel(QWidget):
         item.prepareGeometryChange()
         self.fan_sizes[ch-1]=size
         self.controller.settings.setValue("caseFanSizesV1",json.dumps(self.fan_sizes))
+        self.physical_geometry.move(ch,self.physical_geometry.fan(ch)["xyz"],size)
+        self._physical_changed()
         item.update();self._draw_links();self._update_inspector()
 
     def _update_inspector(self):
@@ -1185,6 +1264,8 @@ class CaseLayoutPanel(QWidget):
         total=sum(counts[ch-1] for ch in members) if counts and len(counts)==8 else None
         self.group_summary.setText(f"{self.group_names[self.slot-1]} · {len(members)} каналів · "+(f"{total} LED" if total is not None else "— LED"))
         self._refresh_order_labels()
+        self.geometry_controls.refresh()
+        self.physical_canvas.update()
         self._buttons()
 
     def _draw_links(self):
@@ -1224,6 +1305,7 @@ class CaseLayoutPanel(QWidget):
             item=self.scene.addPolygon(arrow,QPen(Qt.PenStyle.NoPen),QBrush(QColor(color)))
             item.setZValue(1);item.setAcceptedMouseButtons(Qt.MouseButton.NoButton);self.links.append(item)
         self._display_order=ch
+        self.physical_canvas.update()
 
     def _preview(self, now=None):
         if not self.isVisible():return
@@ -1347,6 +1429,7 @@ class CaseLayoutPanel(QWidget):
         self._identify_on=False
         if ch in self.fans:
             self.fans[ch].update()
+        self.physical_canvas.update()
 
     def _tick_identify(self):
         ch=self._identify_channel
@@ -1381,6 +1464,7 @@ class CaseLayoutPanel(QWidget):
         if on!=self._identify_on:
             self._identify_on=on
             self.fans[ch].update()
+            self.physical_canvas.update()
 
     def _identify(self):
         if not self._can_identify():return

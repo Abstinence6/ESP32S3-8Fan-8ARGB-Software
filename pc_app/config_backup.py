@@ -15,7 +15,7 @@ _ALLOWED = re.compile(
     r"autoProfiles|smoothTemperatures|minimizeToTray|"
     r"sacnEnabled|argbStudioPreset|nwinfoProviders|"
     r"fanGroupsV1|fanHealthRefsV1|appProfileRulesV1|appProfilesEnabled|"
-    r"reactiveHostSourcesV1|caseLayoutV1|gameSyncV1|installedChannelMaskV1)$"
+    r"reactiveHostSourcesV1|caseLayoutV1|caseGeometryV1|caseFanSizesV1|gameSyncV1|installedChannelMaskV1)$"
 )
 
 
@@ -47,14 +47,16 @@ def validate_backup(data: object) -> dict[str, str]:
         from .application_profiles import loads as app_loads
         from .tach_health import load_references
         from .reactive_argb import load_slots
-        from .case_layout import loads as case_loads, validate_installed_mask
+        from .case_layout import loads as case_loads, validate_installed_mask, FAN_SIZE, FAN_SIZES_MM
+        from .case_geometry import CaseGeometry
         from .game_sync import loads as game_loads
     except ImportError:
         from fan_groups import loads as groups_loads
         from application_profiles import loads as app_loads
         from tach_health import load_references
         from reactive_argb import load_slots
-        from case_layout import loads as case_loads, validate_installed_mask
+        from case_layout import loads as case_loads, validate_installed_mask, FAN_SIZE, FAN_SIZES_MM
+        from case_geometry import CaseGeometry
         from game_sync import loads as game_loads
     for key, reader in (("fanGroupsV1", groups_loads),
                         ("appProfileRulesV1", app_loads),
@@ -62,6 +64,13 @@ def validate_backup(data: object) -> dict[str, str]:
                         ("reactiveHostSourcesV1", load_slots), ("caseLayoutV1", case_loads), ("gameSyncV1", game_loads), ("installedChannelMaskV1", validate_installed_mask)):
         if key in values:
             reader(values[key])
+    sizes=[FAN_SIZE]*8
+    if "caseFanSizesV1" in values:
+        sizes=json.loads(values["caseFanSizesV1"])
+        if not isinstance(sizes,list) or len(sizes)!=8 or any(type(v) is not int or v not in FAN_SIZES_MM for v in sizes):
+            raise ValueError("Invalid fan sizes")
+    if "caseGeometryV1" in values:
+        CaseGeometry.loads(values["caseGeometryV1"],sizes)
     return values
 
 

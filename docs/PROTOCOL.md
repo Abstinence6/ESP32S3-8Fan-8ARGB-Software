@@ -83,6 +83,28 @@ manual commissioning mode remains raw; thermal, sensor, stall, master and
 DC-driver guards retain priority. Recheck manually chosen floors after a
 motor, drive topology or PWM frequency change.
 
+## Physical 2.5D PC case layout (desktop only)
+
+The ARGB workspace can show the case from the side, front, top and in isometry.
+The same eight fan placements are shared between views. Coordinates are
+millimetres: X rear to front, Y glass to motherboard tray, Z bottom to top.
+Choose a mounting plane (front/rear/top/bottom/side/tray), fan size
+(80/92/120/140 mm), position and intake/exhaust. Orthogonal views allow
+dragging along the mounting plane, with optional 10 mm snapping. Isometry
+is for selection and preview; numeric fields allow precise placement.
+The starting chassis dimensions (450 x 210 x 450 mm) and 25 mm fan thickness
+are illustrative; configure actual internal dimensions in the desktop UI.
+
+Physical placements are stored locally as caseGeometryV1, separate from
+caseLayoutV1 (the existing firmware-compatible XY effect geometry).
+Migration infers mounts from the old side view once. FXGROUP readback and
+profile changes cannot replace physical placements. The ARGB XY view keeps
+the old layout and offers an explicit copy of the physical side projection
+into the local XY draft. Applying or saving a group remains the only way
+to send its XY effect mapping. This does not extend the firmware protocol
+to genuine XYZ spatial effects. The 2.5D canvas is a schematic, not a
+collision/airflow simulation or an optical measurement.
+
 ## Runtime fan PWM frequency
 
 `VERSION?` advertises `FAN_PWM_NVS=1` when these commands are supported and
