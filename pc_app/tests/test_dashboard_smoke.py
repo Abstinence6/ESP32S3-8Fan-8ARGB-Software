@@ -2002,6 +2002,43 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertTrue(board.group_tiles[0].isChecked())
             send.assert_not_called()
 
+    def test_individual_fallback_range_write_and_readback(self):
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QMessageBox
+        shell=self.window.dashboard
+        panel=shell.device_settings
+        shell.set_connected(True,"COM5")
+        shell.set_channel_mask(255)
+        with patch.object(self.window,"send",return_value=True) as send:
+            panel.set_version(13,8)
+            panel.set_fallback_supported(True)
+            def read(ch,pwm):
+                panel.on_fan_config(f"CONFIG {ch} TYPE=3 PPR=2 CRIT=90 STALL=0 FALLBACK={pwm}")
+            for ch in range(1,9):read(ch,100)
+            self.assertTrue(panel.channel_rows["FAN"][1]["fallback"].isEnabled())
+            panel.channel_rows["FAN"][1]["fallback"].setValue(0)
+            panel.channel_rows["FAN"][2]["fallback"].setValue(37)
+            send.reset_mock()
+            with patch.object(QMessageBox,"question",return_value=QMessageBox.StandardButton.Yes):
+                panel._save_channel_rows("FAN")
+            self.assertEqual(send.call_args.args,("FALLBACKCH 1 0",))
+            panel.handle_line("OK FALLBACKCH_SAVED")
+            self.assertEqual(send.call_args.args,("CONFIG 1",))
+            read(1,0)
+            self.app.processEvents()
+            self.assertEqual(send.call_args.args,("FALLBACKCH 2 37",))
+            panel.handle_line("OK FALLBACKCH_SAVED")
+            read(2,37)
+            self.app.processEvents()
+            self.assertIsNone(panel._row_batch_kind)
+            self.assertEqual(panel._fan_snapshot[1]["fallback"],0)
+            self.assertEqual(panel._fan_snapshot[2]["fallback"],37)
+            self.assertEqual(panel._fan_snapshot[3]["fallback"],100)
+            self.assertIn("підтверджено",panel.channel_batch_status["FAN"].text())
+            panel.set_fallback_supported(False)
+            self.assertFalse(panel.channel_rows["FAN"][1]["fallback"].isEnabled())
+            self.assertTrue(panel.channel_rows["FAN"][1]["ppr"].isEnabled())
+
     def test_fan_tach_and_shared_parameters_live_in_one_full_height_table(self):
         from unittest.mock import patch
         shell=self.window.dashboard
@@ -2018,7 +2055,7 @@ class DashboardSmokeTests(unittest.TestCase):
                 self.app.processEvents()
                 self.assertTrue(panel.fan_box.isHidden())
                 self.assertTrue(panel.fan_pwm_box.isHidden())
-                self.assertTrue(panel.fallback_box.isHidden())
+                self.assertFalse(hasattr(panel,"fallback_box"))
                 self.assertFalse(hasattr(shell,"fan_hardware_toggle"))
                 self.assertEqual(set(panel.channel_rows["FAN"]),set(range(1,9)))
                 for ch in range(1,9):
@@ -2028,8 +2065,7 @@ class DashboardSmokeTests(unittest.TestCase):
                     editor=panel.channel_rows["FAN"][ch]["ppr"]
                     self.assertLessEqual(editor.mapTo(scroll.viewport(),editor.rect().bottomRight()).y(),
                                          scroll.viewport().height()-1)
-                for widget in (panel.fan_pwm_frequency,panel.fan_pwm_save,panel.fan_pwm_refresh,
-                               panel.fallback_spin,panel.fallback_save):
+                for widget in (panel.fan_pwm_frequency,panel.fan_pwm_save,panel.fan_pwm_refresh):
                     self.assertTrue(table.isAncestorOf(widget))
                     self.assertTrue(widget.isVisible())
                     self.assertLessEqual(widget.mapTo(scroll.viewport(),widget.rect().bottomRight()).y(),
@@ -3033,7 +3069,9 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertTrue(shell.fan_control_tabs.widget(1).isAncestorOf(self.window.type_box))
         self.assertIn("всіх вентиляторів",panel.fan_pwm_frequency.accessibleName())
         self.assertTrue(panel.channel_tables["FAN"].isAncestorOf(panel.fan_pwm_frequency))
-        self.assertTrue(panel.channel_tables["FAN"].isAncestorOf(panel.fallback_spin))
+        for row in panel.channel_rows["FAN"].values():
+            self.assertTrue(panel.channel_tables["FAN"].isAncestorOf(row["fallback"]))
+            self.assertEqual((row["fallback"].minimum(),row["fallback"].maximum()),(0,100))
         self.assertEqual(panel.tabs.count(), 4)
         sent = []
         self.window.send = lambda command: sent.append(command) or True

@@ -1324,6 +1324,7 @@ class FanArgbWindow(QMainWindow):
                 if channel_mask is not None:
                     self.dashboard.set_channel_mask(int(channel_mask))
                 serial_version = int(fields.get("SERIAL", 5))
+                self.dashboard.device_settings.set_fallback_supported(fields.get("FALLBACK_CH") == "1")
                 self.dashboard.device_settings.set_version(version, serial_version)
                 self.dashboard.device_settings.set_fan_pwm_supported(
                     fields.get("FAN_PWM_NVS") == "1"
@@ -1331,7 +1332,6 @@ class FanArgbWindow(QMainWindow):
                 self.argb_state_supported = fields.get("ARGB_STATE") == "1"
                 self.argb_rgb_supported = fields.get("ARGB_RGB") == "1"
                 self.targb_full_supported = fields.get("TARGB_FULL") == "1"
-                self.dashboard.device_settings.set_fallback_supported(fields.get("FALLBACK") == "1")
                 self._argb_poll_counts = {}
                 if self.argb_state_supported:
                     self.send("ARGBSTATE?")

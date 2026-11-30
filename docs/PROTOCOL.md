@@ -185,3 +185,7 @@ because PWM-driven motor behavior depends on the changed power hardware.
 `MQTT?` prints current broker and state. `MQTT HOST <host> <1..65535>`,
 `MQTT AUTH <user> <password>`, `MQTT AUTH CLEAR`, `MQTT ON|OFF` manage optional
 local-broker MQTT. See [MQTT.md](MQTT.md) for topic and safety details.
+
+### Individual FAN reserve PWM
+
+Firmware advertising `FALLBACK_CH=1` supports `FALLBACKCH <ch> <0..100>` (channels 1–8). The reply `OK FALLBACKCH_SAVED` indicates the per-channel preference was persisted; verify it with `CONFIG <ch>` and its `FALLBACK=<percent>` field. Other channels are unchanged. The default is 100%; a valid legacy common reserve is inherited until the independent record is first saved. The setting is a reserve preference, not an override of the hardware interlock, startup, stall or thermal safety. The existing conservative minimum applied duty and escalation to 100% on long sensor loss remain. Legacy global reserve commands are retained for compatibility but are no longer advertised to the desktop app.
