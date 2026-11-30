@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF
+from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF, QPixmap, QLinearGradient, QBrush
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QFormLayout,
     QComboBox, QSpinBox, QLabel, QDialog, QDialogButtonBox, QCheckBox, QSizePolicy)
 try:
@@ -11,11 +11,25 @@ try:
                                 VIEW_AXES, FREE_MOUNTS, STRIP_LENGTH_MAX, STRIP_WIDTH,
                                 STRIP_THICKNESS, box_edges, depth, hull, project)
     from .case_layout import FIRST_SPATIAL
+    from .case_artwork import build_artwork, vertices, FACES
 except ImportError:
     from case_geometry import (PLANES, PLANE_LABELS, VIEW_LABELS, VIEW_DIRECTIONS,
                                VIEW_AXES, FREE_MOUNTS, STRIP_LENGTH_MAX, STRIP_WIDTH,
                                 STRIP_THICKNESS, box_edges, depth, hull, project)
     from case_layout import FIRST_SPATIAL
+    from case_artwork import build_artwork, vertices, FACES
+
+# Material colors are stable across views; only the theme and face lighting vary.
+MATERIALS = {
+    "frame": ("#465568","#8798aa"), "tray": ("#263544","#c4cfda"),
+    "floor": ("#283848","#b6c4d2"), "panel": ("#596a7e","#96a8b9"),
+    "vent": ("#4d6072","#95a6b7"), "board": ("#264b43","#6b9a85"),
+    "metal": ("#8194a4","#9eaebc"), "port": ("#18232e","#586a7d"),
+    "cpu": ("#bec9d1","#c6d2dc"), "heatsink": ("#637588","#a0aebd"),
+    "slot": ("#151f29","#647789"), "ram": ("#435e76","#738da5"),
+    "m2": ("#394c60","#8497ac"), "psu": ("#334152","#8293a7"),
+    "gpu": ("#354252","#8797aa"), "gpu_top": ("#526578","#a1b1c0"),
+}
 
 
 class CaseProjectionCanvas(QWidget):
@@ -28,6 +42,8 @@ class CaseProjectionCanvas(QWidget):
         self._drag=None
         self._scale=1.0
         self._offset=(0.,0.)
+        self._art_cache_key=None
+        self._art_cache=None
         self.setObjectName("physicalCaseCanvas")
         self.setAccessibleName("Фізичний 2.5D макет корпусу")
         self.setMinimumSize(260,300)
@@ -93,40 +109,86 @@ class CaseProjectionCanvas(QWidget):
         p.drawPolygon(QPolygonF([b,QPointF(b.x()-7*ux-3*uy,b.y()-7*uy+3*ux),
                                   QPointF(b.x()-7*ux+3*uy,b.y()-7*uy-3*ux)]))
 
+    def _face(self,p,points,color,edge=None):
+        p.setPen(QPen(QColor(edge),.55) if edge else Qt.PenStyle.NoPen)
+        p.setBrush(color if isinstance(color,QColor) else QColor(color))
+        p.drawPolygon(self._polygon(points))
+
+    def _solid(self,p,points,basis,color,edge):
+        """Shade oriented cuboids with the same projection as the hit geometry."""
+        direction=VIEW_DIRECTIONS[self.mode]
+        faces=[]
+        for axis,sign,indices in FACES:
+            normal=tuple(sign*v for v in basis[axis])
+            if sum(a*b for a,b in zip(normal,direction))<=1e-6:continue
+            # Keep face lighting dependent on world normal, not on screen rotation.
+            shade=max(68,min(128,round(98+26*normal[2]-12*normal[0]-9*normal[1])))
+            face=[points[i] for i in indices]
+            faces.append((sum(depth(self.mode,q) for q in face)/4,face,shade))
+        for _,face,shade in sorted(faces,key=lambda item:item[0]):
+            self._face(p,face,QColor(color).lighter(shade),edge)
+
+    def _artwork(self,p,model,dark,corners):
+        """Cached cutaway shell and representative internals; no serial state."""
+        cooler=any((self.owner.fan_installed_mask&(1<<(ch-1))) and
+                   model.fan(ch)["plane"]=="cpu" for ch in range(1,9))
+        dpr=self.devicePixelRatioF()
+        key=(self.width(),self.height(),dpr,self.mode,dark,model.dimensions,cooler,
+             self.owner.snap_enabled)
+        if self._art_cache_key!=key or self._art_cache is None:
+            pix=QPixmap(max(1,round(self.width()*dpr)),max(1,round(self.height()*dpr)))
+            pix.setDevicePixelRatio(dpr);pix.fill(Qt.GlobalColor.transparent)
+            a=QPainter(pix);a.setRenderHint(QPainter.RenderHint.Antialiasing)
+            gradient=QLinearGradient(0,0,self.width(),self.height())
+            gradient.setColorAt(0,QColor("#182330" if dark else "#f8fafc"))
+            gradient.setColorAt(1,QColor("#0b1119" if dark else "#dce5ee"))
+            a.fillRect(self.rect(),QBrush(gradient))
+            a.setPen(Qt.PenStyle.NoPen)
+            glass=QColor("#6988a5" if dark else "#97b3cb");glass.setAlpha(24)
+            a.setBrush(glass);a.drawPolygon(self._outline(corners))
+            shell,hardware=build_artwork(model.dimensions,model.cpu_center(),cooler)
+            identity=((1,0,0),(0,1,0),(0,0,1))
+            def part_depth(part):
+                return depth(self.mode,[(x+y)/2 for x,y in zip(part.low,part.high)])
+            edge="#1e2935" if dark else "#718397"
+            # Put the far panels first, then structural details and hardware.
+            for parts in ([q for q in shell if q.role in ("tray","floor")],
+                          [q for q in shell if q.role not in ("tray","floor")],
+                          hardware):
+                for part in sorted(parts,key=part_depth):
+                    color=MATERIALS[part.role][0 if dark else 1]
+                    self._solid(a,vertices(part),identity,color,edge)
+            # Fine shell outline: retain the recognizable enclosure without
+            # drawing an opaque glass panel over interactive fans.
+            outline="#677b90" if dark else "#8394a5"
+            for i,j in box_edges():
+                self._line(a,self._point(corners[i]),self._point(corners[j]),outline,.75)
+            if self.mode in ("iso","side"):
+                font=QFont("Segoe UI");font.setPixelSize(9);font.setBold(True);a.setFont(font)
+                a.setPen(QColor("#a5bbce" if dark else "#354b5f"))
+                labels={"board":"mATX","psu":"PSU","gpu":"GPU","cpu":"CPU"}
+                for part in hardware:
+                    if part.role not in labels:continue
+                    if part.role=="cpu" and cooler:continue
+                    xyz=[(x+y)/2 for x,y in zip(part.low,part.high)]
+                    xyz[1]=part.low[1]
+                    pt=self._point(xyz)
+                    a.drawText(QRectF(pt.x()-24,pt.y()-7,48,14),
+                               Qt.AlignmentFlag.AlignCenter,labels[part.role])
+            a.end()
+            self._art_cache=pix;self._art_cache_key=key
+        p.drawPixmap(0,0,self._art_cache)
+
     def paintEvent(self,event):
         p=QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         model=self.geometry_model
         dark=self.owner.backdrop.dark
-        bg="#111924" if dark else "#eef3f8"
-        outline="#53677d" if dark else "#8496a9"
         text="#d6e2ee" if dark else "#35475d"
-        p.fillRect(self.rect(),QColor(bg))
         corners=model.corners()
         self._fit(corners)
-        # Transparent case envelope; all mounts remain selectable even on the far side.
-        p.setPen(Qt.PenStyle.NoPen)
-        panel=QColor("#4f6a86" if dark else "#a8bcd2");panel.setAlpha(34)
-        p.setBrush(panel);p.drawPolygon(self._outline(corners))
-        for a,b in box_edges():
-            self._line(p,self._point(corners[a]),self._point(corners[b]),outline)
+        self._artwork(p,model,dark,corners)
         d,w,h=model.dimensions
-        # Reference motherboard silhouette (mATX), not a clearance guarantee.
-        if d>=264 and h>=264:
-            board=[(15,w-6,30),(259,w-6,30),(259,w-6,274),(15,w-6,274)]
-            p.setPen(QPen(QColor(outline),.9,Qt.PenStyle.DashLine))
-            board_color=QColor("#53738c");board_color.setAlpha(45)
-            p.setBrush(board_color);p.drawPolygon(self._polygon(board))
-            if self.mode in ("side","iso"):
-                pt=self._point((137,w-6,152));p.setPen(QColor(outline))
-                p.drawText(QRectF(pt.x()-35,pt.y()-9,70,18),Qt.AlignmentFlag.AlignCenter,"mATX")
-            x,y,z=model.cpu_center()
-            socket=[(x+dx,y-1,z+dz) for dx,dz in ((-22,-22),(22,-22),(22,22),(-22,22))]
-            p.setPen(QPen(QColor("#99b7c5"),1.1));p.setBrush(QColor("#597785"))
-            p.drawPolygon(self._polygon(socket))
-            if self.mode in ("side","iso"):
-                pt=self._point((x,y-1,z));p.setPen(QColor(text))
-                p.drawText(QRectF(pt.x()-22,pt.y()-8,44,16),Qt.AlignmentFlag.AlignCenter,"CPU")
         objects=[]
         for ch in range(1,9):
             bit=1<<(ch-1)
@@ -172,24 +234,43 @@ class CaseProjectionCanvas(QWidget):
         polygon=self._outline(vertices);self._hits.append((ch,"fan",polygon))
         chosen=ch==self.owner.selected and self.owner.geometry_controls.object_kind=="fan"
         edge="#ef9b70" if not model.fits(vertices) else "#6bbdff" if chosen else (fan.group_color if not separate else None) or ("#7b8da1" if dark else "#65798e")
-        p.setPen(QPen(QColor(edge),2.0 if chosen else 1.0))
-        p.setBrush(QColor("#263444" if dark else "#c4d0de"));p.drawPolygon(polygon)
+        self._solid(p,vertices,model.fan_basis(ch),"#344352" if dark else "#b7c4d1",edge)
+        if chosen or not model.fits(vertices):
+            p.setPen(QPen(QColor(edge),1.7));p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPolygon(polygon)
         facing=model.fan_face_visible(ch,self.mode)
         if facing:
             def at(r,a):return model.ring_point(ch,self.mode,r,a)
             def ring(r,n=36):return self._polygon([at(r,i*math.tau/n) for i in range(n)])
             square=self._polygon([at(size/math.sqrt(2),math.pi/4+i*math.pi/2) for i in range(4)])
             p.setPen(QPen(QColor(edge),1.5 if chosen else .9))
-            p.setBrush(QColor("#19232f" if dark else "#dde6f0"));p.drawPolygon(square)
-            p.setPen(QPen(QColor("#53677d"),1.0))
-            p.setBrush(QColor("#101923" if dark else "#b0c1d2"));p.drawPolygon(ring(size*.437))
+            p.setBrush(QColor("#263341" if dark else "#dbe5ed"));p.drawPolygon(square)
+            # Separate frame, rim, recessed rotor and nine curved blade profiles.
+            p.setPen(QPen(QColor("#788b9e" if dark else "#8a9bab"),.8))
+            p.setBrush(QColor("#16212c" if dark else "#a1b2c3"));p.drawPolygon(ring(size*.465,48))
+            p.setPen(QPen(QColor("#53677d"),.6))
+            p.setBrush(QColor("#0e1620" if dark else "#8e9eae"));p.drawPolygon(ring(size*.345,48))
+            for i in range(9):
+                a=i*math.tau/9
+                shape=[(0.105,0.0),(0.19,-.06),(0.29,-.16),(0.335,-.13),
+                       (0.332,.20),(0.29,.33),(0.21,.34),(0.12,.20)]
+                p.setPen(QPen(QColor("#334456" if dark else "#697e92"),.55))
+                p.setBrush(QColor("#8093a8" if dark else "#c1cfdb"))
+                p.drawPolygon(self._polygon([at(size*r,a+theta) for r,theta in shape]))
+                self._line(p,self._point(at(size*.17,a+.05)),self._point(at(size*.29,a+.18)),
+                           "#a4b5c7" if dark else "#e3ebf2",.65)
+            p.setPen(QPen(QColor("#6c8298"),.8))
+            p.setBrush(QColor("#344658" if dark else "#91a4b7"));p.drawPolygon(ring(size*.115,24))
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor("#62768c" if dark else "#8c9fb5"))
-            for i in range(7):
-                a=i*math.tau/7
-                p.drawPolygon(self._polygon([at(size*.10,a),at(size*.32,a+.17),
-                    at(size*.31,a+.55),at(size*.13,a+.48)]))
-            p.setBrush(QColor("#344658"));p.drawPolygon(ring(size*.105,18))
+            p.setBrush(QColor("#5f7389" if dark else "#acbac7"));p.drawPolygon(ring(size*.072,20))
+            # Four fastener recesses in the corners, scaled with the frame.
+            for i in range(4):
+                pt=self._point(at(size*.59,math.pi/4+i*math.pi/2))
+                radius=max(1.2,min(3.5,size*self._scale*.027))
+                p.setPen(QPen(QColor("#728598"),.75));p.setBrush(QColor("#141e29"))
+                p.drawEllipse(pt,radius,radius)
+                p.setPen(Qt.PenStyle.NoPen);p.setBrush(QColor("#8a9caf"))
+                p.drawEllipse(pt,radius*.45,radius*.45)
             if self.owner.installed_mask&(1<<(ch-1)) and not separate:
                 counts=self.owner.controller.led_counts
                 n=max(1,min(32,int(counts[ch-1] if counts and len(counts)==8 else 24)))
@@ -205,7 +286,9 @@ class CaseProjectionCanvas(QWidget):
                         color=QColor("#ffffff" if self.owner._identify_on else "#141d28")
                     else:
                         color=QColor(*colors[int(i*len(colors)/n)]) if colors else QColor("#425166")
-                    q=self._point(at(size*.39,i*math.tau/n))
+                    q=self._point(at(size*.405,i*math.tau/n))
+                    glow=QColor(color);glow.setAlpha(36)
+                    p.setBrush(glow);p.drawEllipse(q,led_radius*1.65,led_radius*1.65)
                     p.setBrush(color);p.drawEllipse(q,led_radius,led_radius)
         vector=model.air_vector(ch)
         if self.owner.fan_installed_mask&(1<<(ch-1)):
@@ -220,7 +303,10 @@ class CaseProjectionCanvas(QWidget):
             label+=" IN" if entry["airflow"]=="in" else " OUT"
         font=QFont("Segoe UI");font.setPixelSize(10);font.setBold(chosen);p.setFont(font)
         width=max(32,len(label)*6+8)
-        rect=QRectF(center.x()-width/2,center.y()-8,width,16)
+        # Keep the rotor visible; place status at the lower edge when possible.
+        y=polygon.boundingRect().bottom()-15 if facing else center.y()-8
+        y=max(23,min(self.height()-42,y))
+        rect=QRectF(max(2,min(self.width()-width-2,center.x()-width/2)),y,width,16)
         p.setPen(Qt.PenStyle.NoPen);p.setBrush(QColor("#111b27"))
         p.drawRoundedRect(rect,3,3);p.setPen(QColor("#f0f5fa"));p.drawText(rect,Qt.AlignmentFlag.AlignCenter,label)
 
@@ -230,8 +316,9 @@ class CaseProjectionCanvas(QWidget):
         polygon=self._outline(vertices);self._hits.append((ch,"strip",polygon))
         chosen=ch==self.owner.selected and self.owner.geometry_controls.object_kind=="strip"
         edge="#ef9b70" if not model.fits(vertices) else "#6bbdff" if chosen else fan.group_color or "#7b8da1"
-        p.setPen(QPen(QColor(edge),2.0 if chosen else 1.0))
-        p.setBrush(QColor("#273646" if dark else "#d6e0eb"));p.drawPolygon(polygon)
+        self._solid(p,vertices,model.strip_basis(ch),"#627b90" if dark else "#c9d5df",edge)
+        if chosen or not model.fits(vertices):
+            p.setPen(QPen(QColor(edge),1.6));p.setBrush(Qt.BrushStyle.NoBrush);p.drawPolygon(polygon)
         counts=self.owner.controller.led_counts
         count=max(1,min(170,int(counts[ch-1] if counts and len(counts)==8 else 24)))
         n=min(64,count)

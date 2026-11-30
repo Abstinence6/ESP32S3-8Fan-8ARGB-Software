@@ -124,7 +124,12 @@ the old layout and offers an explicit copy of the physical side projection
 into the local XY draft (the bar center replaces the fan center for a bar
 channel). Applying or saving a group remains the only way
 to send its XY effect mapping. This does not extend the firmware protocol
-to genuine XYZ spatial effects. The 2.5D canvas is a schematic, not a
+to genuine XYZ spatial effects. The detailed cutaway draws a shaded chassis, mATX motherboard, DIMMs, GPU,
+front-mounted PSU (where the reference chassis has room) and a representative
+CPU heatsink when a CPU fan is present. Static artwork is cached per view,
+size, theme and chassis geometry; movable fan and ARGB objects remain drawn
+separately and selectable. The artwork is illustrative, not a CAD measurement.
+The 2.5D canvas is a schematic, not a
 collision/airflow simulation or an optical measurement.
 
 ## Runtime fan PWM frequency

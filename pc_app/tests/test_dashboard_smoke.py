@@ -3433,6 +3433,30 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertEqual(model.fan(3)["xyz"][1:],[100,220])
             send.assert_not_called()
 
+    def test_detailed_case_artwork_reuses_cache_without_changing_layout(self):
+        from unittest.mock import patch
+        shell=self.window.dashboard;panel=shell.case_layout
+        shell.show_page("argb");self.window.resize(1510,930);self.window.show()
+        panel.set_installed_masks(255,255);panel.select_fan(1)
+        panel.projection_choice.setCurrentIndex(panel.projection_choice.findData("iso"))
+        self.app.processEvents()
+        canvas=panel.physical_canvas
+        with patch.object(self.window,"send") as send:
+            before=panel.physical_geometry.dumps()
+            for mode in ("iso","side","front","top"):
+                panel.projection_choice.setCurrentIndex(panel.projection_choice.findData(mode))
+                self.app.processEvents()
+                image=canvas.grab()
+                self.assertFalse(image.isNull())
+                self.assertIsNotNone(canvas._art_cache)
+                key=canvas._art_cache_key;cached=canvas._art_cache
+                canvas.grab()
+                self.assertEqual(canvas._art_cache_key,key)
+                self.assertIs(canvas._art_cache,cached)
+                self.assertEqual(len(canvas._hits),8)
+            self.assertEqual(before,panel.physical_geometry.dumps())
+            send.assert_not_called()
+
     def test_cpu_and_argb_bar_have_independent_3d_controls(self):
         from unittest.mock import patch
         from pc_app.case_geometry import CaseGeometry, KEY as PHYSICAL_KEY
