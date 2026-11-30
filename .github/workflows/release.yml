@@ -79,7 +79,9 @@ jobs:
           set -euo pipefail
           envdir=".pio/build/esp32s3_n16r8_native_usb_prototype_dc_validated"
           distdir="dist/esp32s3_n16r8_native_usb_prototype_dc_validated"
-          mkdir -p "$distdir"
+          mkdir -p "$distdir" dist/firmware-symbols
+          cp "$envdir/firmware.elf" dist/firmware-symbols/firmware.elf
+          (cd dist/firmware-symbols && sha256sum firmware.elf > SHA256SUMS)
           cp "$envdir/firmware.bin" "$envdir/bootloader.bin" "$envdir/partitions.bin" "$distdir/"
           BOOT_APP0="$(find "$HOME/.platformio/packages/framework-arduinoespressif32" -name boot_app0.bin -print -quit)"
           test -n "$BOOT_APP0"
@@ -116,6 +118,11 @@ jobs:
         with:
           name: github-release-firmware
           path: dist/ESP32S3-N16R8-PROTOTYPE-R2-firmware.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware-symbols-${{ needs.version.outputs.tag }}
+          path: dist/firmware-symbols/
           if-no-files-found: error
 
   windows:
