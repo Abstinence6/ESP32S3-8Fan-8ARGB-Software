@@ -1976,21 +1976,45 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertEqual(self.window.current_fan,5)
             send.assert_not_called()
 
-    def test_fan_tach_parameters_are_expanded_by_default(self):
+    def test_fan_tach_and_shared_parameters_live_in_one_full_height_table(self):
         from unittest.mock import patch
         shell=self.window.dashboard
         panel=shell.device_settings
+        table=panel.channel_tables["FAN"]
+        scroll=panel.channel_table_scrolls["FAN"]
         self.window.show()
-        shell._open_device_tab("channels")
-        self.app.processEvents()
-        self.assertTrue(shell.fan_hardware_toggle.isChecked())
-        self.assertTrue(panel.fan_box.isVisible())
         with patch.object(self.window,"send") as send:
-            shell.fan_hardware_toggle.click()
-            self.assertTrue(panel.fan_box.isHidden())
-            shell.fan_hardware_toggle.click()
-            self.assertTrue(panel.fan_box.isVisible())
+            shell._open_device_tab("channels")
+            for width in (1080,1510):
+                self.window.resize(width,850)
+                self.app.processEvents()
+                scroll.fit_rows()
+                self.app.processEvents()
+                self.assertTrue(panel.fan_box.isHidden())
+                self.assertTrue(panel.fan_pwm_box.isHidden())
+                self.assertTrue(panel.fallback_box.isHidden())
+                self.assertFalse(hasattr(shell,"fan_hardware_toggle"))
+                self.assertEqual(set(panel.channel_rows["FAN"]),set(range(1,9)))
+                for ch in range(1,9):
+                    for widget in panel.channel_rows["FAN"][ch].values():
+                        self.assertTrue(widget.isVisible())
+                        self.assertTrue(table.isAncestorOf(widget))
+                    editor=panel.channel_rows["FAN"][ch]["ppr"]
+                    self.assertLessEqual(editor.mapTo(scroll.viewport(),editor.rect().bottomRight()).y(),
+                                         scroll.viewport().height()-1)
+                for widget in (panel.fan_pwm_frequency,panel.fan_pwm_save,panel.fan_pwm_refresh,
+                               panel.fallback_spin,panel.fallback_save):
+                    self.assertTrue(table.isAncestorOf(widget))
+                    self.assertTrue(widget.isVisible())
+                    self.assertLessEqual(widget.mapTo(scroll.viewport(),widget.rect().bottomRight()).y(),
+                                         scroll.viewport().height()-1)
+                self.assertEqual(scroll.verticalScrollBar().maximum(),0)
+            shell.set_fan_installed_mask(1)
+            self.assertTrue(panel.channel_rows["FAN"][8]["ppr"].isVisible())
             send.assert_not_called()
+        panel.on_fan_config("CONFIG 8 TYPE=3 PPR=2 CRIT=90 STALL=0 CALIBRATED=1 START=30 RUN=20 PID=1")
+        self.assertIn("Пуск 30%",panel.fan_calibration_status[8].text())
+        self.assertIn("PID 1",panel.fan_calibration_status[8].text())
 
     def test_channel_selection_lives_only_in_settings(self):
         from unittest.mock import patch
@@ -2981,7 +3005,9 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertFalse(shell.fan_control_tabs.widget(0).isAncestorOf(panel.fan_pwm_box))
         self.assertTrue(shell.fan_control_tabs.widget(1).isAncestorOf(panel.fan_ppr))
         self.assertTrue(shell.fan_control_tabs.widget(1).isAncestorOf(self.window.type_box))
-        self.assertIn("усі вентилятори", panel.fan_pwm_box.title().lower())
+        self.assertIn("всіх вентиляторів",panel.fan_pwm_frequency.accessibleName())
+        self.assertTrue(panel.channel_tables["FAN"].isAncestorOf(panel.fan_pwm_frequency))
+        self.assertTrue(panel.channel_tables["FAN"].isAncestorOf(panel.fallback_spin))
         self.assertEqual(panel.tabs.count(), 4)
         sent = []
         self.window.send = lambda command: sent.append(command) or True

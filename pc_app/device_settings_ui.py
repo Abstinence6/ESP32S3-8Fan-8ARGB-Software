@@ -19,7 +19,7 @@ except ImportError:
     from brightness_widgets import BrightnessSlider
     from fan_groups_ui import FanGroupsDialog
 
-from PySide6.QtCore import QTimer, Qt
+from PySide6.QtCore import QEvent, QSize, QTimer, Qt
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
     QLineEdit, QMessageBox, QPushButton, QSpinBox, QVBoxLayout, QWidget, QTabWidget, QSizePolicy, QFrame, QStackedWidget, QGridLayout, QScrollArea,
@@ -41,6 +41,65 @@ except ImportError:
     )
     from gpio_settings_ui import GpioSettingsDialog
     from cooling_assist_ui import CoolingAssistDialog
+
+
+class _ChannelTableScroll(QScrollArea):
+    """Horizontal-only table viewport. The page owns vertical scrolling.
+
+    Refit after style, font and layout changes instead of freezing a height
+    measured before the dashboard stylesheet and eight rows are laid out.
+    """
+    def __init__(self, table):
+        super().__init__()
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setWidget(table)
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed)
+        self._fit_timer=QTimer(self)
+        self._fit_timer.setSingleShot(True)
+        self._fit_timer.timeout.connect(self.fit_rows)
+        table.installEventFilter(self)
+        self.horizontalScrollBar().rangeChanged.connect(self._schedule_fit)
+        self.fit_rows()
+
+    def _schedule_fit(self,*_args):
+        if hasattr(self,"_fit_timer") and not self._fit_timer.isActive():
+            self._fit_timer.start(0)
+
+    def eventFilter(self,watched,event):
+        if watched is self.widget() and event.type() in (
+                QEvent.Type.LayoutRequest,QEvent.Type.StyleChange,QEvent.Type.FontChange):
+            self._schedule_fit()
+        return super().eventFilter(watched,event)
+
+    def resizeEvent(self,event):
+        super().resizeEvent(event)
+        self._schedule_fit()
+
+    def showEvent(self,event):
+        super().showEvent(event)
+        self._schedule_fit()
+
+    def fit_rows(self):
+        table=self.widget()
+        if table is None:return
+        table.ensurePolished()
+        layout=table.layout()
+        layout.activate()
+        width=max(table.minimumSizeHint().width(),self.viewport().width())
+        height=max(table.minimumSizeHint().height(),table.sizeHint().height())
+        if layout.hasHeightForWidth():
+            height=max(height,layout.totalHeightForWidth(width))
+        extra=self.horizontalScrollBar().sizeHint().height()
+        height+=2*self.frameWidth()+extra+2
+        if self.minimumHeight()!=height or self.maximumHeight()!=height:
+            self.setFixedHeight(height)
+            self.updateGeometry()
+
+    def minimumSizeHint(self):
+        return QSize(0,self.minimumHeight())
 
 
 class DeviceSettingsPanel(QWidget):
@@ -409,6 +468,9 @@ class DeviceSettingsPanel(QWidget):
         self._power_timer=QTimer(self);self._power_timer.setSingleShot(True)
         self._power_timer.timeout.connect(lambda:self._power_fail("Немає підтвердження ESP32; видимість не змінено"))
         self.channel_rows={"FAN":{},"ARGB":{}}
+        self.channel_tables={}
+        self.channel_table_scrolls={}
+        self.fan_calibration_status={}
         self.channel_save_buttons={}
         self.channel_read_buttons={}
         self.channel_batch_status={}
@@ -422,9 +484,11 @@ class DeviceSettingsPanel(QWidget):
             title.setProperty("role","labelTitle")
             target.addWidget(title)
             table=QWidget()
+            self.channel_tables[kind]=table
             grid=QGridLayout(table)
             grid.setContentsMargins(2,2,2,2)
             grid.setHorizontalSpacing(5)
+            grid.setVerticalSpacing(4)
             keys=("type","ppr","crit","stall") if kind=="FAN" else ("leds","reverse","brightness")
             labels=("Тип FAN","TACH PPR","Крит. °C","Мін. RPM") if kind=="FAN" else ("LED, шт.","Реверс","Яскравість")
             state_col=3+len(keys)
@@ -472,7 +536,20 @@ class DeviceSettingsPanel(QWidget):
                 self.channel_rows[kind][ch]=editors
                 label=QLabel("—");label.setMinimumWidth(0);label.setWordWrap(True)
                 statuses[ch]=label
-                grid.addWidget(label,ch,state_col)
+                if kind=="FAN":
+                    state=QVBoxLayout()
+                    state.setContentsMargins(0,0,0,0)
+                    state.setSpacing(1)
+                    state.addWidget(label)
+                    calibration=QLabel("Калібр. / PID: —")
+                    calibration.setProperty("role","minor")
+                    calibration.setWordWrap(True)
+                    calibration.setMinimumWidth(0)
+                    self.fan_calibration_status[ch]=calibration
+                    state.addWidget(calibration)
+                    grid.addLayout(state,ch,state_col)
+                else:
+                    grid.addWidget(label,ch,state_col)
                 actions=QHBoxLayout()
                 actions.setSpacing(4)
                 button=QPushButton("Увімкнути" if self._power_hidden[kind]&(1<<(ch-1)) else "Вимкнути")
@@ -483,14 +560,10 @@ class DeviceSettingsPanel(QWidget):
                 actions.addWidget(button)
                 grid.addLayout(actions,ch,state_col+1)
             grid.setColumnStretch(1,2);grid.setColumnStretch(state_col,1)
-            # Only this table may scroll horizontally on a very narrow window.
-            scroll=QScrollArea();scroll.setWidgetResizable(True)
-            scroll.setFrameShape(QFrame.Shape.NoFrame)
-            scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-            scroll.setWidget(table)
-            scroll.setMinimumWidth(0)
-            scroll.setMinimumHeight(table.sizeHint().height()+20)
-            scroll.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed)
+            # All eight rows are present even if FAN visibility is disabled.
+            # Only horizontal overflow may scroll inside the table.
+            scroll=_ChannelTableScroll(table)
+            self.channel_table_scrolls[kind]=scroll
             target.addWidget(scroll)
             buttons=QHBoxLayout()
             for caption,mask in (("Усі",255),("Жодного",0)):
@@ -507,14 +580,22 @@ class DeviceSettingsPanel(QWidget):
             self.channel_save_buttons[kind]=save
             buttons.addWidget(save)
             buttons.addStretch(1)
-            target.addLayout(buttons)
             status=QLabel("Зчитай параметри ESP32 перед редагуванням.")
             status.setWordWrap(True)
+            status.setMinimumWidth(0)
             self.channel_batch_status[kind]=status
-            target.addWidget(status)
             note=QLabel("Видимість — локально, фізичний вихід — окремою командою.")
             note.setWordWrap(True)
-            target.addWidget(note)
+            note.setMinimumWidth(0)
+            if kind=="FAN":
+                # Leave rows 9–11 for shared settings, created below.
+                grid.addLayout(buttons,12,0,1,state_col+2)
+                grid.addWidget(status,13,0,1,state_col+2)
+                grid.addWidget(note,14,0,1,state_col+2)
+            else:
+                target.addLayout(buttons)
+                target.addWidget(status)
+                target.addWidget(note)
         self.output_channel=QComboBox(self)
         for ch in range(1,9):
             self.output_channel.addItem(f"FAN / ARGB {ch:02d}",ch)
@@ -540,7 +621,7 @@ class DeviceSettingsPanel(QWidget):
         self.fallback_status = QLabel("100% при втраті температури. Резерв 70–99% дозволено лише короткочасно після свіжих безпечних показань.")
         self.fallback_status.setWordWrap(True)
         fallback_layout.addWidget(self.fallback_status)
-        channel_layout.addWidget(self.fallback_box)
+        self._mount_fan_shared_row(pwm_note)
         channel_layout.addStretch(1)
         self.tabs.addTab(self.channel_page, "Канали")
         self.fan_groups = FanGroupsDialog(
@@ -612,6 +693,59 @@ class DeviceSettingsPanel(QWidget):
         self._show_tab_actions(self.tabs.currentIndex())
         self._fit_active_tab()
         self.set_connected(False)
+
+    def _mount_fan_shared_row(self,pwm_note):
+        """Move the real global controls into the FAN table footer.
+
+        Frequency and fallback stay controller-wide with their original
+        validation, confirmation, safety limits and distinct write handlers.
+        """
+        table=self.channel_tables["FAN"]
+        grid=table.layout()
+        self.fan_pwm_box.setParent(self.channel_page)
+        self.fan_pwm_box.hide()
+        self.fallback_box.setParent(self.channel_page)
+        self.fallback_box.hide()
+        # Explicitly remove widgets from the old layouts before mounting them.
+        for widget in (self.fan_pwm_frequency,self.fan_pwm_save,self.fan_pwm_refresh,
+                       self.fan_pwm_current,self.fan_pwm_status,pwm_note,
+                       self.fallback_spin,self.fallback_save,self.fallback_status):
+            widget.setParent(table)
+            widget.show()
+        heading=QLabel("Спільні параметри · усі 8 FAN")
+        heading.setProperty("role","labelTitle")
+        grid.addWidget(heading,9,0,1,2)
+        frequency=QHBoxLayout()
+        frequency.setContentsMargins(0,0,0,0)
+        frequency.setSpacing(5)
+        frequency.addWidget(QLabel("PWM, Гц"))
+        frequency.addWidget(self.fan_pwm_frequency,1)
+        self.fan_pwm_refresh.setText("Зчитати")
+        self.fan_pwm_refresh.setAccessibleName("Прочитати частоту PWM")
+        self.fan_pwm_save.setText("Записати")
+        self.fan_pwm_save.setAccessibleName("Застосувати й зберегти частоту PWM в ESP32")
+        frequency.addWidget(self.fan_pwm_refresh)
+        frequency.addWidget(self.fan_pwm_save)
+        grid.addLayout(frequency,9,2,1,4)
+        fallback=QHBoxLayout()
+        fallback.setContentsMargins(0,0,0,0)
+        fallback.setSpacing(5)
+        fallback.addWidget(QLabel("Резервний PWM"))
+        fallback.addWidget(self.fallback_spin,1)
+        self.fallback_save.setText("Записати")
+        self.fallback_save.setAccessibleName("Зберегти резервний PWM")
+        fallback.addWidget(self.fallback_save)
+        grid.addLayout(fallback,9,6,1,3)
+        frequency_status=QVBoxLayout()
+        frequency_status.setSpacing(2)
+        for widget in (self.fan_pwm_current,self.fan_pwm_status,pwm_note):
+            widget.setWordWrap(True)
+            widget.setMinimumWidth(0)
+            frequency_status.addWidget(widget)
+        grid.addLayout(frequency_status,10,0,2,6)
+        self.fallback_status.setMinimumWidth(0)
+        grid.addWidget(self.fallback_status,10,6,2,3,Qt.AlignmentFlag.AlignTop)
+        self.channel_table_scrolls["FAN"].fit_rows()
 
     def set_fallback_supported(self, enabled: bool) -> None:
         self.fallback_supported = bool(enabled)
@@ -794,12 +928,12 @@ class DeviceSettingsPanel(QWidget):
         if kind=="FAN":
             self.controller.fan_box.setCurrentIndex(ch-1)
             self.fan_zone.setCurrentIndex(ch-1)
-            shell.fan_hardware_toggle.setChecked(True)
+            shell.stack.currentWidget().ensureWidgetVisible(self.channel_rows["FAN"][ch]["ppr"])
         else:
             shell.sync_zone(ch-1)
             self.rgb_zone.setCurrentIndex(ch-1)
             shell.argb_hardware_toggle.setChecked(True)
-        shell.stack.currentWidget().ensureWidgetVisible(self.fan_box if kind=="FAN" else self.rgb_box)
+            shell.stack.currentWidget().ensureWidgetVisible(self.rgb_box)
 
     @staticmethod
     def _row_value(editor,key):
@@ -1082,6 +1216,9 @@ class DeviceSettingsPanel(QWidget):
             self.set_fallback_supported(False)
             for label in (*self.output_status.values(), *self.rgb_output_status.values()):
                 label.setText("—")
+            for label in self.fan_calibration_status.values():
+                label.setText("Калібр. / PID: —")
+                label.setToolTip("")
         self.gpio_dialog.set_connected(connected)
         self.assist_dialog.set_connected(connected)
         if connected:
@@ -1759,6 +1896,16 @@ class DeviceSettingsPanel(QWidget):
         if data.get("TYPE") in ("2","3"):
             self._fan_snapshot[ch]["type"]=int(data["TYPE"])
         self._sync_row_readback("FAN",ch,previous,self._fan_snapshot[ch])
+        calibration=self.fan_calibration_status[ch]
+        if data.get("CALIBRATED")=="0":
+            threshold="Потрібне калібрування"
+        elif "START" in data and "RUN" in data:
+            threshold=f"Пуск {data['START']}% · хід {data['RUN']}%"
+        else:
+            threshold="Калібр.: —"
+        caption=threshold+" · PID "+data.get("PID","—")
+        calibration.setText(caption)
+        calibration.setToolTip(caption)
         self._update_channel_row_buttons()
         shell = getattr(self.controller, "dashboard", None)
         if shell is not None and ch == self.controller.current_fan:

@@ -624,8 +624,6 @@ class DashboardShell(QWidget):
             self.fan_control_tabs.setCurrentIndex({"groups": 0, "fan": 1, "channels": 1, "assist": 2, "apps": 3}[key])
             if key == "groups":
                 self.fan_group_board.begin()
-            elif key == "fan":
-                self.fan_hardware_toggle.setChecked(True)
             return
         if key == "argb":
             self.show_page("argb")
@@ -2927,21 +2925,11 @@ class DashboardShell(QWidget):
         self._fan_hardware_slot.insertWidget(0, self.device_settings.channel_page)
         self.device_settings.channel_page.show()
         self._argb_hardware_slot.addWidget(self.device_settings.rgb_channel_page)
-        # Shared hardware frequency belongs in FAN / TACH, not the curve tab.
-        # It remains a controller-wide setting, independent of FAN selection.
-        # Global frequency and fail-safe are separate, adjacent cards, as in v28.
-        self.device_settings.channel_page.layout().removeWidget(self.device_settings.fallback_box)
-        safety_row = QHBoxLayout()
-        safety_row.setSpacing(10)
-        safety_row.addWidget(self.device_settings.fan_pwm_box, 1)
-        safety_row.addWidget(self.device_settings.fallback_box, 1)
-        self._fan_hardware_slot.addLayout(safety_row)
-        # Mount the existing NVS-backed editors in their operational pages
-        # instead of duplicating widgets or retaining two channel selectors.
-        self.fan_hardware_toggle = self._expandable_panel(
-            self._fan_hardware_slot, "Параметри FAN / TACH",
-            self.device_settings.fan_box, expanded=True
-        )
+        # The FAN grid is now the only visible hardware editor. Retain
+        # the legacy per-channel form for protocol/backwards compatibility,
+        # but do not present duplicate controls or a disclosure panel.
+        self.device_settings.fan_box.setParent(self.device_settings.channel_page)
+        self.device_settings.fan_box.hide()
         self.argb_hardware_toggle = self._expandable_panel(
             self._argb_hardware_slot, "Параметри стрічки · вибрана ARGB-зона",
             self.device_settings.rgb_box, expanded=False
