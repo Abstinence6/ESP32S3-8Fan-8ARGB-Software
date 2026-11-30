@@ -1012,7 +1012,7 @@ class FanArgbWindow(QMainWindow):
                 self.send("ARGBSTATE?")
             else:
                 self.send("LEDS")
-            if features.PC_POWER:
+            if features.PC_POWER and self.dashboard.current_pc_state != "disabled":
                 self.send("PC STATUS")
             self.send("MQTT?")
             if features.LOCAL_ESP_SENSORS:
@@ -1257,6 +1257,16 @@ class FanArgbWindow(QMainWindow):
             panel = self.dashboard.maintenance_panel
             panel.handle_ota_line(line)
             return
+        if line == "ERR PC unavailable":
+            if features.PC_POWER:
+                self.pc_power_status.setText("PC Power не підтримується поточною прошивкою")
+                self.dashboard.update_pc_state("disabled BUSY=0")
+            return
+        if line.startswith("ERR PC "):
+            if features.PC_POWER:
+                self.log(line)
+                self.dashboard.update_pc_state("unknown")
+            return
         if not features.LOCAL_ESP_SENSORS and line.startswith((
             "HTEMP ", "HTSENSOR", "HTMAP ", "HTMODE ", "DS18B20 ", "NTC ",
             "OK DS18B20", "ERR DS18B20", "OK NTC", "ERR NTC",
@@ -1314,6 +1324,9 @@ class FanArgbWindow(QMainWindow):
                 if version > 0:
                     self._version_received = True
                     self._remember_confirmed_connection()
+                self.dashboard.device_settings.gpio_dialog.set_pc_pin_info(fields)
+                if features.PC_POWER and fields.get("PC_POWER") == "0":
+                    self.dashboard.update_pc_state("disabled BUSY=0")
                 dc_ready = {"0": False, "1": True}.get(fields.get("DC_READY", ""))
                 self.dashboard.note_esp_response(dc_ready)
                 maintenance = self.dashboard.maintenance_panel
@@ -2543,10 +2556,19 @@ class FanArgbWindow(QMainWindow):
         }.get(command)
         if not warning:
             return
+        shell = self.dashboard
+        action = {"PC ON":"on", "PC OFF":"off", "PC FORCE":"force"}[command]
+        shell._update_pc_buttons()
+        if not shell.pc_buttons[action].isEnabled():
+            return
         if QMessageBox.question(self, "Керування живленням ПК", warning,
                                 QMessageBox.StandardButton.Yes |
                                 QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
+            shell._update_pc_buttons()
+            if not shell.pc_buttons[action].isEnabled():
+                return
             if self.send(command):
+                shell.update_pc_state(shell.current_pc_state + " BUSY=1")
                 QTimer.singleShot(250, lambda: self.send("PC STATUS"))
 
     def apply_inline_manual_pwm(self):

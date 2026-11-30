@@ -2689,32 +2689,77 @@ class DashboardSmokeTests(unittest.TestCase):
     def test_optional_peripherals_disabled_in_production(self):
         from unittest.mock import patch
         shell = self.window.dashboard
-        self.assertEqual(list(shell.nav), ["fans", "argb", "esp32"])
-        self.assertNotIn("pc", shell.page_index)
-        self.assertTrue(shell.device_settings.select_tab("local"))
-        shell.show_page("esp32")
-        self.assertTrue(shell.device_settings.tabs.currentWidget().isAncestorOf(shell.hardware_sensor))
-        self.assertFalse(shell.hardware_sensor.isEnabled())
+        gpio = shell.device_settings.gpio_dialog
+        self.assertEqual(list(shell.nav), ["fans", "argb", "esp32", "pc"])
+        self.assertIn("pc", shell.page_index)
         self.window.show()
+        shell.show_page("pc")
         self.app.processEvents()
-        panel=shell.hardware_sensor
-        self.assertTrue(panel.disabled_cards.isVisible())
-        self.assertTrue(panel.ds_card.isAncestorOf(panel.ds_gpio))
-        self.assertTrue(panel.ntc_card.isAncestorOf(panel.ntc_gpio))
+        self.assertTrue(shell.pc_gpio_button.isVisible())
+        self.assertFalse(shell.pc_buttons["on"].isEnabled())
+        shell.pc_gpio_button.click()
+        self.app.processEvents()
+        self.assertIs(shell.device_settings.tabs.currentWidget(), gpio)
+        panel = shell.hardware_sensor
+        self.assertTrue(gpio.isAncestorOf(panel.gpio_card))
+        self.assertTrue(gpio.isAncestorOf(panel.ds_gpio))
+        self.assertTrue(gpio.isAncestorOf(panel.ntc_gpio))
         self.assertTrue(panel.ds_gpio.isVisible())
         self.assertTrue(panel.ntc_gpio.isVisible())
+        self.assertFalse(panel.ds_gpio.isEnabled())
         self.assertFalse(panel.ntc_gpio.isEnabled())
-        self.assertFalse(panel.tabs.isVisible())
         self.assertTrue(shell.temperature_source_button.isHidden())
+        self.assertTrue(gpio.pc_pin_card.isVisible())
         with patch.object(self.window, "send", return_value=True) as send:
             with patch.object(self.window, "port", object()):
                 self.window.read_device_state()
-            self.assertFalse(any(call.args[0].startswith(("PC ", "HTEMP", "HTLIST"))
+            send.assert_any_call("PC STATUS")
+            self.assertFalse(any(call.args[0].startswith(("PC ON", "PC OFF", "PC FORCE", "HTEMP", "HTLIST"))
                                  for call in send.call_args_list))
-        self.window.handle_line("FW VERSION=13 SERIAL=8 NTC_NVS=1 DS18B20=1")
-        self.assertFalse(shell.hardware_sensor.ntc_supported)
-        self.assertFalse(shell.hardware_sensor.available)
+        self.window.handle_line("FW VERSION=13 SERIAL=8 PC_POWER=0 PC_PWR_GPIO=-1 PC_SENSE_GPIO=-1 NTC_NVS=1 DS18B20=1")
+        self.assertEqual(gpio.pc_pwr_pin.text(), "Не призначено")
+        self.assertEqual(gpio.pc_sense_pin.text(), "Не призначено")
+        self.assertIn("вимкнено", gpio.pc_pin_status.text())
+        self.assertEqual(shell.current_pc_state, "disabled")
+        self.assertFalse(shell.pc_buttons["on"].isEnabled())
+        self.assertFalse(panel.ntc_supported)
+        self.assertFalse(panel.available)
         self.assertFalse(shell.temperature_source_button.isEnabled())
+        shell.device_settings.select_tab("local")
+        self.app.processEvents()
+        self.assertFalse(shell.device_settings.tabs.currentWidget().isAncestorOf(panel.ds_gpio))
+        self.assertFalse(panel.ds_gpio.isVisible())
+
+    def test_pc_power_pin_readback_and_state_gating(self):
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QMessageBox
+        shell = self.window.dashboard
+        gpio = shell.device_settings.gpio_dialog
+        shell.set_connected(True, "COM7")
+        with patch.object(self.window, "port", object()), \
+                patch.object(self.window, "send", return_value=True) as send:
+            self.window.handle_line("FW VERSION=13 SERIAL=8 PC_POWER=1 PC_PWR_GPIO=33 PC_SENSE_GPIO=34")
+            self.assertEqual(gpio.pc_pwr_pin.text(), "GPIO33")
+            self.assertEqual(gpio.pc_sense_pin.text(), "GPIO34")
+            self.assertFalse(shell.pc_buttons["on"].isEnabled())
+            self.window.handle_line("PC off BUSY=0")
+            self.assertTrue(shell.pc_buttons["on"].isEnabled())
+            self.assertFalse(shell.pc_buttons["off"].isEnabled())
+            send.reset_mock()
+            with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+                self.window.pc_power_action("PC OFF")
+                send.assert_not_called()
+                self.window.pc_power_action("PC ON")
+                send.assert_any_call("PC ON")
+                self.assertFalse(shell.pc_buttons["on"].isEnabled())
+                self.window.pc_power_action("PC ON")
+                self.assertEqual(sum(c.args[0]=="PC ON" for c in send.call_args_list),1)
+            self.window.handle_line("ERR PC unavailable")
+            self.assertEqual(shell.current_pc_state,"disabled")
+            self.assertFalse(shell.pc_buttons["on"].isEnabled())
+        shell.set_connected(False)
+        self.assertEqual(gpio.pc_pwr_pin.text(),"—")
+        self.assertEqual(gpio.pc_sense_pin.text(),"—")
 
     def test_case_layout_identify_only_selected_available_channel(self):
         from unittest.mock import patch
@@ -3929,9 +3974,11 @@ class DashboardSmokeTests(unittest.TestCase):
         # Global sensor hardware may expose an ADC GPIO selector, but
         # per-FAN mode and probe mapping must remain in the FAN editor.
         panel = shell.hardware_sensor
-        self.assertCountEqual(panel.findChildren(QComboBox), [panel.ds_gpio, panel.ntc_gpio])
+        gpio = shell.device_settings.gpio_dialog
+        self.assertFalse(panel.findChildren(QComboBox))
+        self.assertTrue(gpio.isAncestorOf(panel.ds_gpio))
+        self.assertTrue(gpio.isAncestorOf(panel.ntc_gpio))
         self.assertTrue(panel.ntc_box.isAncestorOf(panel.ntc_gpio))
-        self.assertTrue(panel.ntc_box.isHidden())
         self.assertFalse(panel.ntc_gpio.isVisible())
         self.assertTrue(panel.rescan.isVisible())
 
@@ -3941,11 +3988,12 @@ class DashboardSmokeTests(unittest.TestCase):
             "FW VERSION=13 SERIAL=8 DC_READY=1 NTC_NVS=1 DS18B20=1"
         )
         self.app.processEvents()
-        panel.tabs.setCurrentIndex(panel.ntc_tab)
+        self.assertTrue(shell.device_settings.select_tab("gpio"))
         self.app.processEvents()
         self.assertTrue(panel.ntc_box.isVisible())
         self.assertTrue(panel.ntc_gpio.isVisible())
-        self.assertCountEqual(panel.findChildren(QComboBox), [panel.ds_gpio, panel.ntc_gpio])
+        self.assertTrue(panel.ntc_card.isEnabled())
+        self.assertFalse(panel.findChildren(QComboBox))
         dialog = shell.temperature_source_dialog
         self.assertTrue(dialog.isAncestorOf(dialog.mode))
         self.assertTrue(dialog.isAncestorOf(dialog.probe_box))

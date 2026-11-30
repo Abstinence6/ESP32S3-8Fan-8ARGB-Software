@@ -64,3 +64,7 @@ commands via `<device-base-topic>/pc/set`. MQTT must be explicitly configured
 on a trusted local broker; do not publish retained commands to that topic.
 The Power On/Off commands are guarded by the sensed current state.
 Avoid exposing the MQTT broker to untrusted network clients.
+
+## Desktop v60
+
+The Windows PC Power page is visible again. Power commands remain guarded by the reported PC state, connection, explicit confirmation and firmware protection. The GPIO workspace shows compiled PWR_SW and sense assignments from the VERSION response (older firmware may not report them). These pins are not runtime GPIO/NVS fields. A build with PC_POWER_ENABLED=0 reports disabled; no pin is auto-assigned. The default N16R8 R2 map consumes 24 permitted GPIOs and leaves at most GPIO38, which may have a board LED attached; there is no safe two-pin default. A different verified physical routing or additional hardware is required before enabling the feature. Local temperature sensor GPIO editors share the GPIO workspace; existing sensor feature flags are unchanged.

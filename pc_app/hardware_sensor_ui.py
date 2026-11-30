@@ -127,6 +127,8 @@ class HardwareSensorPanel(QGroupBox):
         self.ntc_save.clicked.connect(self.save_ntc)
         self.ntc_read = QPushButton("Прочитати NTC")
         self.ntc_read.clicked.connect(lambda: self.controller.send("NTC?"))
+        self.ntc_save.setEnabled(False)
+        self.ntc_read.setEnabled(False)
         ntc_actions = QHBoxLayout()
         ntc_actions.addWidget(self.ntc_save)
         ntc_actions.addWidget(self.ntc_read)
@@ -155,6 +157,28 @@ class HardwareSensorPanel(QGroupBox):
         self.graph.addLegend()
         graph_layout.addWidget(self.graph)
         self.tabs.addTab(self.graph_box, "Графіки")
+
+    def take_gpio_cards(self, enabled: bool) -> QGroupBox:
+        """Move the original DS18B20/NTC editors into the GPIO workspace."""
+        if hasattr(self, "gpio_card"):
+            return self.gpio_card
+        self.gpio_card = QGroupBox("Датчики температури · GPIO")
+        root = QVBoxLayout(self.gpio_card)
+        self.ds_card = QGroupBox("DS18B20 · 1-Wire")
+        self.ntc_card = QGroupBox("NTC · ADC")
+        for card, box in ((self.ds_card,self.ds_box),(self.ntc_card,self.ntc_box)):
+            self.tabs.removeTab(self.tabs.indexOf(box))
+            target = QVBoxLayout(card)
+            target.addWidget(box)
+            box.show()
+        root.addWidget(ResponsiveCardPair(self.ds_card,self.ntc_card))
+        self.ntc_card.setEnabled(enabled and self.ntc_supported)
+        if not enabled:
+            note = QLabel("Локальні датчики вимкнено в поточній конфігурації проєкту.")
+            note.setWordWrap(True)
+            root.insertWidget(0,note)
+            self.gpio_card.setEnabled(False)
+        return self.gpio_card
 
     def present_disabled_cards(self) -> None:
         """Present the real dormant inputs without the active discovery UI."""
@@ -294,7 +318,11 @@ class HardwareSensorPanel(QGroupBox):
         if self.ntc_supported == supported:
             return
         self.ntc_supported = supported
-        self.tabs.setTabVisible(self.ntc_tab, supported)
+        if hasattr(self, "gpio_card"):
+            self.ntc_card.setEnabled(supported)
+        else:
+            self.tabs.setTabVisible(self.ntc_tab, supported)
+        self.ntc_read.setEnabled(supported)
         self.ntc_save.setEnabled(False)
         self.ntc_pending = None
         self.support_changed.emit(self.available or self.ntc_supported)

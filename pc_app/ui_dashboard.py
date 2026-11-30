@@ -856,6 +856,11 @@ class DashboardShell(QWidget):
                 (self.sensor_manager.force_scan_button,"refresh"),(self.sensor_manager.install_helper_button,"service"),
                 (self.sensor_manager.remove_helper_button,"trash"),(self.console_clear_button,"trash"),
             ]
+            if features.PC_POWER:
+                buttons.extend(((self.pc_gpio_button,"esp32"),(self.pc_refresh_button,"refresh"),
+                    (self.pc_buttons["on"],"check"),(self.pc_buttons["off"],"off"),
+                    (self.pc_buttons["force"],"off")))
+            buttons.append((panel.gpio_dialog.pc_pin_refresh,"refresh"))
             ota=self.maintenance_panel.ota_dialog
             buttons.extend(((ota.pair_button,"usb"),(ota.disable_button,"off"),(ota.probe_button,"refresh"),
                 (ota.download_button,"file"),(ota.rollback,"back"),(ota.upload,"wifi"),(ota.choose_button,"file")))
@@ -1308,6 +1313,8 @@ class DashboardShell(QWidget):
         if not self.is_connected:
             return
         now = time.monotonic()
+        if features.PC_POWER and self.current_pc_state in ("on", "off") and now-self.pc_state_updated_at > 10:
+            self.update_pc_state("unknown")
         self.refresh_cooling_source()
         self._refresh_argb_owner()
         self.temperature_argb.refresh_gradient()
@@ -2894,6 +2901,9 @@ class DashboardShell(QWidget):
         pc_box.setTitle("Керування")
         pc_box.setMinimumHeight(110)
         layout.addWidget(pc_box)
+        self.pc_gpio_button = QPushButton("Налаштування GPIO")
+        self.pc_gpio_button.clicked.connect(lambda: self._open_device_tab("gpio"))
+        layout.addWidget(self.pc_gpio_button, alignment=Qt.AlignmentFlag.AlignLeft)
         for i in range(pc_box.layout().count()):
             control = pc_box.layout().itemAt(i).widget()
             if isinstance(control, QPushButton):
@@ -3002,10 +3012,14 @@ class DashboardShell(QWidget):
             notice.setProperty("state","warning")
             notice_layout=QVBoxLayout(notice)
             notice_layout.addWidget(_label("Локальні датчики вимкнено","labelTitle",True))
-            notice_layout.addWidget(_label("DS18B20 / NTC недоступні у поточній конфігурації проєкту.", "minor",True))
+            notice_layout.addWidget(_label("DS18B20 / NTC недоступні у поточній конфігурації проєкту. Налаштування пінів — у вкладці GPIO.", "minor",True))
             ll.addWidget(notice)
-            self.hardware_sensor.present_disabled_cards()
-        ll.addWidget(self.hardware_sensor)
+            self.hardware_sensor.hide()
+        else:
+            ll.addWidget(self.hardware_sensor)
+        local_gpio_button = QPushButton("Налаштування GPIO")
+        local_gpio_button.clicked.connect(lambda: self._open_device_tab("gpio"))
+        ll.addWidget(local_gpio_button, alignment=Qt.AlignmentFlag.AlignLeft)
         ll.addStretch(1)
         self._local_sensor_page=local
 
@@ -3033,6 +3047,12 @@ class DashboardShell(QWidget):
         )
         layout.addWidget(self.device_settings)
         self.device_settings.detach_operational_tabs()
+        self.device_settings.gpio_dialog.mount_sensor_gpio(
+            self.hardware_sensor, features.LOCAL_ESP_SENSORS)
+        if not features.LOCAL_ESP_SENSORS:
+            self.hardware_sensor.setParent(self)
+            self.hardware_sensor.hide()
+            self.hardware_sensor.setEnabled(False)
         if self._local_sensor_page is not None:
             self.device_settings.add_local_sensor_tab(self._local_sensor_page)
         self.device_settings.fan_groups.setParent(self)
@@ -3720,7 +3740,9 @@ class DashboardShell(QWidget):
 
     def _update_pc_buttons(self) -> None:
         for action, button in self.pc_buttons.items():
-            allowed = self.is_connected and not self.current_pc_busy and (
+            allowed = self.is_connected and not self._demo and not self.current_pc_busy and (
+                time.monotonic() - self.pc_state_updated_at <= 10
+            ) and (
                 (action == "on" and self.current_pc_state == "off") or
                 (action in ("off", "force") and self.current_pc_state == "on")
             )

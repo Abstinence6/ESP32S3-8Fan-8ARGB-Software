@@ -4,7 +4,7 @@ from collections import deque
 
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QGridLayout, QHBoxLayout, QLabel,
+    QComboBox, QDialog, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QLabel,
     QMessageBox, QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
@@ -85,7 +85,47 @@ class GpioSettingsDialog(QDialog):
         self.status = QLabel("Налаштування GPIO недоступні до підключення ESP32.")
         self.status.setWordWrap(True)
         root.addWidget(self.status)
+        self.pc_pin_card = QGroupBox("Живлення ПК · GPIO")
+        pc_form = QFormLayout(self.pc_pin_card)
+        self.pc_pwr_pin = QLabel("—")
+        self.pc_sense_pin = QLabel("—")
+        pc_form.addRow("PWR_SW · вихід", self.pc_pwr_pin)
+        pc_form.addRow("PLED / Sense · вхід", self.pc_sense_pin)
+        self.pc_pin_status = QLabel("Піни задаються під час компіляції прошивки. "
+                                    "Очікуємо інформацію від ESP32.")
+        self.pc_pin_status.setWordWrap(True)
+        pc_form.addRow(self.pc_pin_status)
+        self.pc_pin_refresh = QPushButton("Прочитати конфігурацію PC Power")
+        self.pc_pin_refresh.clicked.connect(lambda: self.controller.send("VERSION?"))
+        self.pc_pin_refresh.setEnabled(False)
+        pc_form.addRow(self.pc_pin_refresh)
+        root.addWidget(self.pc_pin_card)
         self._update_buttons()
+
+    def mount_sensor_gpio(self, sensor, enabled: bool) -> None:
+        self.layout().addWidget(sensor.take_gpio_cards(enabled))
+
+    def set_pc_pin_info(self, fields=None) -> None:
+        """Display compiled assignments, never simulate a writable NVS map."""
+        fields = fields or {}
+        for key, label in (("PC_PWR_GPIO",self.pc_pwr_pin),
+                           ("PC_SENSE_GPIO",self.pc_sense_pin)):
+            try:
+                pin = int(fields[key])
+                label.setText(f"GPIO{pin}" if 0 <= pin <= 48 else "Не призначено")
+            except (ValueError, KeyError, TypeError):
+                label.setText("—")
+        capability = fields.get("PC_POWER")
+        if capability == "1":
+            detail = "PC Power підтримується прошивкою. Підтвердь фактичну розводку та стан ПК."
+        elif capability == "0":
+            detail = "PC Power вимкнено в прошивці."
+        elif fields:
+            detail = "Поточна прошивка не повідомляє призначення GPIO PC Power."
+        else:
+            detail = "Очікуємо інформацію від ESP32."
+        self.pc_pin_status.setText(detail + " PWR_SW / Sense задаються під час компіляції, "
+                                  "не записуються командою GPIO COMMIT.")
 
     def _busy(self) -> bool:
         return self._reading or self._waiting_ack is not None or self._verify
@@ -100,7 +140,9 @@ class GpioSettingsDialog(QDialog):
 
     def set_connected(self, value: bool) -> None:
         self.connected = bool(value)
+        self.pc_pin_refresh.setEnabled(self.connected)
         if not value:
+            self.set_pc_pin_info()
             self._timer.stop()
             self._reading = False
             self._waiting_ack = None

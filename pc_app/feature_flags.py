@@ -1,5 +1,5 @@
-"""Temporarily disabled optional peripherals; keep saved settings intact."""
-PC_POWER = False
+"""Optional peripheral UI capabilities; hardware support comes from ESP32."""
+PC_POWER = True
 LOCAL_ESP_SENSORS = False
 
 LOCAL_COMMANDS = frozenset(("HTEMP?", "HTLIST?", "HTSCAN", "HTMAP", "HTMAP?",
