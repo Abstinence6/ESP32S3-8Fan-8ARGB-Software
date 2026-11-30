@@ -70,7 +70,7 @@ class LanTests(unittest.TestCase):
             buffered._thread.join(2)
 
     def test_usb_only_configuration(self):
-        for command in ("LAN ON","LAN OFF","LAN KEY OFF","OTA KEY OFF","WIFI SETHEX 00 00","MQTT TX AUTHHEX 00 00"):
+        for command in ("LAN ON","LAN OFF","LAN KEY OFF","OTA KEY OFF","WEB KEY "+"a"*32,"WEB OFF","WIFI SETHEX 00 00","MQTT TX AUTHHEX 00 00"):
             self.assertTrue(usb_only(command))
-        for command in ("LAN?","OTA?","WIFI STATUS","MQTT CONFIG?","STATUS","FXGROUP SET 1"):
+        for command in ("LAN?","OTA?","WEB?","WIFI STATUS","MQTT CONFIG?","STATUS","FXGROUP SET 1"):
             self.assertFalse(usb_only(command))

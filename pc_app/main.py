@@ -1384,6 +1384,11 @@ class FanArgbWindow(QMainWindow):
                     self.pid_tune_dialog.set_supported(self.pid_tune_supported)
                 self.cooling_assist_supported = fields.get("ASSIST_NVS") == "1"
                 self.dashboard.device_settings.assist_dialog.set_supported(self.cooling_assist_supported)
+                self.dashboard.device_settings.resonance_panel.set_supported(fields.get("RESONANCE")=="1")
+                self.dashboard.device_settings.web_control.set_supported(fields.get("WEB_CONTROL")=="1")
+                self.dashboard.device_settings.ha_group_status.setText(
+                    "HA Discovery: 8 ARGB-груп · ефект, яскравість, швидкість, ON/OFF · 30 алгоритмів"
+                    if fields.get("HA_GROUP")=="1" else "Групові ARGB через HA: потрібна новіша прошивка")
                 self.runtime_curve_supported = fields.get("RTCURVE") == "1"
                 self.dashboard.native_effects.set_max_mode(int(fields.get("FXMAX", "4")))
                 self.dashboard.native_effects.set_supported(fields.get("FX") == "1")

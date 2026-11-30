@@ -33,6 +33,7 @@ try:
     )
     from .gpio_settings_ui import GpioSettingsDialog
     from .cooling_assist_ui import CoolingAssistDialog
+    from .advanced_controls_ui import ResonancePanel, WebControlPanel
 except ImportError:
     from device_config_protocol import (
         FAN_PWM_INT_MAX, FanPwmConfig, decode_value,
@@ -41,6 +42,7 @@ except ImportError:
     )
     from gpio_settings_ui import GpioSettingsDialog
     from cooling_assist_ui import CoolingAssistDialog
+    from advanced_controls_ui import ResonancePanel, WebControlPanel
 
 
 class _ChannelTableScroll(QScrollArea):
@@ -267,6 +269,8 @@ class DeviceSettingsPanel(QWidget):
         self.lan_settings_button = QPushButton("Налаштування LAN…")
         self.lan_settings_button.clicked.connect(self.controller.open_lan_settings)
         wifi_form.addRow("", self.lan_settings_button)
+        self.web_control=WebControlPanel(self.controller,self)
+        wifi_form.addRow(self.web_control)
         self.tabs.addTab(wifi_box, "Wi-Fi")
 
         mqtt_box = QFrame()
@@ -340,6 +344,9 @@ class DeviceSettingsPanel(QWidget):
         note.setMinimumWidth(0)
         note.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         mqtt_form.addRow(note)
+        self.ha_group_status=QLabel("Групові ARGB: очікуємо можливості ESP32")
+        self.ha_group_status.setWordWrap(True)
+        mqtt_form.addRow(self.ha_group_status)
         self.mqtt_host.textEdited.connect(self._mark_mqtt_dirty)
         self.mqtt_user.textEdited.connect(self._mark_mqtt_dirty)
         self.mqtt_password.textEdited.connect(self._mark_mqtt_dirty)
@@ -715,6 +722,8 @@ class DeviceSettingsPanel(QWidget):
         self.output_buttons=[]
         self.output_channel.currentIndexChanged.connect(self._update_output_buttons)
         self._mount_fan_shared_row(pwm_note)
+        self.resonance_panel=ResonancePanel(self.controller,self.channel_page)
+        channel_layout.addWidget(self.resonance_panel)
         channel_layout.addStretch(1)
         self.tabs.addTab(self.channel_page, "Канали")
         self.fan_groups = FanGroupsDialog(
@@ -1202,6 +1211,7 @@ class DeviceSettingsPanel(QWidget):
         argb_hardware=hardware if argb_hardware is None else argb_hardware
         self._output_hardware=hardware if self.connected else 0
         self._argb_output_hardware=argb_hardware if self.connected else 0
+        self.resonance_panel.set_mask(self._output_hardware)
         self._update_output_buttons()
         self._update_channel_row_buttons()
         argb_mask=mask if argb_mask is None else argb_mask
@@ -1391,6 +1401,9 @@ class DeviceSettingsPanel(QWidget):
                 label.setToolTip("")
         self.gpio_dialog.set_connected(connected)
         self.assist_dialog.set_connected(connected)
+        self.resonance_panel.set_connected(connected)
+        self.web_control.set_connected(connected)
+        if not connected:self.ha_group_status.setText("Групові ARGB: ESP32 не підключено")
         if connected:
             self._state_label("ESP32 підключено · зчитування налаштувань…")
         else:
@@ -1862,6 +1875,7 @@ class DeviceSettingsPanel(QWidget):
                     {"channel": ch, "ppr": ppr, "crit": critical, "stall": stall})
 
     def handle_line(self, line: str) -> bool:
+        if self.resonance_panel.handle_line(line) or self.web_control.handle_line(line):return True
         # Legacy common reserve replies are not a per-channel readback.
         if line.startswith("FALLBACK PWM="):
             return True

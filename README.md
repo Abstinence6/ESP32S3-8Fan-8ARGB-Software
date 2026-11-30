@@ -399,3 +399,7 @@ See [prototype pin map and flashing](docs/N16R8_PROTOTYPE.md).
 The sidebar shows the installed Windows application build and the live ESP32 version separately. Stable paired releases embed the same immutable GitHub tag and commit in both binaries. The controller reports `RELEASE` and `BUILD` through `VERSION?`; the existing numeric `VERSION` and `SERIAL` remain capability/API levels, not release numbers. Old firmware lacking the extra fields displays an unknown release and its API version. Disconnect clears all firmware version evidence.
 
 Development/CI artifacts are identified as development, with the exact commit when available. Use the stable release ZIP for a numerically versioned installation. The updater distinguishes an unknown installed release from an up-to-date release and offers the stable EXE only with explicit confirmation (default Cancel; its ordering is unknown). Already-installed old development EXEs need a one-time manual replacement from Releases. The existing verified download and rollback mechanism is unchanged; firmware is never automatically flashed.
+
+### Resonance avoidance, group MQTT and local web control
+
+See [advanced controls](docs/ADVANCED_CONTROLS.md) for the two per-fan RPM exclusion ranges, new Home Assistant group entities, and optional key-protected local web dashboard.

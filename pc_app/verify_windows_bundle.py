@@ -21,7 +21,7 @@ REQUIRED = frozenset({
     "temperature_argb", "temperature_argb_ui",
     "temperature_palette", "temperature_palette_ui",
     "pinmap_config", "gpio_settings_ui",
-    "cooling_assist", "cooling_assist_ui",
+    "cooling_assist", "cooling_assist_ui", "advanced_controls_ui", "advanced_controls_protocol",
     "pid_autotune", "pid_autotune_ui",
     "config_backup", "maintenance_ui", "firmware_update", "esptool",
     "github_updates", "github_update_ui", "_release_version", "_build_version", "lan_ota", "lan_ota_ui", "case_layout", "case_layout_ui", "lan_control", "lan_control_ui", "game_sync", "game_sync_ui",
