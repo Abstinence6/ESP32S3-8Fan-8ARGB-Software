@@ -2444,8 +2444,9 @@ class FanArgbWindow(QMainWindow):
         for ch in selected:
             points=curves[ch-1]
             if not self.send(make_curve_command(ch, points)):
-                QMessageBox.warning(self, "Профіль", f"Не вдалося відправити Fan {ch}")
-                return
+                self._update_targets()
+                QMessageBox.warning(self, "Профіль", f"Не вдалося відправити Fan {ch}; можливий частковий запис")
+                return False
             self.curves[ch] = list(points)
             self._curve_dirty.add((ch,False))
             self._request_curve_readback((ch,False),list(points))

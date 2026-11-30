@@ -140,8 +140,8 @@ class GitHubUpdatePanel(QGroupBox):
         self.worker = ReleaseCheckWorker(self)
         self.worker.outcome.connect(self._checked)
         self.worker.finished.connect(self._update_buttons)
-        self._update_buttons()
         self.worker.start()
+        self._update_buttons()
 
     def _checked(self, release: object, error: str) -> None:
         if error or not isinstance(release, Release):
@@ -185,8 +185,8 @@ class GitHubUpdatePanel(QGroupBox):
         self.worker.outcome.connect(self._downloaded)
         self.worker.finished.connect(self._update_buttons)
         self.status.setText("Завантажую та перевіряю GitHub Release…")
-        self._update_buttons()
         self.worker.start()
+        self._update_buttons()
 
     def _downloaded(self, component: str, error: str, sha: str, size: int) -> None:
         if error:

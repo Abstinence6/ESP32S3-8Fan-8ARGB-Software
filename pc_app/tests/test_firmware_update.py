@@ -9,12 +9,31 @@ from unittest.mock import patch
 
 from pc_app.firmware_update import (
     inspect_firmware, inspect_flash_image, inspect_full_firmware,
-    flash_command, flash_firmware, flash_preflight,
+    flash_command, flash_firmware, flash_preflight, verified_ota_slot,
 )
 from pc_app.tests.esp_image_fixture import make_test_image
 
 
+def make_partition_table():
+    import struct
+    rows=b"".join(struct.pack("<HBBII16sI",0x50aa,kind,subtype,offset,size,name.encode(),0)
+        for kind,subtype,offset,size,name in (
+            (1,2,0x9000,0x5000,"nvs"),(1,0,0xe000,0x2000,"otadata"),
+            (0,0x10,0x10000,0x400000,"app0"),(0,0x11,0x410000,0x400000,"app1"),
+            (1,0x82,0x810000,0x100000,"spiffs")))
+    return (rows+b"\xeb\xeb"+b"\xff"*14+hashlib.md5(rows).digest()).ljust(0x1000,b"\xff")
+
+
 class FirmwareTests(unittest.TestCase):
+    def test_verified_actual_active_slot_and_invalid_partition_tables(self):
+        data=make_partition_table()
+        self.assertEqual(verified_ota_slot(data,0x10000,2048),0x10000)
+        self.assertEqual(verified_ota_slot(data,0x410000,2048),0x410000)
+        for offset in (0,0x8000,0x9000,0x420000,0x810000):
+            with self.assertRaises(ValueError):verified_ota_slot(data,offset,2048)
+        for bad in (data[:128],bytes(0x1000),data[:33]+bytes([data[33]^1])+data[34:]):
+            with self.assertRaises(ValueError):verified_ota_slot(bad,0x410000,2048)
+
     def test_preflight_requires_direct_connection_and_blocks_known_powered_pc(self):
         with self.assertRaisesRegex(ValueError, "ПК увімкнений"):
             flash_preflight("on", is_proxy=False)
@@ -101,6 +120,20 @@ class FirmwareFlashTests(unittest.TestCase):
         payload = make_test_image()
         self.image.write_bytes(payload)
         self.digest = hashlib.sha256(payload).hexdigest()
+
+    def test_automatic_usb_reads_partition_table_before_writing_active_slot(self):
+        calls=[]
+        def esptool_main(args):
+            calls.append(args)
+            if "read_flash" in args:Path(args[-1]).write_bytes(make_partition_table())
+        with patch.dict(sys.modules,{"esptool":SimpleNamespace(main=esptool_main)}):
+            flash_firmware("COM7",str(self.image),self.digest,active_offset=0x410000)
+        self.assertEqual(calls[0][-4:-1],["read_flash","0x8000","0x1000"])
+        self.assertEqual(calls[1][-3:-1],["write_flash","0x410000"])
+        calls.clear()
+        with patch.dict(sys.modules,{"esptool":SimpleNamespace(main=esptool_main)}):
+            with self.assertRaises(ValueError):flash_firmware("COM7",str(self.image),self.digest,active_offset=0x9000)
+        self.assertEqual(len(calls),1)
 
     def test_windowed_flash_supplies_missing_streams_and_restores_them(self):
         for stdout_missing, stderr_missing in ((True, True), (True, False),

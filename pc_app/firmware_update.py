@@ -1,8 +1,8 @@
 """ESP32-S3 firmware flashing helper for app-only and N16R8 merged BINs.
 
-Never downloads or flashes automatically. Explicit clicks select and flash a
-validated image with its correct 0x10000/0x0 address. Keep SHA, image checks,
-active-PC and proxy interlocks. A merged flash at 0x0 overwrites NVS.
+Explicitly authorized update actions write a verified image. Automatic USB
+application updates additionally read and validate the actual partition table
+and the active OTA slot. A merged flash at 0x0 overwrites NVS.
 """
 from __future__ import annotations
 
@@ -11,6 +11,8 @@ import hashlib
 import os
 import re
 import sys
+import struct
+from tempfile import TemporaryDirectory
 from pathlib import Path
 
 
@@ -133,6 +135,46 @@ def flash_command(port: str, path: str) -> list[str]:
     ]
 
 
+def verified_ota_slot(table: bytes, active_offset: int, image_size: int) -> int:
+    """Validate the device's ESP-IDF partition table before writing app0/app1.
+
+    The address comes from live OTA? readback on this connection, never from a
+    filename or an assumed second-slot address. No data/bootloader write is
+    allowed. Reject missing MD5, overlap, encrypted app or unexpected layout.
+    """
+    if len(table)!=0x1000 or type(active_offset) is not int or not 1024<=image_size<=4*1024*1024:
+        raise ValueError("Некоректна таблиця розділів ESP32")
+    entries=[];slots={};verified=False
+    for cursor in range(0,0xC00,32):
+        row=table[cursor:cursor+32]
+        if row[:2]==b"\xeb\xeb":
+            if row[2:16]!=b"\xff"*14 or row[16:]!=hashlib.md5(table[:cursor]).digest():
+                raise ValueError("MD5 таблиці розділів не збігається")
+            verified=True
+            if any(v!=255 for v in table[cursor+32:0xC00]):
+                raise ValueError("Неочікувані записи після MD5 таблиці")
+            break
+        if row[:2]!=b"\xaa\x50":
+            break
+        _,kind,subtype,offset,size,_name,flags=struct.unpack("<HBBII16sI",row)
+        if offset<0x9000 or offset%0x1000 or not size or size%0x1000 or offset+size>FULL_FLASH_LIMIT:
+            raise ValueError("Некоректні межі розділу ESP32")
+        if any(offset<hi and lo<offset+size for lo,hi in entries):
+            raise ValueError("Розділи ESP32 перекриваються")
+        entries.append((offset,offset+size))
+        if kind==0:
+            if subtype not in (0x10,0x11) or subtype in slots or offset%0x10000 or flags:
+                raise ValueError("Непідтримуваний application-розділ")
+            slots[subtype]=(offset,size)
+    if not verified or set(slots)!={0x10,0x11} or slots[0x10][0]!=FULL_APP_OFFSET or slots[0x10][1]!=slots[0x11][1]:
+        raise ValueError("Не підтверджено два рівні OTA application-слоти")
+    for offset,size in slots.values():
+        # esptool erases complete sectors; never cross the partition boundary.
+        if active_offset==offset and ((image_size+0xfff)//0x1000)*0x1000<=size:
+            return offset
+    raise ValueError("Активний OTA-слот не збігається з таблицею або образ завеликий")
+
+
 def flash_preflight(pc_state: str, *, is_proxy: bool) -> None:
     """Block active PC power and a USB proxy; no self-asserted STEND override.
 
@@ -145,8 +187,10 @@ def flash_preflight(pc_state: str, *, is_proxy: bool) -> None:
         raise ValueError("ПК увімкнений: перепрошивання заборонено")
 
 
-def flash_firmware(port: str, path: str, expected_sha256: str | None = None) -> None:
-    digest, _size, _offset = inspect_flash_image(path)
+def flash_firmware(port: str, path: str, expected_sha256: str | None = None, *, active_offset: int | None = None) -> None:
+    digest, size, offset = inspect_flash_image(path)
+    if active_offset is not None and offset!="0x10000":
+        raise ValueError("Автоматичне USB-оновлення приймає лише application BIN")
     if expected_sha256 is not None and digest != expected_sha256:
         raise ValueError("Файл прошивки змінився після вибору — запис скасовано")
     args = flash_command(port, path)
@@ -160,4 +204,21 @@ def flash_firmware(port: str, path: str, expected_sha256: str | None = None) -> 
                 output = stack.enter_context(open(os.devnull, "w", encoding="utf-8"))
                 stack.enter_context(redirect(output))
         import esptool  # bundled dependency in Windows EXE
+        if active_offset is not None:
+            with TemporaryDirectory(prefix="fanargb-partitions-") as directory:
+                table=Path(directory)/"partitions.bin"
+                read_args=args[:-3]+["read_flash","0x8000","0x1000",str(table)]
+                try:
+                    esptool.main(read_args)
+                except SystemExit as exc:
+                    if exc.code not in (None,0):
+                        raise
+                # A failed/short read cannot be mistaken for an empty table.
+                verified=verified_ota_slot(table.read_bytes(),active_offset,size)
+                args[-2]=hex(verified)
+            # The read-only probe may take time. Recheck the downloaded file
+            # before issuing the actual write command.
+            check,check_size,check_offset=inspect_flash_image(path)
+            if (check,check_size,check_offset)!=(digest,size,offset):
+                raise ValueError("BIN змінився під час перевірки розділів")
         esptool.main(args)

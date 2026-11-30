@@ -36,15 +36,18 @@ except ImportError:
 class FlashWorker(QThread):
     outcome = Signal(bool, str)
 
-    def __init__(self, port: str, firmware_path: str, image_sha256: str, parent=None):
+    def __init__(self, port: str, firmware_path: str, image_sha256: str, parent=None, *, active_offset=None):
         super().__init__(parent)
         self.port = port
         self.firmware_path = firmware_path
         self.image_sha256 = image_sha256
+        self.active_offset=active_offset
 
     def run(self) -> None:
         try:
-            flash_firmware(self.port, self.firmware_path, expected_sha256=self.image_sha256)
+            kwargs={"expected_sha256":self.image_sha256}
+            if self.active_offset is not None:kwargs["active_offset"]=self.active_offset
+            flash_firmware(self.port,self.firmware_path,**kwargs)
         except (Exception, SystemExit) as exc:
             # An explicit esptool zero SystemExit is success.
             if isinstance(exc, SystemExit) and exc.code in (0, None):
@@ -143,8 +146,9 @@ class MaintenancePanel(QGroupBox):
         if method=="usb":
             if getattr(port,"is_lan",False):raise ValueError("Для USB потрібен COM-порт")
             flash_preflight(state,is_proxy=isinstance(port,SerialProxyClient))
-            if self.ota_active_offset!=0x10000:
-                raise ValueError("USB application дозволено лише при підтвердженому активному 0x10000. Використай OTA; FULL — окреме відновлення.")
+            offset=self.ota_active_offset
+            if type(offset) is not int or not 0x10000<=offset<0x1000000 or offset%0x10000:
+                raise ValueError("Не підтверджено активний application-слот. Використай OTA або окреме відновлення.")
             com=str(getattr(port,"port",None) or self.controller.port_box.currentData())
             if not com or com=="None" or com=="LAN":raise ValueError("Не визначено COM")
             return com
@@ -161,17 +165,26 @@ class MaintenancePanel(QGroupBox):
         try:destination=self._latest_preflight(method)
         except (OSError,ValueError) as exc:
             self.status.setText("Оновлення заблоковано: "+str(exc));return
+        original_port=self.controller.port
+        original_release=self.device_release
+        original_offset=self.ota_active_offset
         if QMessageBox.warning(self,"Оновлення ESP32",
                 "Автоматично завантажити останній стабільний application BIN і прошити через "+method.upper()+"? "
                 "Підтвердь, що ПК вимкнено або контролер ізольований, fail-ON вентиляторів перевірено, PWR_SW ізольовано. "
                 "NVS зберігається; ESP32 перезапуститься.",
                 QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No)!=QMessageBox.StandardButton.Yes:return
-        try:directory=TemporaryDirectory(prefix="fanargb-update-")
-        except OSError as exc:self.status.setText(str(exc));return
+        try:
+            if (self.controller.port is not original_port or self.device_release!=original_release
+                    or self.ota_active_offset!=original_offset or self._latest_preflight(method)!=destination
+                    or self.busy()):
+                raise ValueError("Контролер або стан підключення змінилися; повтори дію")
+            directory=TemporaryDirectory(prefix="fanargb-update-")
+        except (OSError,ValueError) as exc:self.status.setText(str(exc));return
         path=str(Path(directory.name)/"firmware.bin")
         self._auto_context=dict(method=method,destination=destination,port=self.controller.port,
-                                release=self.device_release,directory=directory,path=path)
+                                release=self.device_release,offset=self.ota_active_offset,
+                                directory=directory,path=path)
         self._auto_result=None
         self.usb_card.setEnabled(False);self.ota_dialog.setEnabled(False);self.advanced.setEnabled(False)
         self.progress.setRange(0,0);self.progress.show()
@@ -198,8 +211,8 @@ class MaintenancePanel(QGroupBox):
         try:
             if self.controller.port is not ctx["port"] or self.device_release!=ctx["release"]:
                 raise ValueError("Підключення або версія ESP32 змінилися під час завантаження")
-            if self._latest_preflight(ctx["method"])!=ctx["destination"]:
-                raise ValueError("Ціль оновлення змінилася")
+            if self._latest_preflight(ctx["method"])!=ctx["destination"] or self.ota_active_offset!=ctx["offset"]:
+                raise ValueError("Ціль або активний слот оновлення змінилися")
             actual,length,offset=inspect_flash_image(ctx["path"])
             if actual!=digest or length!=size or offset!="0x10000":
                 raise ValueError("Application BIN не збігається з перевіреним GitHub образом")
@@ -320,7 +333,7 @@ class MaintenancePanel(QGroupBox):
         )
         self.status.setToolTip(digest)
 
-    def flash(self) -> None:
+    def flash(self) -> bool | None:
         if self.ota_dialog._pending is not None or any(w is not None and w.isRunning()
                 for w in (self.worker, self.github_updates.worker)):
             self.status.setText("Дочекайся завершення операції OTA / GitHub.")
@@ -338,13 +351,21 @@ class MaintenancePanel(QGroupBox):
         # A stale "off" is not evidence that the machine is still off.
         if state == "off" and time.monotonic() - last_seen > 15:
             state = "unknown"
+        active_offset=None
         try:
             flash_preflight(state, is_proxy=proxy)
             actual_digest, _size, offset = inspect_flash_image(self.firmware_path)
             if actual_digest != self.selected_sha256:
                 raise ValueError("Файл прошивки змінився після вибору. Вибери його ще раз.")
-            if offset == "0x10000" and self.ota_supported and self.ota_active_offset != 0x10000:
-                raise ValueError("Активний слот не підтверджено як 0x10000. Використай OTA або перевірений FULL для USB-відновлення (NVS RESET).")
+            if self._auto_context is not None:
+                if self._auto_context["method"]!="usb" or offset!="0x10000":
+                    raise ValueError("Автоматичний USB-запис вимагає application BIN")
+                self._latest_preflight("usb")
+                active_offset=self.ota_active_offset
+                if active_offset!=self._auto_context["offset"]:
+                    raise ValueError("Активний слот змінився")
+            elif offset == "0x10000" and self.ota_supported and self.ota_active_offset != 0x10000:
+                raise ValueError("Для другого слота використовуй автоматичне перевірене USB-оновлення або OTA.")
         except (OSError, ValueError) as exc:
             self.status.setText("Прошивання заблоковано: " + str(exc))
             self.controller.log("Прошивання: " + str(exc))
@@ -368,10 +389,12 @@ class MaintenancePanel(QGroupBox):
         self.progress.setRange(0, 0)
         self.progress.setVisible(True)
         self.status.setText(
-            f"Запис {offset}… не відключай USB" +
+            (f"Перевірка таблиці розділів → запис {hex(active_offset)}… не відключай USB" if active_offset is not None
+             else f"Запис {offset}… не відключай USB") +
             (" · повний BIN скидає NVS" if offset == "0x0" else "")
         )
-        self.worker = FlashWorker(port, self.firmware_path, actual_digest, self)
+        args=(port,self.firmware_path,actual_digest,self)
+        self.worker=(FlashWorker(*args,active_offset=active_offset) if active_offset is not None else FlashWorker(*args))
         self.worker.outcome.connect(self._finished)
         self.worker.finished.connect(self.github_updates._update_buttons)
         self.worker.start()
