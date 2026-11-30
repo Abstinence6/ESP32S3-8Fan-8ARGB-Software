@@ -1,6 +1,7 @@
 """Local 2.5D case geometry. X: rear -> front; Y: glass -> tray; Z: bottom -> top.
 
-All physical coordinates are millimetres. Mounts are axis-aligned, 25 mm thick.
+All physical coordinates are millimetres. Fan frames are 25 mm thick.
+Case-mounted fans are axis-aligned; CPU/free fans and ARGB bars have XYZ rotation.
 This is independent of the legacy ESP32 XY effect coordinates.
 """
 from __future__ import annotations
@@ -12,7 +13,11 @@ DEFAULT_DIMENSIONS = (450, 210, 450)
 PLANES = {"front": (0, 1), "rear": (0, -1), "top": (2, 1), "bottom": (2, -1),
           "side": (1, -1), "tray": (1, 1)}
 PLANE_LABELS = {"front": "Перед", "rear": "Зад", "top": "Верх", "bottom": "Низ",
-                "side": "Бічна панель", "tray": "Панель за платою"}
+                "side": "Бічна панель", "tray": "Панель за платою",
+                "cpu": "Кулер CPU", "free": "Вільне розміщення"}
+FREE_MOUNTS = ("cpu", "free")
+DEFAULT_STRIP_SIZE = (200, 12, 5)
+STRIP_LIMITS = (1000, 1000, 100)
 VIEWS = ("iso", "side", "front", "top")
 VIEW_LABELS = {"iso": "Ізометрія", "side": "Збоку", "front": "Спереду", "top": "Зверху"}
 VIEW_DIRECTIONS = {"iso": (1, -1, 1), "side": (0, -1, 0), "front": (1, 0, 0), "top": (0, 0, 1)}
@@ -31,6 +36,38 @@ def _dimensions(values):
             type(v) is not int or not 160 <= v <= 1000 for v in values):
         raise ValueError("Invalid case dimensions")
     return tuple(values)
+
+
+def _vector(values, low, high):
+    if (not isinstance(values,(tuple,list)) or len(values)!=3 or
+            any(type(v) is not int or not low<=v<=high for v in values)):
+        raise ValueError("Invalid three-axis value")
+    return list(values)
+
+
+def _strip_size(values):
+    values=_vector(values,1,1000)
+    if any(v>hi for v,hi in zip(values,STRIP_LIMITS)):
+        raise ValueError("Invalid ARGB bar dimensions")
+    return values
+
+
+def rotate_vector(vector, angles):
+    """Extrinsic rotations around global X, then Y, then Z."""
+    x,y,z=vector
+    a,b,c=(math.radians(v) for v in angles)
+    y,z=y*math.cos(a)-z*math.sin(a),y*math.sin(a)+z*math.cos(a)
+    x,z=x*math.cos(b)+z*math.sin(b),-x*math.sin(b)+z*math.cos(b)
+    return (x*math.cos(c)-y*math.sin(c),x*math.sin(c)+y*math.cos(c),z)
+
+
+def oriented_box(center,basis,half):
+    return [tuple(center[i]+sum(basis[j][i]*half[j]*(1 if bits&(1<<j) else -1)
+                                for j in range(3)) for i in range(3)) for bits in range(8)]
+
+
+def _dot(a,b):
+    return sum(x*y for x,y in zip(a,b))
 
 
 def project(view, xyz):
@@ -69,23 +106,37 @@ def hull(points):
 
 
 class CaseGeometry:
-    def __init__(self, dimensions, placements, sizes):
+    def __init__(self, dimensions, placements, sizes, strips=None):
         self.dimensions=_dimensions(dimensions)
         if len(placements)!=8 or len(sizes)!=8:raise ValueError("Expected eight fans")
         self.placements=[]
         for entry,size in zip(placements,sizes):
-            plane=entry["plane"];xyz=entry["xyz"];airflow=entry["airflow"]
-            if plane not in PLANES or airflow not in ("in", "out") or not isinstance(xyz,list) or len(xyz)!=3 or any(type(v) is not int for v in xyz):
+            if not isinstance(entry,dict):raise ValueError("Invalid fan placement")
+            plane=entry["plane"];xyz=_vector(entry["xyz"],-10000,10000);airflow=entry["airflow"]
+            rotation=_vector(entry.get("rotation",[0,0,0]),0,359)
+            if plane not in PLANE_LABELS or airflow not in ("in","out"):
                 raise ValueError("Invalid fan placement")
-            self.placements.append(dict(plane=plane,xyz=list(xyz),airflow=airflow))
+            self.placements.append(dict(plane=plane,xyz=xyz,airflow=airflow,rotation=rotation))
             self.move(len(self.placements),xyz,size)
+        self.strips=[None]*8
+        if strips is not None:
+            if not isinstance(strips,list) or len(strips)!=8:raise ValueError("Invalid ARGB bars")
+            for ch,entry in enumerate(strips,1):
+                if entry is None:continue
+                if not isinstance(entry,dict):raise ValueError("Invalid ARGB bar")
+                self.strips[ch-1]=dict(xyz=_vector(entry["xyz"],-10000,10000),
+                    size=_strip_size(entry["size"]),rotation=_vector(entry["rotation"],0,359))
+                self.move_strip(ch,self.strips[ch-1]["xyz"])
 
     @classmethod
     def loads(cls, raw, sizes):
         data=json.loads(raw)
-        if not isinstance(data,dict) or data.get("version")!=1:raise ValueError("Unsupported case geometry")
+        if not isinstance(data,dict) or type(data.get("version")) is not int or data["version"] not in (1,2):
+            raise ValueError("Unsupported case geometry")
         try:
-            return cls(data["dimensions"],data["fans"],sizes)
+            strips=data["strips"] if data["version"]==2 else None
+            if data["version"]==2 and not isinstance(strips,list):raise ValueError("Invalid ARGB bars")
+            return cls(data["dimensions"],data["fans"],sizes,strips)
         except (TypeError, KeyError, IndexError) as exc:
             raise ValueError("Invalid case geometry") from exc
 
@@ -110,24 +161,110 @@ class CaseGeometry:
         return cls(DEFAULT_DIMENSIONS,placements,sizes)
 
     def dumps(self):
-        return json.dumps(dict(version=1,dimensions=list(self.dimensions),fans=self.placements),separators=(",",":"))
+        return json.dumps(dict(version=2,dimensions=list(self.dimensions),fans=self.placements,strips=self.strips),separators=(",",":"))
 
     def fan(self,ch):
         if not 1<=ch<=8:raise ValueError("Invalid channel")
         return self.placements[ch-1]
 
+    def _fit_center(self,xyz,basis,half):
+        # Oversized objects retain real dimensions; center along any impossible
+        # axis and allow the canvas to report the resulting overhang.
+        out=[]
+        for i,d in enumerate(self.dimensions):
+            extent=math.ceil(sum(abs(basis[j][i])*half[j] for j in range(3))-1e-9)
+            out.append(_clamp(xyz[i],extent,d-extent) if 2*extent<=d else d//2)
+        return out
+
+    def fan_basis(self,ch):
+        entry=self.fan(ch);plane=entry["plane"]
+        if plane in FREE_MOUNTS:
+            return tuple(rotate_vector(v,entry["rotation"]) for v in ((1,0,0),(0,0,1),(0,-1,0)))
+        axis,sign=PLANES[plane]
+        u,v=((1,2) if axis==0 else (0,2) if axis==1 else (0,1))
+        return tuple(tuple(m if i==a else 0 for i in range(3)) for a,m in ((u,1),(v,1),(axis,sign)))
+
     def move(self,ch,xyz,size):
-        entry=self.fan(ch);axis,sign=PLANES[entry["plane"]]
-        half=math.ceil(size/2)
-        pos=[_clamp(v,half,self.dimensions[i]-half) for i,v in enumerate(xyz)]
-        pos[axis]=math.ceil(THICKNESS/2) if sign<0 else self.dimensions[axis]-math.ceil(THICKNESS/2)
+        entry=self.fan(ch)
+        pos=self._fit_center(xyz,self.fan_basis(ch),(size/2,size/2,THICKNESS/2))
+        if entry["plane"] in PLANES:
+            axis,sign=PLANES[entry["plane"]]
+            pos[axis]=math.ceil(THICKNESS/2) if sign<0 else self.dimensions[axis]-math.ceil(THICKNESS/2)
         entry["xyz"]=pos
         return tuple(pos)
 
+    def cpu_center(self):
+        d,w,h=self.dimensions
+        return [min(100,d//2),w-6,min(205,h//2)]
+
     def mount(self,ch,plane,size):
-        if plane not in PLANES:raise ValueError("Invalid mount")
-        entry=self.fan(ch);entry["plane"]=plane
+        if plane not in PLANE_LABELS:raise ValueError("Invalid mount")
+        entry=self.fan(ch);old=entry["plane"];entry["plane"]=plane
+        xyz=entry["xyz"]
+        if plane=="cpu" and old!="cpu":
+            x,y,z=self.cpu_center()
+            xyz=[x,y-75,z]
+            entry["rotation"]=[0,0,90]
+        elif plane=="free" and old in PLANES:
+            axis,sign=PLANES[old]
+            # Preserve the old normal when freeing a case-mounted fan.
+            entry["rotation"]={(0,1):[0,0,90],(0,-1):[0,0,270],
+                               (1,-1):[0,0,0],(1,1):[0,0,180],
+                               (2,1):[270,0,0],(2,-1):[90,0,0]}[(axis,sign)]
+        return self.move(ch,xyz,size)
+
+    def rotate_fan(self,ch,angles,size):
+        entry=self.fan(ch)
+        if entry["plane"] not in FREE_MOUNTS:raise ValueError("Select CPU or free mount")
+        entry["rotation"]=_vector(angles,0,359)
         return self.move(ch,entry["xyz"],size)
+
+    def strip(self,ch):
+        self.fan(ch)
+        return self.strips[ch-1]
+
+    def set_strip(self,ch,enabled):
+        self.fan(ch)
+        if enabled and self.strip(ch) is None:
+            d,w,h=self.dimensions
+            self.strips[ch-1]=dict(xyz=[d//2,15,15],size=list(DEFAULT_STRIP_SIZE),rotation=[0,0,0])
+            self.move_strip(ch,self.strip(ch)["xyz"])
+        elif not enabled:
+            self.strips[ch-1]=None
+
+    def strip_basis(self,ch):
+        entry=self.strip(ch)
+        if entry is None:raise ValueError("No ARGB bar on this channel")
+        return tuple(rotate_vector(v,entry["rotation"]) for v in ((1,0,0),(0,1,0),(0,0,1)))
+
+    def move_strip(self,ch,xyz):
+        entry=self.strip(ch)
+        if entry is None:raise ValueError("No ARGB bar on this channel")
+        entry["xyz"]=self._fit_center(xyz,self.strip_basis(ch),[v/2 for v in entry["size"]])
+        return tuple(entry["xyz"])
+
+    def configure_strip(self,ch,size,angles):
+        entry=self.strip(ch)
+        if entry is None:raise ValueError("No ARGB bar on this channel")
+        size=_strip_size(size);angles=_vector(angles,0,359)
+        entry.update(size=size,rotation=angles)
+        return self.move_strip(ch,entry["xyz"])
+
+    def strip_box(self,ch):
+        entry=self.strip(ch)
+        return oriented_box(entry["xyz"],self.strip_basis(ch),[v/2 for v in entry["size"]])
+
+    def strip_point(self,ch,view,fraction):
+        entry=self.strip(ch);u,_,n=self.strip_basis(ch)
+        x=(max(0.,min(1.,fraction))-.5)*entry["size"][0]*.94
+        face=math.copysign(entry["size"][2]/2,_dot(n,VIEW_DIRECTIONS[view]))
+        return tuple(v+a*x+b*face for v,a,b in zip(entry["xyz"],u,n))
+
+    def argb_center(self,ch):
+        return (self.strip(ch) or self.fan(ch))["xyz"]
+
+    def fits(self,vertices):
+        return all(-1e-6<=v<=d+1e-6 for p in vertices for v,d in zip(p,self.dimensions))
 
     def airflow(self,ch,direction):
         if direction not in ("in","out"):raise ValueError("Invalid airflow")
@@ -138,40 +275,41 @@ class CaseGeometry:
         self.dimensions=dims
         for ch,size in enumerate(sizes,1):
             self.move(ch,[v*d/o for v,d,o in zip(self.fan(ch)["xyz"],dims,old)],size)
+            if self.strip(ch):
+                self.move_strip(ch,[v*d/o for v,d,o in zip(self.strip(ch)["xyz"],dims,old)])
 
-    def drag(self,ch,view,origin,du,dv,size,snap=False):
-        if view not in VIEW_AXES:return tuple(self.fan(ch)["xyz"])
+    def drag(self,ch,view,origin,du,dv,size,snap=False,*,target="fan"):
+        if target not in ("fan","strip"):raise ValueError("Invalid object")
+        entry=self.fan(ch) if target=="fan" else self.strip(ch)
+        if entry is None:raise ValueError("No ARGB bar on this channel")
+        if view not in VIEW_AXES:return tuple(entry["xyz"])
         u,v,sign=VIEW_AXES[view]
         xyz=list(origin);xyz[u]+=du;xyz[v]+=sign*dv
         if snap:
             xyz[u]=round(xyz[u]/10)*10;xyz[v]=round(xyz[v]/10)*10
-        return self.move(ch,xyz,size)
+        return self.move(ch,xyz,size) if target=="fan" else self.move_strip(ch,xyz)
 
     def corners(self):
         half=tuple(v/2 for v in self.dimensions)
         return box_vertices(half,half)
 
     def fan_box(self,ch,size):
-        entry=self.fan(ch);axis,_=PLANES[entry["plane"]]
-        half=[size/2]*3;half[axis]=THICKNESS/2
-        return box_vertices(entry["xyz"],half)
+        return oriented_box(self.fan(ch)["xyz"],self.fan_basis(ch),(size/2,size/2,THICKNESS/2))
 
     def ring_point(self,ch,view,radius,angle):
-        entry=self.fan(ch);axis,_=PLANES[entry["plane"]]
-        xyz=list(entry["xyz"]);direction=VIEW_DIRECTIONS[view][axis]
-        xyz[axis]+=math.copysign(THICKNESS/2,direction)
-        # Fixed local ring basis, independent of camera. Zero is toward +Z
-        # on vertical faces; toward the tray (+Y) on horizontal faces.
-        u,v=((1,2) if axis==0 else (0,2) if axis==1 else (0,1))
-        xyz[u]+=radius*math.sin(angle);xyz[v]+=radius*math.cos(angle)
-        return xyz
+        entry=self.fan(ch);u,v,n=self.fan_basis(ch)
+        face=math.copysign(THICKNESS/2,_dot(n,VIEW_DIRECTIONS[view]))
+        return tuple(c+a*radius*math.sin(angle)+b*radius*math.cos(angle)+t*face
+                     for c,a,b,t in zip(entry["xyz"],u,v,n))
+
+    def fan_face_visible(self,ch,view):
+        return abs(_dot(self.fan_basis(ch)[2],VIEW_DIRECTIONS[view]))>1e-6
 
     def air_vector(self,ch):
-        entry=self.fan(ch);axis,sign=PLANES[entry["plane"]]
-        result=[0,0,0];result[axis]=sign if entry["airflow"]=="out" else -sign
-        return result
+        sign=1 if self.fan(ch)["airflow"]=="out" else -1
+        return [v*sign for v in self.fan_basis(ch)[2]]
 
     def legacy_xy(self,ch):
-        x,_,z=self.fan(ch)["xyz"];d,_,h=self.dimensions
+        x,_,z=self.argb_center(ch);d,_,h=self.dimensions
         return [_clamp(XY_MIN+x*(XY_MAX_X-XY_MIN)/d,XY_MIN,XY_MAX_X),
                 _clamp(XY_MAX_Y-z*(XY_MAX_Y-XY_MIN)/h,XY_MIN,XY_MAX_Y)]

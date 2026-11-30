@@ -88,19 +88,38 @@ motor, drive topology or PWM frequency change.
 The ARGB workspace can show the case from the side, front, top and in isometry.
 The same eight fan placements are shared between views. Coordinates are
 millimetres: X rear to front, Y glass to motherboard tray, Z bottom to top.
-Choose a mounting plane (front/rear/top/bottom/side/tray), fan size
-(80/92/120/140 mm), position and intake/exhaust. Orthogonal views allow
-dragging along the mounting plane, with optional 10 mm snapping. Isometry
-is for selection and preview; numeric fields allow precise placement.
+Choose a mounting plane (front/rear/top/bottom/side/tray), CPU cooler or
+free placement, fan size (80/92/120/140 mm), position and intake/exhaust.
+CPU placement starts near the illustrative motherboard socket and permits
+free XYZ coordinates and independent global X/Y/Z rotations (0–359 degrees,
+in X then Y then Z order). This is separate from the existing first-LED angle.
+Orthogonal views allow dragging within the mounting plane or freely for CPU,
+free fans and bars, with optional 10 mm snapping. Isometry is for selection
+and preview; numeric fields allow precise placement.
+
+Each installed ARGB channel may be shown as a ring on its corresponding
+fan or as one independent rectangular bar. A bar retains its own XYZ
+coordinates, global rotations and arbitrary integer length/width (1–1000 mm)
+and thickness (1–100 mm). The fan on the same numbered FAN output remains
+independently positionable. The existing LED count, channel colors, group
+order and identification commands are reused; the green marker indicates
+the DIN end, and first-pixel calibration illuminates the first bar LED.
+Bars that cannot fit are shown with a warning, not silently resized. There
+are still eight physical ARGB outputs, not additional virtual hardware.
+The 2.5D ring/bar effects are representative previews of the existing
+channel output, not a new per-pixel XYZ firmware mapping.
 The starting chassis dimensions (450 x 210 x 450 mm) and 25 mm fan thickness
 are illustrative; configure actual internal dimensions in the desktop UI.
 
 Physical placements are stored locally as caseGeometryV1, separate from
 caseLayoutV1 (the existing firmware-compatible XY effect geometry).
-Migration infers mounts from the old side view once. FXGROUP readback and
+The physical schema v2 migrates v1 records without losing existing mounts
+or positions; new rotation and bar fields are independent and included in
+settings backup. Migration from the original XY-only map infers mounts once. FXGROUP readback and
 profile changes cannot replace physical placements. The ARGB XY view keeps
 the old layout and offers an explicit copy of the physical side projection
-into the local XY draft. Applying or saving a group remains the only way
+into the local XY draft (the bar center replaces the fan center for a bar
+channel). Applying or saving a group remains the only way
 to send its XY effect mapping. This does not extend the firmware protocol
 to genuine XYZ spatial effects. The 2.5D canvas is a schematic, not a
 collision/airflow simulation or an optical measurement.

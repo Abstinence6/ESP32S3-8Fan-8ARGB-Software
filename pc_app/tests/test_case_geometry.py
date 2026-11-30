@@ -1,4 +1,6 @@
 import unittest
+import json
+import math
 from pc_app.case_geometry import (
     CaseGeometry, DEFAULT_DIMENSIONS, PLANES, VIEWS, hull, project,
 )
@@ -41,6 +43,83 @@ class TestGeometry(unittest.TestCase):
                 self.assertTrue(40<=m.legacy_xy(1)[0]<=515 and 40<=m.legacy_xy(1)[1]<=453)
         m.resize([600,250,520],SIZES)
         self.assertEqual(m.dimensions,(600,250,520))
+
+    def test_cpu_free_position_rotation_and_migration(self):
+        model=CaseGeometry.load('',LEGACY,SIZES)
+        legacy=json.loads(model.dumps())
+        legacy['version']=1;legacy.pop('strips')
+        for entry in legacy['fans']:entry.pop('rotation')
+        migrated=CaseGeometry.loads(json.dumps(legacy),SIZES)
+        self.assertEqual(migrated.fan(1)['plane'],'top')
+        self.assertEqual(migrated.fan(1)['rotation'],[0,0,0])
+        self.assertIsNone(migrated.strip(1))
+        model.mount(1,'cpu',120)
+        self.assertEqual(model.fan(1)['plane'],'cpu')
+        model.move(1,[150,100,200],120)
+        self.assertEqual(model.fan(1)['xyz'],[150,100,200])
+        model.airflow(1,'out')
+        model.rotate_fan(1,[0,0,90],120)
+        for a,b in zip(model.air_vector(1),[1,0,0]):self.assertAlmostEqual(a,b)
+        model.rotate_fan(1,[90,0,0],120)
+        for a,b in zip(model.air_vector(1),[0,0,-1]):self.assertAlmostEqual(a,b)
+        model.rotate_fan(1,[17,37,123],120)
+        self.assertTrue(model.fits(model.fan_box(1,120)))
+        for view in VIEWS:
+            self.assertGreaterEqual(len(hull([project(view,p) for p in model.fan_box(1,120)])),4)
+            p,q=(model.ring_point(1,view,45,a) for a in (0,math.pi))
+            self.assertAlmostEqual(math.dist(p,q),90)
+        model.move(1,[150,100,200],120)
+        origin=tuple(model.fan(1)['xyz'])
+        model.drag(1,'top',origin,20,5,120)
+        self.assertEqual(model.fan(1)['xyz'][0],170)
+        self.assertEqual(model.fan(1)['xyz'][2],200)
+        self.assertEqual(CaseGeometry.loads(model.dumps(),SIZES).dumps(),model.dumps())
+        with self.assertRaises(ValueError):model.rotate_fan(1,[0,0,360],120)
+        model.mount(1,'rear',120)
+        self.assertEqual(model.fan(1)['xyz'][0],13)
+
+    def test_argb_bar_separate_from_fan_and_other_channels(self):
+        model=CaseGeometry.load('',LEGACY,SIZES)
+        original=dict(model.fan(3));original['xyz']=list(original['xyz'])
+        model.set_strip(3,True)
+        model.configure_strip(3,[273,18,7],[0,0,0])
+        model.move_strip(3,[210,70,40])
+        self.assertEqual(model.fan(3),original)
+        self.assertIsNone(model.strip(2))
+        self.assertEqual(model.argb_center(3),[210,70,40])
+        self.assertEqual(model.legacy_xy(3)[0],round(40+210*475/450))
+        p,q=(model.strip_point(3,'top',t) for t in (0,1))
+        self.assertAlmostEqual(math.dist(p,q),273*.94)
+        model.configure_strip(3,[273,18,7],[0,90,0])
+        p,q=(model.strip_point(3,'side',t) for t in (0,1))
+        self.assertAlmostEqual(abs(p[2]-q[2]),273*.94)
+        self.assertTrue(model.fits(model.strip_box(3)))
+        origin=tuple(model.strip(3)['xyz'])
+        model.drag(3,'side',origin,15,-30,120,target='strip')
+        self.assertEqual(model.fan(3),original)
+        self.assertEqual(model.strip(3)['xyz'][0],origin[0]+15)
+        self.assertEqual(model.strip(3)['xyz'][1],origin[1])
+        model.set_strip(7,True)
+        model.configure_strip(7,[811,11,4],[0,0,0])
+        self.assertFalse(model.fits(model.strip_box(7)))
+        self.assertEqual(model.strip(7)['size'],[811,11,4])
+        model.resize([900,250,500],SIZES)
+        self.assertTrue(model.fits(model.strip_box(7)))
+        self.assertEqual(CaseGeometry.loads(model.dumps(),SIZES).dumps(),model.dumps())
+        model.set_strip(3,False)
+        self.assertIsNone(model.strip(3))
+        self.assertIsNotNone(model.strip(7))
+        self.assertEqual(model.argb_center(3),model.fan(3)['xyz'])
+
+    def test_invalid_extended_geometry(self):
+        model=CaseGeometry.load('',LEGACY,SIZES);model.set_strip(1,True)
+        old=model.dumps()
+        for size in ([0,12,5],[1001,12,5],[200,12,101],[200,True,5]):
+            with self.assertRaises(ValueError):model.configure_strip(1,size,[0,0,0])
+        self.assertEqual(model.dumps(),old)
+        for field,value in (('rotation',[0,0,-1]),('size',[200,0,1]),('xyz',[0,0,'10'])):
+            raw=json.loads(old);raw['strips'][0][field]=value
+            with self.assertRaises(ValueError):CaseGeometry.loads(json.dumps(raw),SIZES)
 
     def test_airflow_and_ring(self):
         m=CaseGeometry.load('',LEGACY,SIZES)

@@ -55,7 +55,10 @@ class BackupTests(unittest.TestCase):
         from pc_app.case_layout import DEFAULT_POSITIONS
         sizes=[120,140,92,80,120,120,120,120]
         geometry=CaseGeometry.load("",DEFAULT_POSITIONS,sizes)
-        geometry.mount(2,"tray",140)
+        geometry.mount(2,"cpu",140)
+        geometry.rotate_fan(2,[12,90,20],140)
+        geometry.set_strip(2,True)
+        geometry.configure_strip(2,[277,14,6],[0,90,0])
         source=Settings({"caseGeometryV1":geometry.dumps(),"caseFanSizesV1":str(sizes)})
         destination=Settings()
         self.assertEqual(restore_settings(destination,export_settings(source)),2)

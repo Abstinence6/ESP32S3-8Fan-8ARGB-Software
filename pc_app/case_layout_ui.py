@@ -613,7 +613,7 @@ class CaseLayoutPanel(QWidget):
         self.fan_summary=_label("Позиція / група")
         selected_info.addWidget(self.fan_summary,1)
         fan_box.addLayout(selected_info)
-        angle_label=_label("Поворот","sectionLabel")
+        angle_label=_label("Поворот LED","sectionLabel")
         self.angle=QSpinBox();self.angle.setRange(0,359);self.angle.setSuffix("°");self.angle.setWrapping(True)
         self.angle.setAccessibleName("Кут повороту LED")
         self.angle.valueChanged.connect(self._rotate)
@@ -784,8 +784,8 @@ class CaseLayoutPanel(QWidget):
         self.copy_physical_xy.setVisible(not physical)
         self.selection.setVisible(physical)
         self.geometry_controls.setVisible(physical)
-        self.geometry_note.setText(("Обери канал · ізометрія для огляду; перетягування у видах збоку, спереду та зверху." if mode=="iso" else
-                                   "Перетягни вентилятор вздовж його площини. Потік: IN — вдув, OUT — видув." if physical else
+        self.geometry_note.setText(("Обери FAN / ARGB · ізометрія для огляду; перетягування в ортогональних видах." if mode=="iso" else
+                                   "Перетягуй FAN або ARGB-планку. Настінні FAN обмежені своєю площиною. IN — вдув, OUT — видув." if physical else
                                    "Окрема XY-геометрія просторових ARGB-ефектів. XY з макета змінює лише локальну чернетку."))
         self.controller.settings.setValue("caseProjectionV1",mode)
         self.geometry_controls.refresh(force=True)
@@ -799,7 +799,7 @@ class CaseLayoutPanel(QWidget):
     def _copy_physical_to_xy(self):
         if self.pending is not None:return
         if QMessageBox.question(self,"Геометрія ARGB XY",
-                "Замінити локальні XY-позиції всіх 8 каналів проєкцією фізичного макета збоку? "
+                "Замінити локальні XY-позиції всіх 8 каналів проєкцією фізичного макета збоку? Для окремої ARGB-планки використовується її центр. "
                 "Дані ESP32 не зміняться до застосування групи.",
                 QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No)!=QMessageBox.StandardButton.Yes:return
         self.loading=True

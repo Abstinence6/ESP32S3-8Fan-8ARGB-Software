@@ -3433,6 +3433,60 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertEqual(model.fan(3)["xyz"][1:],[100,220])
             send.assert_not_called()
 
+    def test_cpu_and_argb_bar_have_independent_3d_controls(self):
+        from unittest.mock import patch
+        from pc_app.case_geometry import CaseGeometry, KEY as PHYSICAL_KEY
+        shell=self.window.dashboard;panel=shell.case_layout
+        shell.show_page("argb");self.window.resize(1510,930);self.window.show()
+        panel.set_installed_masks(255,255)
+        panel.projection_choice.setCurrentIndex(panel.projection_choice.findData("iso"))
+        panel.select_fan(3)
+        self.app.processEvents()
+        controls=panel.geometry_controls;model=panel.physical_geometry
+        old_xy=[list(p) for p in panel.data["positions"]]
+        with patch.object(self.window,"send") as send:
+            controls.plane.setCurrentIndex(controls.plane.findData("cpu"))
+            self.assertEqual(model.fan(3)["plane"],"cpu")
+            self.assertTrue(all(s.isEnabled() for s in controls.coords))
+            self.assertFalse(controls.rotation_row.isHidden())
+            for spin,value in zip(controls.coords,[150,100,200]):spin.setValue(value)
+            controls.coords[2].editingFinished.emit()
+            self.assertEqual(model.fan(3)["xyz"],[150,100,200])
+            for spin,value in zip(controls.rotation,[0,0,90]):spin.setValue(value)
+            controls.rotation[2].editingFinished.emit()
+            self.assertEqual(model.fan(3)["rotation"],[0,0,90])
+            controls.argb_kind.setCurrentIndex(controls.argb_kind.findData("strip"))
+            self.assertEqual(controls.object_kind,"strip")
+            self.assertFalse(controls.size_row.isHidden())
+            for spin,value in zip(controls.strip_size,[270,17,6]):spin.setValue(value)
+            controls.strip_size[2].editingFinished.emit()
+            self.assertEqual(model.strip(3)["size"],[270,17,6])
+            for spin,value in zip(controls.coords,[220,70,100]):spin.setValue(value)
+            controls.coords[2].editingFinished.emit()
+            self.assertEqual(model.strip(3)["xyz"],[220,70,100])
+            self.assertEqual(model.fan(3)["xyz"],[150,100,200])
+            for mode in ("iso","front","top","side"):
+                panel.projection_choice.setCurrentIndex(panel.projection_choice.findData(mode))
+                self.app.processEvents()
+                self.assertFalse(panel.physical_canvas.grab().isNull())
+                self.assertIn((3,"fan"),[(ch,kind) for ch,kind,_ in panel.physical_canvas._hits])
+                self.assertIn((3,"strip"),[(ch,kind) for ch,kind,_ in panel.physical_canvas._hits])
+            controls.select_object("fan")
+            self.assertEqual([s.value() for s in controls.coords],[150,100,200])
+            controls.select_object("strip")
+            self.assertEqual([s.value() for s in controls.coords],[220,70,100])
+            self.assertEqual(panel.data["positions"],old_xy)
+            stored=CaseGeometry.loads(str(self.window.settings.value(PHYSICAL_KEY)),panel.fan_sizes)
+            self.assertEqual(stored.dumps(),model.dumps())
+            panel.set_installed_masks(251,255)
+            self.assertEqual(controls.object_kind,"strip")
+            panel.set_installed_masks(255,255)
+            controls.argb_kind.setCurrentIndex(controls.argb_kind.findData("ring"))
+            self.assertIsNone(model.strip(3))
+            self.assertEqual(controls.object_kind,"fan")
+            self.assertEqual(model.fan(3)["xyz"],[150,100,200])
+            send.assert_not_called()
+
     def test_case_layout_drag_rotation_and_group_draft_do_not_write(self):
         from unittest.mock import patch
         shell=self.window.dashboard
