@@ -99,5 +99,5 @@ GPIO35/36/37 connect to the module's Octal PSRAM, but the default
 firmware maps FAN2 PWM, FAN2 TACH and ARGB2 to those same pins. Do not
 operate the ordinary Native USB build on this hardware until the PCB
 wiring is verified and remapped. Use the isolated, output-free
-[N16R8 USB diagnostic](N16R8_USB_DIAGNOSTIC.md) to verify boot and
+[N16R8 USB diagnostic](https://github.com/Abstinence6/ESP32S3-8Fan-8ARGB/blob/3f2ec598be1e832601decf4e3de2f78e218c3cfb/docs/N16R8_USB_DIAGNOSTIC.md) to verify boot and
 USB/Flash/PSRAM first.

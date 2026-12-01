@@ -57,4 +57,4 @@ PID; recalibrate at the chosen frequency. See the
 - A missing PC/MQTT temperature still forces 100% demand after 10 s in every
   firmware mode. At reset, only correctly designed hardware can deliver power.
 
-See [PCB_NEXT.md](PCB_NEXT.md), [MQTT.md](MQTT.md).
+See [PCB_NEXT.md](https://github.com/Abstinence6/ESP32S3-8Fan-8ARGB/blob/3f2ec598be1e832601decf4e3de2f78e218c3cfb/docs/PCB_NEXT.md), [MQTT.md](MQTT.md).
