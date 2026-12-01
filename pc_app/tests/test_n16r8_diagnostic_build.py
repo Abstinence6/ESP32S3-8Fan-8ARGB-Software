@@ -66,8 +66,14 @@ class N16R8ValidatedDcBuildTests(unittest.TestCase):
                                  pio[section].get("build_flags", ""))
         for name_dc in dc_opt_in_environments:
             self.assertIn("FAN_SUPPLY_PWM_HZ=1000", pio[name_dc]["build_flags"])
+        lc25_name = "env:esp32s3_lc25"
+        lc25 = pio[lc25_name]
+        self.assertEqual(lc25["extends"], "env:esp32s3_n16r8_native_usb_prototype")
+        self.assertIn("FANARGB_LC25_BOARD=1", lc25["build_flags"])
+        self.assertIn("FAN_SUPPLY_PWM_HZ=25000", lc25["build_flags"])
+        # The new PCB needs its filter frequency without unlocking partial DC.
         for section in pio.sections():
-            if section not in dc_opt_in_environments:
+            if section not in dc_opt_in_environments and section != lc25_name:
                 self.assertNotIn("FAN_SUPPLY_PWM_HZ",
                                  pio[section].get("build_flags", ""))
         rerouted = pio["env:esp32s3_n16r8_native_usb_fan2_rerouted"]
@@ -103,7 +109,8 @@ class CurrentPrototypeDistributionTests(unittest.TestCase):
                                      "firmware-symbols-${{ github.sha }}"])
         self.assertIn("path: dist/firmware-symbols/", build)
         self.assertEqual([line.strip() for line in build.splitlines() if "pio run -e " in line],
-                         ["pio run -e " + env])
+                         ["pio run -e " + env, "pio run -e esp32s3_lc25"])
+        self.assertIn('".pio/build/esp32s3_lc25/firmware.bin", "FANARGB-OTA-V1:N16R8-LC25-LOCKED"', build)
         self.assertIn("name: ESP32S3-N16R8-PROTOTYPE-R2", build)
         release = (ROOT / ".github/workflows/release.yml").read_text()
         self.assertEqual([line.strip() for line in release.splitlines() if "pio run -e " in line],

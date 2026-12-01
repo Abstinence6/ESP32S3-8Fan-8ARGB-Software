@@ -6,8 +6,47 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 from pc_app.lan_ota import address, key_bytes, signature, perform, TARGETS
+from pc_app.tests.esp_image_fixture import make_test_image
 
 class LanOtaTests(unittest.TestCase):
+    def test_lc25_application_target_is_distinct_from_prototypes(self):
+        from pc_app.lan_ota import inspect_ota
+        lc25_targets = ("FANARGB-OTA-V1:N16R8-LC25-LOCKED", "FANARGB-OTA-V1:N16R8-LC25-DC")
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp) / "firmware.bin"
+            for target in lc25_targets:
+                payload = bytes(32) + bytes.fromhex("3254cdab") + bytes(2048) + target.encode("ascii") + b"\0"
+                data = make_test_image(content=payload)
+                image.write_bytes(data)
+                with self.subTest(target=target):
+                    self.assertEqual(inspect_ota(str(image), target), (data, hashlib.sha256(data).hexdigest()))
+                    for other in TARGETS:
+                        if other != target:
+                            with self.assertRaisesRegex(ValueError, "апаратному варіанту"):
+                                inspect_ota(str(image), other)
+
+    def test_lc25_challenge_accepts_exact_image_and_blocks_legacy_before_post(self):
+        from unittest.mock import Mock
+        target = "FANARGB-OTA-V1:N16R8-LC25-LOCKED"
+        challenge = json.dumps({"nonce": "ab"*32, "target": target, "max": 4194304}).encode()
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp) / "firmware.bin"
+            for marker in (target, "FANARGB-OTA-V1:N16R8-PROTO2-DC", "FANARGB-OTA-V1:N16R8-LC25-DC"):
+                data = make_test_image(content=bytes(32) + bytes.fromhex("3254cdab") + bytes(2048) + marker.encode("ascii") + b"\0")
+                image.write_bytes(data)
+                request = Mock(side_effect=[challenge, b"UPDATE_ACCEPTED"])
+                with self.subTest(marker=marker):
+                    if marker == target:
+                        perform("192.168.1.4", "12"*32, str(image), request=request)
+                        self.assertEqual(request.call_count, 2)
+                        args = request.call_args.args
+                        self.assertEqual(args[:4], ("192.168.1.4", "POST", "/ota/upload", data))
+                        self.assertEqual(args[4]["X-OTA-MAC"], signature(bytes.fromhex("12"*32), "ab"*32, "upload", target, len(data), hashlib.sha256(data).hexdigest()))
+                    else:
+                        with self.assertRaisesRegex(ValueError, "апаратному варіанту"):
+                            perform("192.168.1.4", "12"*32, str(image), request=request)
+                        request.assert_called_once_with("192.168.1.4", "GET", "/ota/challenge")
+
     def test_hmac_and_nonce_binding(self):
         key = bytes.fromhex("12"*32)
         nonce = "ab"*32
