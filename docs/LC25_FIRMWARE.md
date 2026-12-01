@@ -37,6 +37,54 @@ prototype's validation flag. A later, explicitly qualified build may enable
 partial power after physical startup/stall, transients, thermal and fail-ON
 tests; the LC25 frequency restriction still applies.
 
+## ARGB current budget
+
+LC25 accepts a maximum **3,000 mA total across all eight ARGB channels**.
+The initial and invalid-record fallback budget remains **2,000 mA**. Runtime
+requests above 3,000 mA are rejected before changing strip geometry, direction,
+brightness, the active budget or NVS. The existing pixel-idle lower bound also
+applies. Other board profiles retain their 20,000 mA maximum.
+
+ARGB settings use the separate `argb-lc25-v1` namespace. A saved legacy
+`argb-v4` budget cannot migrate into LC25. If an LC25 geometry/budget record
+itself contains an over-limit value, the entire record is rejected before
+strip initialization: the controller uses 2,000 mA, 30 pixels per channel and
+normal direction. It never temporarily accepts the saved higher budget. The
+invalid record is left unchanged until the next successful configuration save;
+each boot applies the same safe fallback.
+
+USB and LAN commands reach the same controller validation. For example,
+`ARGBCFG 1 45 1 3000 64` is valid, while a budget of `3001` or `20000` receives
+the existing `ERR ARGB config NVS` response without applying the request.
+`RGBBUDGET` applies the same limit and returns its existing command error for
+an out-of-range request.
+`ARGBSTATUS` reports the active value as `LIMIT_MA`. The current PC application
+still permits entering up to 20,000 mA for its legacy profiles; LC25 firmware
+enforces its lower limit even when that generic control offers a higher value.
+
+The limiter estimates current from pixel count and RGB values using the
+existing 1 mA idle-per-pixel and 20 mA per full colour-channel model. It is not
+a current measurement; the 3 A setting does not replace the PCB fuse, supply
+sizing or verification of the actual LED load.
+
+LC25 accounts for the RGB bytes last transmitted to every strip. A new
+strip frame may use only the allowance left by the other seven retained
+frames. A temporarily capped strip stays pending and is retried as those
+frames change. Normal updates preserve the round-robin schedule and send at
+most one strip, including when a bright scene moves between channels.
+`ARGBSTATUS` reports limited current from transmitted RGB bytes, rounding the
+aggregate estimate up rather than discarding per-pixel fractions.
+
+After a successful NVS commit, lowering a budget first dims the existing
+outputs monotonically under the old active budget, then publishes the new
+limit. This configuration operation can send up to eight strip frames before
+returning; failed NVS writes send none. A geometry change clears the entire
+previous strip length before resizing, dims other strips if needed for the
+new idle allowance, and sends a cleared frame at the new length. That path
+can send up to nine frames. These bounded transfers occur only during explicit
+configuration; ordinary rendering remains one strip per update. LED output
+on older firmware profiles retains its existing scheduling and estimation.
+
 ## Physical pin map
 
 | Channel | Supply PWM GPIO | TACH GPIO | ARGB GPIO |
@@ -107,13 +155,14 @@ LC25 uses separate NVS namespaces for hardware-dependent settings:
 | `pinmap-lc25-v1` | Fan/ARGB GPIO map and optional PC pins |
 | `cooling-lc25-v1` | Cooling profiles, frequency and RPM calibration |
 | `sensor-lc25-v1` | Local sensor pins, mapping and modes |
+| `argb-lc25-v1` | ARGB geometry, total current budget, brightness and effects |
 | `lan-ota-lc25` | OTA key and prior-image rollback record |
 
 This prevents a prototype's saved 1 kHz frequency, calibration or auxiliary
 GPIO assignment from being applied to the new PCB. In particular, a former
 DS18B20 assignment on GPIO38 must not drive the new PC-power optocoupler.
 Old namespaces remain untouched for deliberate use with the older hardware.
-Configure LC25 sensor mappings and cooling profiles explicitly; network and
+Configure LC25 sensor mappings, cooling and ARGB profiles explicitly; network and
 unrelated application settings retain their existing storage behavior.
 
 ## OTA compatibility
@@ -143,6 +192,15 @@ serial rejection, NVS migration isolation, default DC guard, PC pulse polarity
 and PLED/standby debounce, fixed GPIO roles and rejection of conflicting saved
 pin maps, together with the existing legacy profile tests. Client tests check
 LC25 image identity and refusal of prototype or incompatible guard-state images.
+ARGB tests run for both LC25 and legacy profiles: they restore independently
+constructed 20 A NVS records, check namespace separation and atomic runtime
+rejection, exercise the shared command handler using USB and decoded LAN input
+streams, and inspect rendered RGB bytes for eight 170-pixel full-white strips
+at the 3 A ceiling. Transition tests inspect the aggregate after every strip
+transmission while moving a white frame from channel 8 to channel 1, reducing
+the budget with all channels lit, and shortening an illuminated strip. They
+also verify retry progress, the one-frame update cadence and no transmissions
+on a failed configuration write. ESP network socket I/O is outside these native tests.
 These tests exercise production C++ with Arduino/NVS adapters on the host.
 They do not substitute for an ESP32 cross-build or a physical bench test.
 The build workflow also compiles `esp32s3_lc25` and checks its actual OTA image
