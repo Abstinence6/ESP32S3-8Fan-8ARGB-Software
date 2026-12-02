@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 import unittest
-from pc_app.port_recovery import (PortRecovery, SerialHeartbeat, PortIdentity,
+from pc_app.port_recovery import (PortRecovery, SerialHeartbeat, PortIdentity, LanIdentity,
                                   encode_last_connection, decode_last_connection, auto_connect_enabled)
 
 
@@ -9,6 +9,15 @@ def port(name, serial=None, vid=0x303A, pid=0x1001):
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_stable_lan_identity_roundtrip_and_validation(self):
+        identity = LanIdentity("192.168.1.23", "aabbccddeeff", "FANARGB-OTA-V1:N16R8-LC25-LOCKED")
+        self.assertEqual(decode_last_connection(encode_last_connection(identity=identity)), ("lan", identity))
+        for invalid in (LanIdentity("192.168.1.23", "bad", identity.target),
+                        LanIdentity("192.168.1.23", identity.device_id, "other"),
+                        LanIdentity("8.8.8.8", identity.device_id, identity.target)):
+            with self.assertRaises(ValueError):
+                encode_last_connection(identity=invalid)
+
     def test_autoconnect_preference_accepts_qsettings_boolean_values(self):
         for value in (True, "true", "1", "yes"):
             self.assertTrue(auto_connect_enabled(value))

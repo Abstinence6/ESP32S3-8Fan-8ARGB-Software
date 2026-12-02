@@ -162,7 +162,7 @@ removed; the existing ESP32 temperature watchdog returns AUTO fans to their
 safe full-power fallback.
 
 Connect the **COM port** of the ESP32-S3 at **921600 baud**, or select
-**LAN / Wi-Fi** and enter its IPv4 address (LAN API 2, no key or pairing).
+**LAN / Wi-Fi** and use **Знайти контролери**, or enter its IPv4 address (LAN API 2, no key or pairing).
 See [LAN control and trusted-network restrictions](../docs/LAN_CONTROL.md). The GUI reads all eight stored fan curves, displays current duty/RPM and gives each fan a temperature sensor selector. The default selector is MAX of all available temperatures; an individual CPU, GPU, motherboard or disk sensor may be selected instead. Select a fan on the right and **drag the five dots** to edit the temperature/PWM curve. Click **Save curve in ESP** to store it in flash (NVS).
 
 Calibration: select one fan, click **Calibrate**, confirm temporary stop at low PWM, then watch 21 steps of PWM and measured RPM. On success the calibration is saved in NVS independently for each fan. **No calibration is saved when all RPM samples are zero** (missing TACH). Calibration/curve writes are not continuous, preventing unnecessary flash wear.
@@ -258,7 +258,10 @@ This is **manual E1.31 integration**, not automatic HID/USB discovery in OpenRGB
 
 The packaged `FanARGBControl.exe --headless` runs a **headless companion** after Windows logon. It streams CPU/GPU/SSD temperatures and bridges OpenRGB E1.31 to USB. To register the built EXE in Task Scheduler: `powershell -ExecutionPolicy Bypass -File pc_app/register_agent.ps1`; remove with `pc_app/unregister_agent.ps1`. No separate LHM server is needed. The scheduled agent uses the same bundled NWinfo engine.
 
-This is **not** a Windows Service that operates before user logon. It owns the COM port, so close the agent before opening the GUI. Logging is written to `%LOCALAPPDATA%\FanARGBControl\agent.log`. Missing temperature readings cause the ESP to fall back to 100% fan PWM.
+This is a user-session process and starts after user logon. It owns the COM port;
+the GUI connects through the local serial proxy described below. Logging is
+written to `%LOCALAPPDATA%\FanARGBControl\agent.log`. Firmware applies its own
+configured thermal protection when temperature readings are missing.
 
 ## v5: background agent handoff and MQTT
 
@@ -268,6 +271,14 @@ agent rather than competing for COM. The GUI streams sensor temperatures and
 OpenRGB data while attached. When it disconnects, the agent resumes its own
 background sensor and OpenRGB tasks; a crashed GUI connection also closes and
 releases the proxy. If the agent is not active, GUI opens COM directly.
+
+E1.31 uses a separate nonblocking ownership lease on **127.0.0.1:42387**, so
+foreground handoff also works when the GUI controls ESP32 over LAN. The agent
+closes UDP 5568 before granting ownership; the GUI closes UDP before releasing
+it. A busy port is retried without stopping temperature polling or clearing the
+saved **E1.31** preference. Enable that checkbox once to allow background RGB;
+the agent follows the same saved preference. `LEDCOUNTS` accepts zero for a
+disabled channel and continues forwarding the remaining active channels.
 
 The GUI has a **Налаштувати MQTT…** dialog for a locally reachable broker.
 MQTT runs on ESP32 over Wi-Fi, not on the PC; configure Wi-Fi first. MQTT

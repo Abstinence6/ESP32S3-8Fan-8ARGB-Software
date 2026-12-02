@@ -23,6 +23,27 @@ software CI run does not establish hardware qualification.
    versions and with one source unavailable; a Software release must not
    require a firmware asset or a matching Firmware tag.
 
+## Selected network reliability work
+
+- Real loopback tests verify E1.31 agent→GUI→agent ownership, GUI-first startup,
+  a temporarily occupied UDP port, second-GUI exclusion and socket release on
+  process exit. Offscreen Qt checks preserve the enabled preference while busy.
+- Shared geometry tests accept exactly eight counts in 0..170; a zero disables
+  that output only, and a geometry change clears old queued RGB frames.
+- LAN tests use a real framed TCP peer. Discovery must verify the ID in both
+  VERSION and WIFI_CONFIG, LAN API 2 and the advertised hardware target before
+  exposing the socket to normal GUI control. Failed checks send only readbacks.
+- mDNS tests cover actual ServiceInfo decoding, invalid advertisements,
+  conflicting IDs, bounded search and resource cleanup/cancellation. Windows
+  packaging explicitly collects python-zeroconf and its dependencies.
+- Diagnostics distinguish protocol timeout and transport loss from the last
+  observed radio state; test old firmware, missing fields, uptime wrap and
+  reboot evidence. History is bounded and periodic identical polls stay quiet.
+- On the real ESP/router: test DHCP address changes, blocked multicast/manual
+  fallback, agent/GUI handoff under sustained E1.31, router restart and AP loss.
+  Record DEVICE_ID, REASON, DROPS, ATTEMPTS, UPTIME_MS and RESET. No real-device
+  stability, RF or Windows firewall result is inferred from host tests.
+
 ## Hardware-only validation — not yet performed
 
 1. Verify GPIO mapping against the actual ESP32-S3 module and PCB; do

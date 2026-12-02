@@ -38,15 +38,18 @@ from nwinfo_sensors import NwinfoSensorSampler, SENSOR_POLL_KEY, sensor_poll_int
 from sensor_charts import SensorCharts
 import feature_flags as features
 from brightness_widgets import BrightnessSlider
-from sacn_bridge import E131Listener, SACN_PORT, SERIAL_BAUD, encode_rgb_frame
-from protocol import validate_curve, DEFAULT_CURVE, make_curve_command, parse_curve, parse_status
+from sacn_bridge import SACN_PORT, SERIAL_BAUD, encode_rgb_frame
+from e131_ownership import ForegroundE131Listener
+from protocol import validate_curve, DEFAULT_CURVE, make_curve_command, parse_curve, parse_status, parse_led_counts
 from serial_owner import SerialProxyClient
-from lan_control import open_buffered_lan, usb_only, address as lan_address
+from lan_control import open_buffered_lan, open_verified_lan, LanProtocolError, usb_only, address as lan_address
+from lan_ota import TARGETS as LAN_TARGETS
+from network_diagnostics import NetworkDiagnostics, device_id
 from lan_control_ui import LanDialog
 from serial_tx import SerialTransmitter
 from rgb_stream import AdaptiveRgbStream
 from openrgb_native import OpenRGBNativeServer, PORT as OPENRGB_PORT
-from port_recovery import (PortRecovery, SerialHeartbeat, LAST_CONNECTION_KEY,
+from port_recovery import (PortRecovery, SerialHeartbeat, LanIdentity, LAST_CONNECTION_KEY,
                            AUTO_CONNECT_KEY, auto_connect_enabled,
                            encode_last_connection, decode_last_connection)
 from profiles import PRESETS
@@ -98,9 +101,13 @@ class FanArgbWindow(QMainWindow):
         self.tx: SerialTransmitter | None = None
         self.recovery = PortRecovery()
         self.heartbeat = SerialHeartbeat(timeout_seconds=18.0)
+        self.network_diagnostics = NetworkDiagnostics()
         self._reconnect_armed = False
         self._auto_connect_enabled = auto_connect_enabled(self.settings.value(AUTO_CONNECT_KEY, True))
         self._lan_target = None
+        self._lan_identity = None
+        self._lan_hardware_target = None
+        self._lan_version_identity = None
         self._connection_unconfirmed = False
         self._version_received = False
         self._local_sensor_capability = False
@@ -186,7 +193,7 @@ class FanArgbWindow(QMainWindow):
         self._quit_requested = False
         self._last_hwtemp_line = ""
         self.temperature_future: Future | None = None
-        self.sacn = E131Listener()
+        self.sacn = ForegroundE131Listener()
         try:
             sdk_port=int(self.settings.value("openRgbSdkPortV57",OPENRGB_PORT))
             if not 1<=sdk_port<=65535:
@@ -767,6 +774,8 @@ class FanArgbWindow(QMainWindow):
             return True
         try:
             self._lan_target = None
+            self._lan_identity = None
+            self._lan_hardware_target = None
             if not quiet:
                 self._reconnect_armed = False
                 self.recovery.identity = None
@@ -789,6 +798,8 @@ class FanArgbWindow(QMainWindow):
             return False
 
     def _attach_port(self,port_name,using_agent=False,*,quiet=False,lan=False):
+        self.network_diagnostics.attach("LAN / TCP" if lan else "USB через агента" if using_agent else "USB")
+        self._lan_version_identity = None
         self.tx = SerialTransmitter(self.port)
         self.rgb_stream.reset()
         self.led_counts = None
@@ -826,7 +837,7 @@ class FanArgbWindow(QMainWindow):
                           lambda: self.read_device_state() if self.port is current_port else None)
         return True
 
-    def connect_to_lan(self, ip, quiet=False):
+    def connect_to_lan(self, ip, quiet=False, *, candidate=None):
         if self.port:
             return True
         if self._lan_future is not None:
@@ -839,12 +850,25 @@ class FanArgbWindow(QMainWindow):
             return False
         if not quiet:
             self._reconnect_armed = False
+            self._lan_identity = None
+            self._lan_hardware_target = None
+        if candidate is not None:
+            if candidate.ip != ip or device_id(candidate.device_id) is None or candidate.target not in LAN_TARGETS:
+                return False
+            self._lan_identity = candidate.device_id
+            self._lan_hardware_target = candidate.target
         cancelled = threading.Event()
         self._lan_request = (ip, quiet, cancelled)
         self.connect_button.setText("Скасувати")
         self.dashboard._refresh_connection_text()
         self.statusBar().showMessage(f"LAN {ip}: підключення…")
-        future = self._lan_executor.submit(open_buffered_lan, ip, cancelled)
+        self.network_diagnostics.connecting("LAN / TCP")
+        if self._lan_identity and self._lan_hardware_target:
+            future = self._lan_executor.submit(
+                open_verified_lan, ip, cancelled, self._lan_identity,
+                self._lan_hardware_target, rediscover=quiet)
+        else:
+            future = self._lan_executor.submit(open_buffered_lan, ip, cancelled)
         self._lan_future = future
         def discard_if_cancelled(done):
             if cancelled.is_set() and not done.cancelled():
@@ -866,6 +890,9 @@ class FanArgbWindow(QMainWindow):
             port = future.result()
         except (OSError, ValueError) as exc:
             if request is not None and not request[2].is_set():
+                if isinstance(exc, LanProtocolError):
+                    self.network_diagnostics.protocol_error()
+                self.network_diagnostics.transport_lost("Не вдалося підключитися")
                 self.connect_button.setText("Підключити")
                 self.statusBar().showMessage("LAN: ESP32 недоступний")
                 self.dashboard._refresh_connection_text()
@@ -878,6 +905,11 @@ class FanArgbWindow(QMainWindow):
             return
         ip, quiet, _ = request
         self.port = port
+        ip = port.ip
+        confirmed_id = device_id(getattr(port, "device_id", None))
+        if confirmed_id:
+            self._lan_identity = confirmed_id
+            self._lan_hardware_target = port.target
         self._lan_target = (ip,)
         self.settings.setValue("lanIp", ip)
         self._attach_port("LAN " + ip, quiet=quiet, lan=True)
@@ -926,7 +958,14 @@ class FanArgbWindow(QMainWindow):
             return
         kind, target = saved
         if kind == "lan":
-            self._lan_target = (target,)
+            if isinstance(target, LanIdentity):
+                self._lan_target = (target.ip,)
+                self._lan_identity = target.device_id
+                self._lan_hardware_target = target.target
+            else:
+                self._lan_target = (target,)
+                self._lan_identity = None
+                self._lan_hardware_target = None
             index = self.port_box.findData("LAN")
         else:
             self.recovery.identity = target
@@ -946,7 +985,11 @@ class FanArgbWindow(QMainWindow):
         self._connection_unconfirmed = False
         try:
             if self._lan_target:
-                value = encode_last_connection(ip=self._lan_target[0])
+                if self._lan_identity and self._lan_hardware_target:
+                    value = encode_last_connection(identity=LanIdentity(
+                        self._lan_target[0], self._lan_identity, self._lan_hardware_target))
+                else:
+                    value = encode_last_connection(ip=self._lan_target[0])
             else:
                 value = encode_last_connection(identity=self.recovery.identity)
         except ValueError:
@@ -1001,6 +1044,7 @@ class FanArgbWindow(QMainWindow):
     def refresh_aux_status(self) -> None:
         if self.port:
             if self.heartbeat.expired(time.monotonic()):
+                self.network_diagnostics.protocol_timeout()
                 transport = "LAN" if getattr(self.port, "is_lan", False) else "USB"
                 self.log(f"{transport}: немає PONG від ESP32; перепідключення")
                 self.telemetry.record_alert(transport, "ESP32 не відповідає на PING")
@@ -1052,7 +1096,11 @@ class FanArgbWindow(QMainWindow):
         if data is not None:
             self.send(audio_command(data))
 
-    def disconnect(self, manual: bool = False) -> None:
+    def disconnect(self, manual: bool = False, *, error=None) -> None:
+        if isinstance(error, LanProtocolError):
+            self.network_diagnostics.protocol_error()
+        self.network_diagnostics.transport_lost(
+            "Помилка передавання або приймання" if error is not None else "Канал закрито", manual=manual)
         if self._lan_request is not None:
             self._lan_request[2].set()
             self._lan_request = None
@@ -1070,6 +1118,8 @@ class FanArgbWindow(QMainWindow):
         if manual:
             self._reconnect_armed = False
             self._lan_target = None
+            self._lan_identity = None
+            self._lan_hardware_target = None
         if self.port:
             try:
                 self.port.close()
@@ -1144,7 +1194,7 @@ class FanArgbWindow(QMainWindow):
             return True
         except (serial.SerialException, OSError, ValueError, UnicodeError) as exc:
             self.log(f"ПОМИЛКА Serial: {exc}")
-            self.disconnect()
+            self.disconnect(error=exc)
             return False
 
     def stop_host_argb(self, *, except_source="") -> None:
@@ -1198,7 +1248,7 @@ class FanArgbWindow(QMainWindow):
             self.tx.flush_rgb(max_frames=4)
         except (OSError, serial.SerialException) as exc:
             self.log(f"USB RGB: {exc}")
-            self.disconnect()
+            self.disconnect(error=exc)
 
     def send_raw(self) -> None:
         raw = self.raw_input.text().strip()
@@ -1217,7 +1267,7 @@ class FanArgbWindow(QMainWindow):
             chunk = self.port.read(self.port.in_waiting or 0)
         except (serial.SerialException, OSError) as exc:
             self.log(f"ПОМИЛКА: {exc}")
-            self.disconnect()
+            self.disconnect(error=exc)
             return
         if not chunk:
             return
@@ -1232,10 +1282,22 @@ class FanArgbWindow(QMainWindow):
     def handle_line(self, line: str) -> None:
         if not line:
             return
+        if self.network_diagnostics.observe_wifi(line):
+            observation = self.network_diagnostics.wifi
+            version_identity = self._lan_version_identity
+            if (self.port and getattr(self.port, "is_lan", False) and version_identity and
+                    observation.device_id == version_identity[0] and self._lan_target):
+                self._lan_identity, self._lan_hardware_target = version_identity
+                value = encode_last_connection(identity=LanIdentity(
+                    self._lan_target[0], self._lan_identity, self._lan_hardware_target))
+                if str(self.settings.value(LAST_CONNECTION_KEY, "")) != value:
+                    self.settings.setValue(LAST_CONNECTION_KEY, value)
+                    self._update_auto_connect_hint()
         operation=getattr(self.dashboard,"profile_operation",None)
         if operation is not None:operation.observe(line)
         self.dashboard.device_settings.observe_power_line(line)
         if line.startswith("PONG ") and line[5:].isdigit():
+            self.network_diagnostics.protocol_reply()
             if self.heartbeat.pending_since is not None:
                 self._remember_confirmed_connection()
             self.heartbeat.pong()
@@ -1335,6 +1397,10 @@ class FanArgbWindow(QMainWindow):
             try:
                 version = int(fields["VERSION"])
                 if version > 0:
+                    self.network_diagnostics.protocol_reply()
+                    identifier = device_id(fields.get("DEVICE_ID"))
+                    if identifier and fields.get("TARGET") in LAN_TARGETS and fields.get("LAN_API") == "2":
+                        self._lan_version_identity = (identifier, fields["TARGET"])
                     self._version_received = True
                     self._remember_confirmed_connection()
                 self.dashboard.device_settings.gpio_dialog.set_pc_pin_info(fields)
@@ -1500,12 +1566,9 @@ class FanArgbWindow(QMainWindow):
                 self.set_led_counts([self._argb_poll_counts[ch] for ch in range(1, 9)])
             self._argb_poll_counts = {}
             return
-        if len(tokens) == 9 and tokens[0] == "LEDCOUNTS":
-            try:
-                counts = [int(item) for item in tokens[1:]]
-            except ValueError:
-                counts = []
-            if len(counts) == 8 and all(0 <= number <= 170 for number in counts):
+        if line.startswith("LEDCOUNTS"):
+            counts = parse_led_counts(line)
+            if counts is not None:
                 changed = self.led_counts != counts
                 self.set_led_counts(counts)
                 if changed:
@@ -2916,21 +2979,35 @@ class FanArgbWindow(QMainWindow):
             self.dashboard.set_bridge_state(False)
             self.settings.setValue("sacnEnabled", False)
             return
+        self.settings.setValue("sacnEnabled", True)
         try:
             self.sacn.start()
         except OSError as exc:
             self.bridge_status.setText("UDP 5568 зайнятий або заблокований")
             self.log(f"E1.31 ERROR: {exc}")
-            self.bridge_checkbox.blockSignals(True)
-            self.bridge_checkbox.setChecked(False)
-            self.bridge_checkbox.blockSignals(False)
-            self.settings.setValue("sacnEnabled", False)
             return
-        self.settings.setValue("sacnEnabled", True)
-        self.dashboard.set_bridge_state(True, self.sacn_forwarded)
-        self.bridge_status.setText(f"Прийом: 127.0.0.1:{SACN_PORT} (0 кадрів)")
+        self._refresh_sacn_listener_state()
+
+    def _refresh_sacn_listener_state(self):
+        active = self.sacn.sock is not None
+        self.dashboard.set_bridge_state(active, self.sacn_forwarded)
+        if not active:
+            self.bridge_status.setText(
+                "UDP 5568 зайнятий або заблокований · повторюємо спробу"
+                if self.sacn.error else "Очікуємо передачу E1.31 від фонового агента…")
+        elif not self.port or self.led_counts is None:
+            self.bridge_status.setText(f"Прийом: 127.0.0.1:{SACN_PORT} · очікуємо ESP32")
+        else:
+            self.bridge_status.setText(
+                f"Прийом: 127.0.0.1:{SACN_PORT} ({self.sacn_forwarded} кадрів → ESP)")
 
     def poll_sacn(self) -> None:
+        if not self.bridge_checkbox.isChecked():
+            return
+        previously_active = self.sacn.sock is not None
+        self.sacn.maintain()
+        if previously_active != (self.sacn.sock is not None) or self.sacn.sock is None:
+            self._refresh_sacn_listener_state()
         if self.sacn.sock is None:
             return
         frames = self.sacn.read_latest()

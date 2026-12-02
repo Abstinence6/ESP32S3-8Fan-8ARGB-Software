@@ -76,6 +76,123 @@ class DashboardSmokeTests(unittest.TestCase):
     def tearDown(self):
         self.window.close()
 
+    def test_e131_busy_port_preserves_enabled_preference_and_recovers(self):
+        import socket
+        import time
+        window = self.window
+        blocker = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        blocker.bind(("127.0.0.1", 0))
+        window.sacn.port = blocker.getsockname()[1]
+        with socket.socket() as unused:
+            unused.bind(("127.0.0.1", 0))
+            window.sacn.lease_port = unused.getsockname()[1]
+        try:
+            window.bridge_checkbox.setChecked(True)
+            window.poll_sacn()
+            self.assertTrue(window.bridge_checkbox.isChecked())
+            self.assertTrue(window.settings.value("sacnEnabled", type=bool))
+            self.assertIsNone(window.sacn.sock)
+            self.assertIn("повторюємо", window.bridge_status.text())
+        finally:
+            blocker.close()
+        deadline = time.monotonic() + 2
+        while window.sacn.sock is None and time.monotonic() < deadline:
+            window.poll_sacn()
+            time.sleep(.01)
+        self.assertIsNotNone(window.sacn.sock)
+        window.bridge_checkbox.setChecked(False)
+        self.assertFalse(window.settings.value("sacnEnabled", type=bool))
+        self.assertIsNone(window.sacn.sock)
+
+    def test_ledcounts_zero_clears_queued_geometry_without_disconnect(self):
+        from unittest.mock import Mock
+        from serial_tx import SerialTransmitter
+        from sacn_bridge import encode_rgb_frame
+        window = self.window
+        port = Mock(is_lan=False)
+        window.port = port
+        window.tx = SerialTransmitter(port)
+        try:
+            window.handle_line("LEDCOUNTS 1 1 1 1 1 1 1 1")
+            window.tx.queue_rgb(2, encode_rgb_frame(2, b"\x01\x02\x03"))
+            window.handle_line("LEDCOUNTS 1 0 1 1 1 1 1 1")
+            self.assertEqual(window.led_counts, [1, 0, 1, 1, 1, 1, 1, 1])
+            self.assertFalse(window.tx.pending_rgb)
+            window.handle_line("LEDCOUNTS 1 broken 1 1 1 1 1 1")
+            self.assertIs(window.port, port)
+            self.assertEqual(window.led_counts[1], 0)
+        finally:
+            window.port = None
+            window.tx = None
+
+    def test_network_panel_distinguishes_tcp_loss_and_last_observed_radio(self):
+        window = self.window
+        model = window.network_diagnostics
+        model.attach("LAN / TCP")
+        window.handle_line("WIFI_CONFIG ENABLED=1 CONNECTED=1 SSID_HEX=54657374 PASSWORD_SET=1 "
+                           "IP=192.168.1.15 STATE=CONNECTED RSSI=-63 CHANNEL=6 REASON=200 "
+                           "DROPS=2 ATTEMPTS=3 UPTIME_MS=120000 RESET=1 DEVICE_ID=aabbccddeeff")
+        window.disconnect(error=OSError("reset"))
+        panel = window.dashboard.diagnostics.network
+        panel.refresh()
+        self.assertIn("закрито", panel.transport.text())
+        self.assertIn("Підключено", panel.wifi.text())
+        self.assertIn("останні дані", panel.wifi.text())
+        self.assertIn("-63 dBm", panel.wifi.text())
+        self.assertIn("втрат Wi-Fi 2", panel.controller.text())
+
+    def test_discovered_lan_uses_verified_identity_before_attaching(self):
+        from unittest.mock import patch
+        from concurrent.futures import Future
+        from lan_discovery import LanCandidate
+        from lan_control import open_verified_lan
+        candidate = LanCandidate("aabbccddeeff", "192.168.1.15", "FANARGB-OTA-V1:N16R8-LC25-LOCKED")
+        with patch.object(self.window._lan_executor, "submit", return_value=Future()) as submit:
+            self.assertTrue(self.window.connect_to_lan(candidate.ip, candidate=candidate))
+            call = submit.call_args
+            self.assertIs(call.args[0], open_verified_lan)
+            self.assertEqual(call.args[1], candidate.ip)
+            self.assertEqual(call.args[3:5], (candidate.device_id, candidate.target))
+            self.assertFalse(call.kwargs["rediscover"])
+            self.assertIsNone(self.window.port)
+            self.window.disconnect(manual=True)
+
+    def test_discovery_dialog_runs_off_gui_and_cancels_without_waiting(self):
+        from unittest.mock import patch
+        import threading
+        import time
+        from lan_control_ui import LanDialog
+        started = threading.Event()
+        finished = threading.Event()
+        def discover(cancelled):
+            self.assertIsNot(threading.current_thread(), threading.main_thread())
+            started.set()
+            cancelled.wait(2)
+            finished.set()
+            return []
+        dialog = LanDialog(self.window, self.window)
+        self.addCleanup(dialog.close)
+        with patch("lan_control_ui.discover_controllers", side_effect=discover):
+            before = time.monotonic()
+            dialog.start_discovery()
+            self.assertLess(time.monotonic() - before, .3)
+            self.assertTrue(started.wait(1))
+            dialog.reject()
+            self.assertTrue(finished.wait(1))
+            self.assertTrue(dialog._discovery_cancel.is_set())
+            self.assertFalse(dialog._discovery_timer.isActive())
+
+    def test_stable_lan_identity_restores_without_falling_back_to_unverified_ip(self):
+        from unittest.mock import patch
+        from port_recovery import LAST_CONNECTION_KEY, LanIdentity, encode_last_connection
+        identity = LanIdentity("192.168.1.23", "aabbccddeeff", "FANARGB-OTA-V1:N16R8-LC25-LOCKED")
+        self.window.settings.setValue(LAST_CONNECTION_KEY, encode_last_connection(identity=identity))
+        with patch.object(self.window, "connect_to_lan", return_value=False) as connect:
+            self.window.restore_last_connection()
+            connect.assert_called_once_with(identity.ip, quiet=True)
+            self.assertEqual(self.window._lan_identity, identity.device_id)
+            self.assertEqual(self.window._lan_hardware_target, identity.target)
+
     def test_resonance_editor_removed_from_fan_channels(self):
         from PySide6.QtWidgets import QGroupBox
         shell = self.window.dashboard

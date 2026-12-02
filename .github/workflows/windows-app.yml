@@ -61,7 +61,7 @@ jobs:
       - name: Render application icon
         run: python pc_app/app_icon.py dist/fanargb.ico
       - name: Bundle EXE
-        run: python -m PyInstaller --icon dist/fanargb.ico --add-data "pc_app/assets/fanargb.svg;assets" --clean --noconfirm --windowed --onefile --paths pc_app --add-data "dist/nwinfo;nwinfo" --add-data "dist/SensorHelper;SensorHelper" --collect-all esptool --collect-all soundcard --name FanARGBControl pc_app/main.py
+        run: python -m PyInstaller --icon dist/fanargb.ico --add-data "pc_app/assets/fanargb.svg;assets" --clean --noconfirm --windowed --onefile --paths pc_app --add-data "dist/nwinfo;nwinfo" --add-data "dist/SensorHelper;SensorHelper" --collect-all esptool --collect-all soundcard --collect-all zeroconf --name FanARGBControl pc_app/main.py
       - name: Verify Windows bundle includes local modules
         run: python pc_app/verify_windows_bundle.py dist/FanARGBControl.exe dist/SensorHelper
       - name: Write Windows release checksums and manifest

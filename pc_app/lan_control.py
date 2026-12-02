@@ -5,14 +5,22 @@ import socket
 import struct
 from collections import deque, OrderedDict
 import threading
+import time
 try:
-    from .lan_ota import address
+    from .lan_ota import address, TARGETS
+    from .network_diagnostics import device_id
 except ImportError:
-    from lan_ota import address
+    from lan_ota import address, TARGETS
+    from network_diagnostics import device_id
 PORT=8766
 HELLO=b"FANARGB-LAN-2\n"
 LIMIT=1024
 HEADER=struct.Struct("!HI")
+
+
+class LanProtocolError(OSError):
+    """TCP may be healthy while the peer sends an incompatible protocol."""
+
 
 def pack_record(sequence,payload):
     if not 1<=len(payload)<=LIMIT or not 1<=sequence<=0xffffffff:
@@ -26,11 +34,11 @@ class Decoder:
 
     def feed(self,data):
         self.wire.extend(data)
-        if len(self.wire)>32768:raise OSError("LAN frame backlog")
+        if len(self.wire)>32768:raise LanProtocolError("LAN frame backlog")
         out=bytearray()
         while len(self.wire)>=HEADER.size:
             n,seq=HEADER.unpack(self.wire[:HEADER.size])
-            if not 1<=n<=LIMIT or seq!=self.sequence+1:raise OSError("LAN sequence or length")
+            if not 1<=n<=LIMIT or seq!=self.sequence+1:raise LanProtocolError("LAN sequence or length")
             end=HEADER.size+n
             if len(self.wire)<end:break
             out.extend(self.wire[HEADER.size:end])
@@ -63,7 +71,7 @@ class LanPort:
             sock.settimeout(1.5)
             hello=recv_exact(sock,len(HELLO))
             if hello!=HELLO:
-                raise OSError("Потрібна нова прошивка ESP32 з LAN API 2 (без ключа)")
+                raise LanProtocolError("Потрібна нова прошивка ESP32 з LAN API 2 (без ключа)")
             sock.sendall(HELLO)
             sock.setblocking(False)
         except Exception:
@@ -107,6 +115,8 @@ class BufferedLanPort:
 
     def __init__(self, transport):
         self.ip = transport.ip
+        self.device_id = getattr(transport, "device_id", None)
+        self.target = getattr(transport, "target", None)
         self._transport = transport
         self._control = deque()
         self._rgb = OrderedDict()
@@ -120,6 +130,8 @@ class BufferedLanPort:
 
     def _check(self):
         if self._error is not None:
+            if isinstance(self._error, LanProtocolError):
+                raise LanProtocolError("LAN: " + str(self._error))
             raise OSError("LAN: " + str(self._error))
         if self._closed:
             raise OSError("LAN disconnected")
@@ -203,8 +215,94 @@ class BufferedLanPort:
 
 
 def open_buffered_lan(ip, cancelled):
+    if cancelled.is_set():
+        raise OSError("LAN connection cancelled")
     transport = LanPort(ip)
     if cancelled.is_set():
         transport.close()
         raise OSError("LAN connection cancelled")
     return BufferedLanPort(transport)
+
+
+def verify_lan_identity(transport, cancelled, identifier, target, *, timeout=2.5):
+    """Read-only proof before exposing a discovered/reconnected socket to GUI."""
+    if device_id(identifier) != identifier or target not in TARGETS:
+        raise ValueError("Некоректний ID або апаратний варіант контролера")
+    if cancelled.is_set():
+        raise OSError("LAN connection cancelled")
+    transport.write(b"VERSION?\n")
+    transport.write(b"WIFI CONFIG?\n")
+    deadline = time.monotonic() + timeout
+    consumed = bytearray()
+    lines = bytearray()
+    version, wifi = None, None
+    while time.monotonic() < deadline:
+        if cancelled.is_set():
+            raise OSError("LAN connection cancelled")
+        size = transport.in_waiting
+        if not size:
+            cancelled.wait(.01)
+            continue
+        block = transport.read(size)
+        consumed.extend(block)
+        lines.extend(block)
+        if len(consumed) > 16384:
+            raise LanProtocolError("Завелика відповідь перевірки LAN")
+        while b"\n" in lines:
+            raw, _, remainder = lines.partition(b"\n")
+            lines = bytearray(remainder)
+            text = raw.decode("ascii", "strict").strip()
+            fields = dict(token.split("=", 1) for token in text.split() if "=" in token)
+            if text.startswith("FW VERSION="):
+                version = fields
+            elif text.startswith("WIFI_CONFIG "):
+                wifi = fields
+        if version is not None and wifi is not None:
+            if (version.get("LAN_API") != "2" or version.get("DEVICE_ID") != identifier or
+                    wifi.get("DEVICE_ID") != identifier or version.get("TARGET") != target or
+                    wifi.get("CONNECTED") != "1" or wifi.get("IP") != transport.ip):
+                raise LanProtocolError("ID, мережа або апаратний варіант ESP32 не збігається з вибраним контролером")
+            try:
+                if int(version.get("VERSION", "0")) < 1 or int(version.get("SERIAL", "0")) < 1:
+                    raise ValueError
+            except ValueError:
+                raise LanProtocolError("Некоректна версія протоколу ESP32") from None
+            # The dashboard still receives normal capability/config readbacks.
+            transport.pending[:0] = consumed
+            transport.device_id = identifier
+            transport.target = target
+            return
+    raise LanProtocolError("ESP32 не підтвердив свій ID; підключення скасовано")
+
+
+def open_verified_lan(ip, cancelled, identifier, target, *, rediscover=False):
+    """Verify a stable identity; re-resolve it after DHCP changes when requested."""
+    if cancelled.is_set():
+        raise OSError("LAN connection cancelled")
+
+    def connect(host, expected_target):
+        transport = LanPort(host)
+        try:
+            verify_lan_identity(transport, cancelled, identifier, expected_target)
+            if cancelled.is_set():
+                raise OSError("LAN connection cancelled")
+            return BufferedLanPort(transport)
+        except BaseException:
+            transport.close()
+            raise
+
+    try:
+        return connect(ip, target)
+    except (OSError, ValueError):
+        if not rediscover or cancelled.is_set():
+            raise
+    try:
+        from .lan_discovery import discover_controllers, find_identity
+    except ImportError:
+        from lan_discovery import discover_controllers, find_identity
+    candidate = find_identity(discover_controllers(cancelled), identifier)
+    if candidate is None:
+        raise OSError("Контролер із збереженим ID не знайдено в локальній мережі")
+    if candidate.target != target:
+        raise LanProtocolError("Апаратний варіант збереженого контролера змінився; вибери його повторно")
+    return connect(candidate.ip, target)

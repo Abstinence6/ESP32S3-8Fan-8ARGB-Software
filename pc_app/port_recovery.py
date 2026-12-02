@@ -8,9 +8,25 @@ from __future__ import annotations
 from dataclasses import dataclass, asdict
 import json
 from ipaddress import IPv4Address
+try:
+    from .lan_ota import TARGETS, address
+    from .network_diagnostics import device_id
+except ImportError:
+    from lan_ota import TARGETS, address
+    from network_diagnostics import device_id
 
 LAST_CONNECTION_KEY = "lastConnectionV1"
 AUTO_CONNECT_KEY = "autoConnectEnabled"
+
+
+@dataclass(frozen=True)
+class LanIdentity:
+    ip: str
+    device_id: str
+    target: str
+
+    def __str__(self):
+        return f"{self.device_id} · {self.ip}"
 
 
 def auto_connect_enabled(value) -> bool:
@@ -18,6 +34,12 @@ def auto_connect_enabled(value) -> bool:
 
 
 def encode_last_connection(*, ip=None, identity=None) -> str:
+    if ip is None and isinstance(identity, LanIdentity):
+        if (not isinstance(identity.ip, str) or device_id(identity.device_id) is None or
+                device_id(identity.device_id) != identity.device_id or identity.target not in TARGETS):
+            raise ValueError("Invalid LAN identity")
+        return json.dumps({"kind": "lan", "ip": address(identity.ip),
+                           "device_id": identity.device_id, "target": identity.target})
     if ip is not None and identity is None:
         host = IPv4Address(ip)
         if host.is_unspecified or host.is_multicast or host.is_loopback or int(host) == 0xffffffff:
@@ -40,6 +62,10 @@ def decode_last_connection(raw: str):
         data = json.loads(raw)
         if not isinstance(data, dict):
             return None
+        if data.get("kind") == "lan" and set(data) == {"kind", "ip", "device_id", "target"}:
+            identity = LanIdentity(data["ip"], data["device_id"], data["target"])
+            encode_last_connection(identity=identity)
+            return ("lan", identity)
         if data.get("kind") == "lan" and set(data) == {"kind", "ip"}:
             return ("lan", json.loads(encode_last_connection(ip=data["ip"]))["ip"])
         if data.get("kind") == "usb" and set(data) == {"kind", "identity"}:
