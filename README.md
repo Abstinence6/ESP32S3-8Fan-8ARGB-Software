@@ -11,7 +11,8 @@ Start with [pc_app/README.md](pc_app/README.md). Run `python -m unittest discove
 | Windows application | [Software Releases](https://github.com/Abstinence6/ESP32S3-8Fan-8ARGB-Software/releases) | `FanARGBControl-Windows.zip` |
 | ESP32 firmware | [Firmware Releases](https://github.com/Abstinence6/ESP32S3-8Fan-8ARGB-Firmware/releases) | `ESP32S3-N16R8-PROTOTYPE-R2-firmware.zip` |
 
-Each update check uses its component's repository, version and source commit.
+Each updater checks its own repository and compares release versions independently.
+Each package records its source commit in the manifest.
 A missing Firmware release does not block Windows application updates, and
 vice versa. Release pages and package URLs must belong to the selected
 repository; the existing checksum, manifest and hardware-target checks apply.
