@@ -80,6 +80,7 @@ class DashboardSmokeTests(unittest.TestCase):
         import socket
         import time
         from unittest.mock import Mock
+        from e131_ownership import HANDSHAKE_SECONDS, RETRY_SECONDS
         from serial_tx import SerialTransmitter
         window = self.window
         window.port = Mock(is_lan=False)
@@ -89,13 +90,21 @@ class DashboardSmokeTests(unittest.TestCase):
         blocker = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         blocker.bind(("127.0.0.1", 0))
         window.sacn.port = blocker.getsockname()[1]
-        with socket.socket() as unused:
-            unused.bind(("127.0.0.1", 0))
-            window.sacn.lease_port = unused.getsockname()[1]
+        # Reserve a non-listening TCP port for the full test: another process
+        # must not turn the no-agent scenario into an unrelated handshake.
+        unused = socket.socket()
+        unused.bind(("127.0.0.1", 0))
+        self.addCleanup(unused.close)
+        window.sacn.lease_port = unused.getsockname()[1]
+        self.addCleanup(lambda: window.disconnect(manual=True))
+        # A Windows connect refusal can use the whole handshake timeout. A
+        # retry may start just as UDP becomes available, so allow two complete
+        # handshake/retry cycles plus scheduling margin, not a two-second race.
+        transition_timeout = 2 * (HANDSHAKE_SECONDS + RETRY_SECONDS) + 1
         try:
             window.bridge_checkbox.setChecked(True)
             # Windows reports nonblocking connect refusal asynchronously.
-            deadline = time.monotonic() + 3
+            deadline = time.monotonic() + transition_timeout
             while not window.sacn.error and time.monotonic() < deadline:
                 window.poll_sacn()
                 time.sleep(.005)
@@ -105,7 +114,7 @@ class DashboardSmokeTests(unittest.TestCase):
             self.assertIn("повторюємо", window.bridge_status.text())
         finally:
             blocker.close()
-        deadline = time.monotonic() + 2
+        deadline = time.monotonic() + transition_timeout
         while window.sacn.sock is None and time.monotonic() < deadline:
             window.poll_sacn()
             time.sleep(.01)
