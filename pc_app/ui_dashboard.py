@@ -1505,8 +1505,8 @@ class DashboardShell(QWidget):
         # evidence for missing temperature/telemetry, overheat and disconnect.
         normal = self._health_state == "normal" and self._dc_ready is not False and not self._demo
         self.workspace_health.setVisible(self._active_page != "overview" and not normal)
-        self.workspace_health_action.setVisible(self.is_connected and not self._demo
-                                                and (self._health_state in ("warning", "critical")
+        self.workspace_health_action.setVisible(not self._demo
+                                                and (not self.is_connected or self._health_state in ("warning", "critical")
                                                      or self._dc_ready is False))
 
     def _open_health_diagnostics(self):
@@ -2470,8 +2470,11 @@ class DashboardShell(QWidget):
         self.network_wifi_button.setText("Налаштувати Wi-Fi…")
         self.network_refresh_button=QPushButton("Оновити стан")
         self.network_refresh_button.clicked.connect(self.refresh_network_state)
+        self.network_diagnostics_button=QPushButton("Діагностика зв’язку")
+        self.network_diagnostics_button.clicked.connect(self._open_health_diagnostics)
         network_actions.addWidget(self.network_wifi_button)
         network_actions.addWidget(self.network_refresh_button)
+        network_actions.addWidget(self.network_diagnostics_button)
         network_actions.addWidget(self.controller.openrgb_reference_button)
         network_layout.addLayout(network_actions)
         network_layout.addStretch(1)
@@ -3072,8 +3075,8 @@ class DashboardShell(QWidget):
         # Preserve diagnostics and all its protocol consumers; no separate
         # diagnostic blocks in the regular console workspace.
         self.diagnostics_dialog = QDialog(self)
-        self.diagnostics_dialog.setWindowTitle("Діагностика FAN")
-        self.diagnostics_dialog.resize(850, 460)
+        self.diagnostics_dialog.setWindowTitle("Діагностика · вентилятори та зв’язок")
+        self.diagnostics_dialog.resize(980, 720)
         dl = QVBoxLayout(self.diagnostics_dialog)
         self._legacy_diagnostic_commands = self._service_group(
             "Команди діагностики", diagnostic_row)
@@ -3081,7 +3084,11 @@ class DashboardShell(QWidget):
         self._legacy_diagnostic_commands.hide()
         self.diagnostics = DiagnosticPanel(self.controller)
         self.diagnostics.health_observed.connect(self.observe_cooling_source)
-        dl.addWidget(self.diagnostics)
+        self.diagnostics_scroll = QScrollArea()
+        self.diagnostics_scroll.setWidgetResizable(True)
+        self.diagnostics_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.diagnostics_scroll.setWidget(self.diagnostics)
+        dl.addWidget(self.diagnostics_scroll)
         close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         close.rejected.connect(self.diagnostics_dialog.reject)
         dl.addWidget(close)

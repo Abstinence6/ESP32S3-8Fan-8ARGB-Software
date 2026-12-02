@@ -8,6 +8,17 @@ POINTS = 5
 DEFAULT_CURVE = [(25, 25), (35, 35), (50, 55), (65, 80), (80, 100)]
 
 
+def parse_led_counts(line: str) -> list[int] | None:
+    """Eight physical outputs, including disabled (zero-length) outputs."""
+    words = line.split()
+    if len(words) != 9 or words[0] != "LEDCOUNTS":
+        return None
+    if any(re.fullmatch(r"[0-9]{1,3}", value) is None for value in words[1:]):
+        return None
+    counts = [int(value) for value in words[1:]]
+    return counts if all(value <= 170 for value in counts) else None
+
+
 @dataclass(frozen=True)
 class FanStatus:
     channel: int

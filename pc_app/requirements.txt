@@ -2,6 +2,8 @@ PySide6>=6.7,<7
 pyqtgraph>=0.13.7,<0.15
 pyserial>=3.5,<4
 esptool==4.9.0
+# mDNS controller discovery; imported only by the background discovery worker.
+zeroconf>=0.148,<0.155
 
 psutil>=6,<8
 

@@ -1,31 +1,52 @@
 name: Windows desktop application
+
 on:
   push:
+    branches: ['**']
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
     paths:
       - 'pc_app/**'
-      - 'scripts/stamp_version.py'
+      - 'scripts/**'
+      - '.github/workflows/windows-app.yml'
+  pull_request:
+    paths:
+      - 'pc_app/**'
+      - 'scripts/**'
       - '.github/workflows/windows-app.yml'
   workflow_dispatch:
+
+permissions:
+  contents: read
+
 jobs:
   exe:
+    if: github.event_name != 'push' || !github.event.deleted
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Stamp development build identity
-        run: python scripts/stamp_version.py --component windows --commit $env:GITHUB_SHA
-      - name: Unit tests
-        run: python -m unittest discover -s pc_app/tests -v
+      - name: Stamp Windows build identity
+        shell: bash
+        run: |
+          commit=$(git rev-parse HEAD)
+          test "$commit" = "$(git rev-parse "${GITHUB_SHA}^{commit}")"
+          version=development
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag ]]; then
+            version="$GITHUB_REF_NAME"
+          fi
+          python scripts/stamp_version.py --component windows --version "$version" --commit "$commit"
+          echo "SOURCE_COMMIT=$commit" >> "$GITHUB_ENV"
       - name: Install dependencies
         run: python -m pip install -r pc_app/requirements.txt pyinstaller
-      - name: Smoke-test desktop UI without a controller
-        shell: pwsh
-        run: |
-          $env:QT_QPA_PLATFORM = "offscreen"
-          $env:SAVE_DASHBOARD_PREVIEW = "1"
-          python -m unittest pc_app.tests.test_dashboard_smoke pc_app.tests.test_firmware_update -v
+      - name: Run the full offscreen test suite and render the UI preview
+        env:
+          QT_QPA_PLATFORM: offscreen
+          SAVE_DASHBOARD_PREVIEW: '1'
+        run: python -m unittest discover -s pc_app/tests -v
       - uses: actions/upload-artifact@v4
         with:
           name: FanARGBControl-UI-preview
@@ -40,16 +61,73 @@ jobs:
       - name: Render application icon
         run: python pc_app/app_icon.py dist/fanargb.ico
       - name: Bundle EXE
-        run: python -m PyInstaller --icon dist/fanargb.ico --add-data "pc_app/assets/fanargb.svg;assets" --clean --noconfirm --windowed --onefile --paths pc_app --add-data "dist/nwinfo;nwinfo" --add-data "dist/SensorHelper;SensorHelper" --collect-all esptool --collect-all soundcard --name FanARGBControl pc_app/main.py
+        run: python -m PyInstaller --icon dist/fanargb.ico --add-data "pc_app/assets/fanargb.svg;assets" --clean --noconfirm --windowed --onefile --paths pc_app --add-data "dist/nwinfo;nwinfo" --add-data "dist/SensorHelper;SensorHelper" --collect-all esptool --collect-all soundcard --collect-all zeroconf --collect-all ifaddr --name FanARGBControl pc_app/main.py
       - name: Verify Windows bundle includes local modules
         run: python pc_app/verify_windows_bundle.py dist/FanARGBControl.exe dist/SensorHelper
       - name: Write Windows release checksums and manifest
-        shell: pwsh
-        run: python scripts/build_manifest.py --component windows --directory dist --commit $env:GITHUB_SHA --file FanARGBControl.exe
+        run: python scripts/build_manifest.py --component windows --directory dist --commit $env:SOURCE_COMMIT --file FanARGBControl.exe
+      - name: Package the Windows update
+        working-directory: dist
+        run: python -m zipfile -c FanARGBControl-Windows.zip FanARGBControl.exe manifest.json SHA256SUMS
+      - name: Verify the packaged EXE with the application updater
+        shell: bash
+        run: |
+          python - <<'PYTHON'
+          from filecmp import cmp
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+
+          from pc_app.github_updates import WINDOWS_ZIP, extract_verified_asset
+
+          dist = Path("dist")
+          with TemporaryDirectory() as tmp:
+              extracted = Path(tmp) / "FanARGBControl.exe"
+              extract_verified_asset((dist / WINDOWS_ZIP).read_bytes(), "windows", extracted)
+              if not cmp(extracted, dist / extracted.name, shallow=False):
+                  raise SystemExit("Packaged EXE differs from the verified build")
+          PYTHON
       - uses: actions/upload-artifact@v4
         with:
           name: FanARGBControl-Windows
-          path: |
-            dist/FanARGBControl.exe
-            dist/manifest.json
-            dist/SHA256SUMS
+          path: dist/FanARGBControl-Windows.zip
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: exe
+    if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
+    concurrency: windows-release-${{ github.ref }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: FanARGBControl-Windows
+          path: release
+      - name: Publish the Windows update from the tagged main history
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          commit=$(git rev-parse "${GITHUB_SHA}^{commit}")
+          test "$(git rev-parse "refs/tags/${tag}^{commit}")" = "$commit"
+          git merge-base --is-ancestor "$commit" refs/remotes/origin/main
+
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' > "$RUNNER_TEMP/release-tags"
+          if grep -Fxq -- "$tag" "$RUNNER_TEMP/release-tags"; then
+            echo "Release $tag already exists" >&2
+            exit 1
+          fi
+          printf 'Windows desktop application %s, built from commit %s.\n\nThe ZIP includes FanARGBControl.exe, manifest.json and SHA256SUMS.\n' \
+            "$tag" "$commit" > "$RUNNER_TEMP/release-notes.md"
+          gh release create "$tag" release/FanARGBControl-Windows.zip \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --target "$commit" --title "$tag" --notes-file "$RUNNER_TEMP/release-notes.md"

@@ -30,7 +30,8 @@ try:
         ApplicationProfilePolicy, loads as load_application_rules,
         runtime_commands, scan_processes,
     )
-    from .protocol import parse_status
+    from .protocol import parse_status, parse_led_counts
+    from .e131_ownership import AgentE131Listener
 except ImportError:  # packaged as a standalone PyInstaller entrypoint
     from nwinfo_sensors import NwinfoSensorSampler, SENSOR_POLL_KEY, sensor_poll_interval_ms
     from sensor_pipeline import (
@@ -49,7 +50,8 @@ except ImportError:  # packaged as a standalone PyInstaller entrypoint
         ApplicationProfilePolicy, loads as load_application_rules,
         runtime_commands, scan_processes,
     )
-    from protocol import parse_status
+    from protocol import parse_status, parse_led_counts
+    from e131_ownership import AgentE131Listener
 
 
 def make_sensor_commands(settings: QSettings, sensors,
@@ -80,9 +82,9 @@ def run_agent() -> int:
     import serial
     from PySide6.QtCore import QSettings
     try:
-        from .sacn_bridge import E131Listener, SERIAL_BAUD
+        from .sacn_bridge import SERIAL_BAUD
     except ImportError:
-        from sacn_bridge import E131Listener, SERIAL_BAUD
+        from sacn_bridge import SERIAL_BAUD
     settings = QSettings("FanARGB", "FanARGBControl")
     log = setup_logging()
     output: serial.Serial | None = None
@@ -95,12 +97,16 @@ def run_agent() -> int:
         return 3
     led_counts: list[int] | None = None
     buffer = ""
-    listener = E131Listener()
     try:
-        listener.start() # localhost only, port 5568
+        listener = AgentE131Listener()
     except OSError as exc:
-        log.error("Cannot bind OpenRGB E1.31 port: %s", exc)
+        owner.close()
+        log.error("Cannot start local E1.31 ownership service: %s", exc)
         return 2
+    sacn_enabled = str(settings.value("sacnEnabled", "false")).lower() in ("true", "1")
+    sacn_next_sync = 0.0
+    sacn_was_active = False
+    sacn_last_error = ""
     temp_future: Future | None = None
     temp_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="SensorAgent")
     process_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ProcessProfile")
@@ -138,6 +144,21 @@ def run_agent() -> int:
     try:
         while True:
             now = time.monotonic()
+            if now >= sacn_next_sync:
+                settings.sync()
+                sacn_enabled = str(settings.value("sacnEnabled", "false")).lower() in ("true", "1")
+                sacn_next_sync = now + 2.0
+            listener.maintain(sacn_enabled, now=now)
+            sacn_active = listener.sock is not None
+            if sacn_active != sacn_was_active:
+                rgb_stream.reset()
+                if tx is not None:
+                    tx.clear()
+                sacn_was_active = sacn_active
+            if listener.error != sacn_last_error:
+                sacn_last_error = listener.error
+                if sacn_last_error:
+                    log.warning("E1.31 waiting for UDP port; retrying: %s", sacn_last_error)
             if output is None and now >= next_connect:
                 next_connect = now + 5.0
                 if port_name:
@@ -206,10 +227,12 @@ def run_agent() -> int:
                                 if warning:
                                     log.warning(warning)
                                     telemetry.record_alert("TACH", warning)
-                            fields = line.strip().split()
-                            if len(fields) == 9 and fields[0] == "LEDCOUNTS":
-                                vals = [int(v) for v in fields[1:]]
-                                if all(1 <= n <= 170 for n in vals): led_counts = vals
+                            counts = parse_led_counts(line)
+                            if counts is not None and counts != led_counts:
+                                led_counts = counts
+                                rgb_stream.reset()
+                                if tx is not None:
+                                    tx.clear()
                     if not owner.has_client and now >= next_temps and temp_future is None:
                         settings.sync()
                         interval = sensor_poll_interval_ms(settings.value(SENSOR_POLL_KEY, 2000))
@@ -346,7 +369,7 @@ def run_agent() -> int:
         return 0
     finally:
         owner.close()
-        listener.stop()
+        listener.close()
         temp_executor.shutdown(wait=False, cancel_futures=True)
         process_executor.shutdown(wait=False, cancel_futures=True)
         sensor_sampler.close()

@@ -12,8 +12,10 @@ from PySide6.QtWidgets import (
 )
 try:
     from .diagnostics import parse_health, export_support_bundle
+    from .network_diagnostics_ui import NetworkDiagnosticPanel
 except ImportError:
     from diagnostics import parse_health, export_support_bundle
+    from network_diagnostics_ui import NetworkDiagnosticPanel
 
 
 class DiagnosticPanel(QGroupBox):
@@ -63,6 +65,8 @@ class DiagnosticPanel(QGroupBox):
         clear_ref.clicked.connect(self.controller.forget_fan_reference)
         health.addWidget(clear_ref)
         root.addLayout(health)
+        self.network = NetworkDiagnosticPanel(controller.network_diagnostics)
+        root.addWidget(self.network)
         self.poll_timer = QTimer(self)
         self.poll_timer.timeout.connect(self.refresh)
         self.poll_timer.start(15000)

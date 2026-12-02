@@ -76,6 +76,225 @@ class DashboardSmokeTests(unittest.TestCase):
     def tearDown(self):
         self.window.close()
 
+    def test_e131_busy_port_preserves_enabled_preference_and_recovers(self):
+        import socket
+        import time
+        from unittest.mock import Mock
+        from e131_ownership import HANDSHAKE_SECONDS, RETRY_SECONDS
+        from serial_tx import SerialTransmitter
+        window = self.window
+        window.port = Mock(is_lan=False)
+        window.port.write.side_effect = lambda packet: len(packet)
+        window.tx = SerialTransmitter(window.port)
+        window.set_led_counts([1] * 8)
+        blocker = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        blocker.bind(("127.0.0.1", 0))
+        window.sacn.port = blocker.getsockname()[1]
+        # Reserve a non-listening TCP port for the full test: another process
+        # must not turn the no-agent scenario into an unrelated handshake.
+        unused = socket.socket()
+        unused.bind(("127.0.0.1", 0))
+        self.addCleanup(unused.close)
+        window.sacn.lease_port = unused.getsockname()[1]
+        self.addCleanup(lambda: window.disconnect(manual=True))
+        # A Windows connect refusal can use the whole handshake timeout. A
+        # retry may start just as UDP becomes available, so allow two complete
+        # handshake/retry cycles plus scheduling margin, not a two-second race.
+        transition_timeout = 2 * (HANDSHAKE_SECONDS + RETRY_SECONDS) + 1
+        try:
+            window.bridge_checkbox.setChecked(True)
+            # Windows reports nonblocking connect refusal asynchronously.
+            deadline = time.monotonic() + transition_timeout
+            while not window.sacn.error and time.monotonic() < deadline:
+                window.poll_sacn()
+                time.sleep(.005)
+            self.assertTrue(window.bridge_checkbox.isChecked())
+            self.assertTrue(window.settings.value("sacnEnabled", type=bool))
+            self.assertIsNone(window.sacn.sock)
+            self.assertIn("повторюємо", window.bridge_status.text())
+        finally:
+            blocker.close()
+        deadline = time.monotonic() + transition_timeout
+        while window.sacn.sock is None and time.monotonic() < deadline:
+            window.poll_sacn()
+            time.sleep(.01)
+        self.assertIsNotNone(window.sacn.sock)
+        window.bridge_checkbox.setChecked(False)
+        self.assertFalse(window.settings.value("sacnEnabled", type=bool))
+        self.assertIsNone(window.sacn.sock)
+
+    def test_e131_foreground_lease_requires_controller_and_releases_on_disconnect(self):
+        import socket
+        import time
+        from unittest.mock import Mock
+        from e131_ownership import AgentE131Listener
+        window = self.window
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            udp_port = sock.getsockname()[1]
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            lease_port = sock.getsockname()[1]
+        agent = AgentE131Listener(port=udp_port, lease_port=lease_port)
+        self.addCleanup(agent.close)
+        window.sacn.port = udp_port
+        window.sacn.lease_port = lease_port
+        agent.maintain(True)
+        self.assertIsNotNone(agent.sock)
+
+        def poll():
+            agent.maintain(True)
+            window.poll_sacn()
+
+        def until(predicate):
+            deadline = time.monotonic() + 3
+            while not predicate() and time.monotonic() < deadline:
+                poll()
+                time.sleep(.005)
+            self.assertTrue(predicate(), "E1.31 handoff did not complete")
+
+        def attach(*, lan):
+            port = Mock(is_lan=lan)
+            port.write.side_effect = lambda packet: len(packet)
+            window.port = port
+            window._attach_port("LAN 192.168.1.15" if lan else "TEST", lan=lan)
+
+        # Opening an enabled GUI without a controller cannot steal background RGB.
+        window.bridge_checkbox.setChecked(True)
+        for _ in range(20):
+            poll()
+            time.sleep(.002)
+        self.assertIsNone(window.sacn.sock)
+        self.assertFalse(window.sacn.leased)
+        self.assertIsNotNone(agent.sock)
+        self.assertTrue(window.settings.value("sacnEnabled", type=bool))
+
+        attach(lan=True)
+        poll()
+        self.assertIsNone(window.sacn.sock)  # Fresh LED geometry is still missing.
+        window.handle_line("LEDCOUNTS 1 0 1 1 1 1 1 1")
+        until(lambda: window.sacn.leased and window.sacn.sock is not None)
+        self.assertIsNone(agent.sock)
+
+        for manual in (False, True):
+            with self.subTest(manual=manual):
+                window.disconnect(manual=manual)
+                self.assertIsNone(window.sacn.sock)  # Release immediately, before next GUI poll.
+                until(lambda: agent.sock is not None)
+                self.assertFalse(window.sacn.leased)
+                self.assertTrue(window.bridge_checkbox.isChecked())
+                self.assertTrue(window.settings.value("sacnEnabled", type=bool))
+                attach(lan=False)
+                poll()
+                self.assertIsNone(window.sacn.sock)
+                window.handle_line("LEDCOUNTS 1 0 1 1 1 1 1 1")
+                until(lambda: window.sacn.leased and window.sacn.sock is not None)
+                self.assertIsNone(agent.sock)
+        window.disconnect(manual=True)
+
+    def test_ledcounts_zero_clears_queued_geometry_without_disconnect(self):
+        from unittest.mock import Mock
+        from serial_tx import SerialTransmitter
+        from sacn_bridge import encode_rgb_frame
+        window = self.window
+        port = Mock(is_lan=False)
+        window.port = port
+        window.tx = SerialTransmitter(port)
+        try:
+            window.handle_line("LEDCOUNTS 1 1 1 1 1 1 1 1")
+            window.tx.queue_rgb(2, encode_rgb_frame(2, b"\x01\x02\x03"))
+            window.handle_line("LEDCOUNTS 1 0 1 1 1 1 1 1")
+            self.assertEqual(window.led_counts, [1, 0, 1, 1, 1, 1, 1, 1])
+            self.assertFalse(window.tx.pending_rgb)
+            window.handle_line("LEDCOUNTS 1 broken 1 1 1 1 1 1")
+            self.assertIs(window.port, port)
+            self.assertEqual(window.led_counts[1], 0)
+        finally:
+            window.port = None
+            window.tx = None
+
+    def test_network_panel_distinguishes_tcp_loss_and_last_observed_radio(self):
+        window = self.window
+        model = window.network_diagnostics
+        model.attach("LAN / TCP")
+        window.handle_line("WIFI_CONFIG ENABLED=1 CONNECTED=1 SSID_HEX=54657374 PASSWORD_SET=1 "
+                           "IP=192.168.1.15 STATE=CONNECTED RSSI=-63 CHANNEL=6 REASON=200 "
+                           "DROPS=2 ATTEMPTS=3 UPTIME_MS=120000 RESET=1 DEVICE_ID=aabbccddeeff")
+        window.disconnect(error=OSError("reset"))
+        panel = window.dashboard.diagnostics.network
+        panel.refresh()
+        self.assertIn("закрито", panel.transport.text())
+        self.assertIn("Підключено", panel.wifi.text())
+        self.assertIn("останні дані", panel.wifi.text())
+        self.assertIn("-63 dBm", panel.wifi.text())
+        self.assertIn("втрат Wi-Fi 2", panel.controller.text())
+
+    def test_network_diagnostics_can_be_opened_after_disconnect(self):
+        window = self.window
+        shell = window.dashboard
+        window.show()
+        shell.show_page("argb")
+        window.disconnect()
+        self.assertFalse(shell.workspace_health_action.isHidden())
+        shell.network_diagnostics_button.click()
+        self.app.processEvents()
+        self.assertTrue(shell.diagnostics_dialog.isVisible())
+        self.assertIn("зв’язок", shell.diagnostics_dialog.windowTitle())
+        self.assertIs(shell.diagnostics_scroll.widget(), shell.diagnostics)
+        shell.diagnostics_dialog.reject()
+
+    def test_discovered_lan_uses_verified_identity_before_attaching(self):
+        from unittest.mock import patch
+        from concurrent.futures import Future
+        from lan_discovery import LanCandidate
+        from lan_control import open_verified_lan
+        candidate = LanCandidate("aabbccddeeff", "192.168.1.15", "FANARGB-OTA-V1:N16R8-LC25-LOCKED")
+        with patch.object(self.window._lan_executor, "submit", return_value=Future()) as submit:
+            self.assertTrue(self.window.connect_to_lan(candidate.ip, candidate=candidate))
+            call = submit.call_args
+            self.assertIs(call.args[0], open_verified_lan)
+            self.assertEqual(call.args[1], candidate.ip)
+            self.assertEqual(call.args[3:5], (candidate.device_id, candidate.target))
+            self.assertFalse(call.kwargs["rediscover"])
+            self.assertIsNone(self.window.port)
+            self.window.disconnect(manual=True)
+
+    def test_discovery_dialog_runs_off_gui_and_cancels_without_waiting(self):
+        from unittest.mock import patch
+        import threading
+        import time
+        from lan_control_ui import LanDialog
+        started = threading.Event()
+        finished = threading.Event()
+        def discover(cancelled):
+            self.assertIsNot(threading.current_thread(), threading.main_thread())
+            started.set()
+            cancelled.wait(2)
+            finished.set()
+            return []
+        dialog = LanDialog(self.window, self.window)
+        self.addCleanup(dialog.close)
+        with patch("lan_control_ui.discover_controllers", side_effect=discover):
+            before = time.monotonic()
+            dialog.start_discovery()
+            self.assertLess(time.monotonic() - before, .3)
+            self.assertTrue(started.wait(1))
+            dialog.reject()
+            self.assertTrue(finished.wait(1))
+            self.assertTrue(dialog._discovery_cancel.is_set())
+            self.assertFalse(dialog._discovery_timer.isActive())
+
+    def test_stable_lan_identity_restores_without_falling_back_to_unverified_ip(self):
+        from unittest.mock import patch
+        from port_recovery import LAST_CONNECTION_KEY, LanIdentity, encode_last_connection
+        identity = LanIdentity("192.168.1.23", "aabbccddeeff", "FANARGB-OTA-V1:N16R8-LC25-LOCKED")
+        self.window.settings.setValue(LAST_CONNECTION_KEY, encode_last_connection(identity=identity))
+        with patch.object(self.window, "connect_to_lan", return_value=False) as connect:
+            self.window.restore_last_connection()
+            connect.assert_called_once_with(identity.ip, quiet=True)
+            self.assertEqual(self.window._lan_identity, identity.device_id)
+            self.assertEqual(self.window._lan_hardware_target, identity.target)
+
     def test_resonance_editor_removed_from_fan_channels(self):
         from PySide6.QtWidgets import QGroupBox
         shell = self.window.dashboard
@@ -1414,6 +1633,29 @@ class DashboardSmokeTests(unittest.TestCase):
         self.app.processEvents()
         self.assertTrue(self.window.grab().save(str(output/"case-light.png"),"PNG"))
         shell.apply_dashboard_theme("dark",persist=False)
+        model = self.window.network_diagnostics
+        model.attach("LAN / TCP")
+        model.observe_wifi("WIFI_CONFIG ENABLED=1 CONNECTED=1 IP=192.168.1.10 STATE=CONNECTED "
+                           "RSSI=-63 CHANNEL=6 REASON=200 DROPS=2 ATTEMPTS=3 "
+                           "UPTIME_MS=120000 RESET=1 DEVICE_ID=aabbccddeeff")
+        model.protocol_reply()
+        model.transport_lost("Демонстрація втрати TCP")
+        shell.diagnostics.network.refresh()
+        shell.diagnostics_dialog.show()
+        self.app.processEvents()
+        self.assertTrue(shell.diagnostics_dialog.grab().save(str(output/"network-diagnostics.png"), "PNG"))
+        shell.diagnostics_dialog.reject()
+        from lan_control_ui import LanDialog
+        from lan_discovery import LanCandidate
+        dialog = LanDialog(self.window, self.window)
+        dialog.devices.addItem("aabbccddeeff · 192.168.1.10 · N16R8-LC25-LOCKED",
+                               LanCandidate("aabbccddeeff", "192.168.1.10", "FANARGB-OTA-V1:N16R8-LC25-LOCKED"))
+        dialog.devices.setCurrentIndex(1)
+        dialog.status.setText("Демонстрація списку · реальний пошук не запускався")
+        dialog.show()
+        self.app.processEvents()
+        self.assertTrue(dialog.grab().save(str(output/"lan-discovery.png"), "PNG"))
+        dialog.reject()
 
     def test_workspaces_are_focused_and_responsive(self):
         shell = self.window.dashboard

@@ -31,9 +31,10 @@ try:
 except ImportError:
     from ._release_version import APP_VERSION, APP_COMMIT
 
-REPO = "Abstinence6/ESP32S3-8Fan-8ARGB"
-API_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
-RELEASE_BASE = f"https://github.com/{REPO}/releases/download/"
+REPOSITORIES = {
+    "windows": "Abstinence6/ESP32S3-8Fan-8ARGB-Software",
+    "firmware": "Abstinence6/ESP32S3-8Fan-8ARGB-Firmware",
+}
 WINDOWS_ZIP = "FanARGBControl-Windows.zip"
 FIRMWARE_ZIP = "ESP32S3-N16R8-PROTOTYPE-R2-firmware.zip"
 FULL_FIRMWARE_IMAGE = "ESP32S3-N16R8-PROTOTYPE-R2-DC-VALIDATED-FULL.bin"
@@ -76,23 +77,29 @@ class Release:
 
     def package(self, component: str) -> Asset:
         try:
+            repo = REPOSITORIES[component]
             name, _ = PACKAGES[component]
             asset = self.assets[name]
         except (KeyError, TypeError) as exc:
             raise ValueError(f"GitHub Release {self.tag}: немає архіву {component}") from exc
+        if not isinstance(self.tag, str) or not TAG_PATTERN.fullmatch(self.tag):
+            raise ValueError("Невідома схема версій GitHub Release")
+        releases = f"https://github.com/{repo}/releases"
+        if self.page != f"{releases}/tag/{self.tag}":
+            raise ValueError("Неочікуване посилання на GitHub Release")
         if asset.size <= 0 or asset.size > MAX_ARCHIVE_SIZE[component]:
             raise ValueError("Розмір архіву GitHub Release неприпустимий")
-        expected = f"{RELEASE_BASE}{self.tag}/{name}"
+        expected = f"{releases}/download/{self.tag}/{name}"
         if asset.url != expected:
-            raise ValueError("GitHub повернув неочікувану адресу release asset")
+            raise ValueError("GitHub повернув неочікувану адресу архіву")
         return asset
 
 
-def _download_bytes(url: str, limit: int) -> bytes:
+def _download_bytes(url: str, limit: int, *, github_api: bool = False) -> bytes:
     """Only called with a URL already validated against official GitHub hosts."""
     request = Request(url, headers={
         "User-Agent": "FanARGBControl-UpdateChecker",
-        "Accept": "application/vnd.github+json" if url == API_URL
+        "Accept": "application/vnd.github+json" if github_api
                   else "application/octet-stream",
     })
     try:
@@ -104,9 +111,9 @@ def _download_bytes(url: str, limit: int) -> bytes:
                     return bytes(total)
                 total.extend(part)
     except HTTPError as exc:
-        if exc.code == 404 and url == API_URL:
-            raise ValueError("На GitHub ще немає опублікованих Releases.") from exc
-        if exc.code == 403 and url == API_URL:
+        if exc.code == 404 and github_api:
+            raise ValueError("У репозиторії ще немає опублікованих релізів.") from exc
+        if exc.code == 403 and github_api:
             remaining = exc.headers.get("X-RateLimit-Remaining", "")
             reset = exc.headers.get("X-RateLimit-Reset", "")
             if remaining == "0":
@@ -166,13 +173,20 @@ def firmware_identity(fields):
 
 
 def latest_release(fetch=None, *, component: str | None = None) -> Release:
-    get = fetch or _download_bytes
-    data = get(API_URL, 1024 * 1024)
+    """Discover one component's stable release. An omitted component selects Windows."""
+    if component is None:
+        component = "windows"
+    if component not in REPOSITORIES:
+        raise ValueError(f"Невідомий компонент оновлення: {component}")
+    repo = REPOSITORIES[component]
+    url = f"https://api.github.com/repos/{repo}/releases/latest"
+    limit = 1024 * 1024
+    label = "Windows" if component == "windows" else "прошивки"
+    source = f"Оновлення {label} ({repo})"
     try:
+        data = _download_bytes(url, limit, github_api=True) if fetch is None else fetch(url, limit)
         info = json.loads(data)
         tag = info["tag_name"]
-        if not isinstance(tag, str) or not TAG_PATTERN.fullmatch(tag):
-            raise ValueError("Невідома схема версій GitHub Release")
         if info.get("draft") or info.get("prerelease"):
             raise ValueError("Release ще не є стабільним")
         assets: dict[str, Asset] = {}
@@ -181,17 +195,13 @@ def latest_release(fetch=None, *, component: str | None = None) -> Release:
             if name in assets:
                 raise ValueError("GitHub Release має дублікати файлів")
             assets[name] = Asset(name, asset["browser_download_url"], asset["size"])
-        page = info["html_url"]
-        if page != f"https://github.com/{REPO}/releases/tag/{tag}":
-            raise ValueError("Неочікуване посилання на GitHub Release")
-        release = Release(tag, page, assets)
-        # Firmware and application checks are independent in the UI.
-        # Retain strict paired validation for existing callers by default.
-        for requested in (("windows", "firmware") if component is None else (component,)):
-            release.package(requested)
+        release = Release(tag, info["html_url"], assets)
+        release.package(component)
         return release
     except (KeyError, TypeError, json.JSONDecodeError) as exc:
-        raise ValueError("Некоректна відповідь GitHub Releases API") from exc
+        raise ValueError(f"{source}: некоректна відповідь GitHub Releases API") from exc
+    except ValueError as exc:
+        raise ValueError(f"{source}: {exc}") from exc
 
 
 def _validate_manifest(raw: bytes, *, component: str) -> dict:

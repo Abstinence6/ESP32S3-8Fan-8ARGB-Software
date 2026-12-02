@@ -28,6 +28,8 @@ REQUIRED = frozenset({
     "tray_monitor", "serial_tx", "port_recovery", "tach_health",
     "telemetry_store", "openrgb_native", "device_config_protocol", "device_settings_ui",
     "diagnostics", "diagnostics_ui", "sensor_manager_ui", "sensor_helper", "responsive_layout",
+    "e131_ownership", "lan_discovery", "network_diagnostics", "network_diagnostics_ui",
+    "zeroconf", "ifaddr",
 })
 MAGIC = b"MEI\x0c\x0b\x0a\x0b\x0e"
 COOKIE = struct.Struct("!8sIIII64s")

@@ -1,19 +1,52 @@
-# Validation plan for consolidated main
+# Validation plan for the separated repositories
 
-The source tree in `main` is the active firmware and Windows companion.
-Older branch implementations remain accessible through Git history, but are
-**not automatically enabled by ancestry merging**. This is a reference
-project: no hardware qualification is implied by a successful CI run.
+This repository contains the active Windows companion. Firmware sources and
+native tests are maintained in [Firmware](https://github.com/Abstinence6/ESP32S3-8Fan-8ARGB-Firmware),
+and board sources in [Hardware](https://github.com/Abstinence6/ESP32S3-8Fan-8ARGB-Hardware).
+Record the exact commit of each component used in an integration test.
+Older implementations remain accessible through Git history. A successful
+software CI run does not establish hardware qualification.
 
 ## Automated validation
 
-1. `sh test/native/run.sh` — native C++ unit/safety smoke tests.
-2. `python -m unittest discover -s pc_app/tests -v` — Windows companion
-   helpers, profile validation, sACN parsing and serial protocol.
-3. `python -m compileall -q pc_app` — Python syntax validation.
-4. `pio run -e esp32s3` — ESP32-S3 PlatformIO build.
-5. Confirm GitHub Actions passes at the **consolidated main commit**, not
-   only at a previous version or an unrelated feature branch.
+1. In Software, install `pc_app/requirements.txt`, set `QT_QPA_PLATFORM=offscreen`,
+   and run `python -m unittest discover -s pc_app/tests -v`. This includes
+   companion helpers, profile validation, sACN, update provenance and the Qt UI.
+2. In Software, run `python -m compileall -q pc_app` and verify the Windows
+   bundle and release ZIP in the Windows workflow.
+3. In Firmware, run `bash test/native/run.sh` and the repository's Python/web
+   interoperability checks with its declared Software validation revision.
+4. In Firmware, build the selected target with PlatformIO; the prototype R2
+   and LC25 have separate build environments and qualification requirements.
+5. Confirm Actions results belong to the exact reviewed commit in each
+   repository. Check independent release discovery with different component
+   versions and with one source unavailable; a Software release must not
+   require a firmware asset or a matching Firmware tag.
+
+## Selected network reliability work
+
+- Real loopback tests verify E1.31 agent→GUI→agent ownership, GUI-first startup,
+  a temporarily occupied UDP port, second-GUI exclusion and socket release on
+  process exit. Offscreen Qt checks preserve the enabled preference while busy.
+  A real Qt/loopback test also requires an attached controller and fresh geometry,
+  releases the lease on manual/automatic disconnect, and reacquires after USB or
+  LAN reattachment without changing the enabled preference. Asynchronous bind
+  failures are awaited by observable state rather than a single poll assumption.
+- Shared geometry tests accept exactly eight counts in 0..170; a zero disables
+  that output only, and a geometry change clears old queued RGB frames.
+- LAN tests use a real framed TCP peer. Discovery must verify the ID in both
+  VERSION and WIFI_CONFIG, LAN API 2 and the advertised hardware target before
+  exposing the socket to normal GUI control. Failed checks send only readbacks.
+- mDNS tests cover actual ServiceInfo decoding, invalid advertisements,
+  conflicting IDs, bounded search and resource cleanup/cancellation. Windows
+  packaging explicitly collects python-zeroconf and its dependencies.
+- Diagnostics distinguish protocol timeout and transport loss from the last
+  observed radio state; test old firmware, missing fields, uptime wrap and
+  reboot evidence. History is bounded and periodic identical polls stay quiet.
+- On the real ESP/router: test DHCP address changes, blocked multicast/manual
+  fallback, agent/GUI handoff under sustained E1.31, router restart and AP loss.
+  Record DEVICE_ID, REASON, DROPS, ATTEMPTS, UPTIME_MS and RESET. No real-device
+  stability, RF or Windows firewall result is inferred from host tests.
 
 ## Hardware-only validation — not yet performed
 

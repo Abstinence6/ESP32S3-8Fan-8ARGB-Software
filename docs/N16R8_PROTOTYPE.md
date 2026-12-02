@@ -40,7 +40,7 @@ GPIO dialog reads this capability and uses the matching factory values.
 The current OTA target N16R8-PROTO2-DC is distinct from the
 previous standard N16R8-R2 and R1 prototype targets. Switch from the old map over USB using the corrected FULL image to reset NVS; configure the OTA key again. The first switch to prototype must be
 done over USB; later OTA must use the matching prototype application BIN.
-Future paired GitHub Releases use `ESP32S3-N16R8-PROTOTYPE-R2-firmware.zip` and the Windows updater validates the R2 DC target, complete GPIO map and image marker. Older release packages are rejected. Existing releases are not modified; obtain the current EXE and firmware from successful CI until a new versioned release is published.
+Stable firmware releases in [the Firmware repository](https://github.com/Abstinence6/ESP32S3-8Fan-8ARGB-Firmware/releases) use `ESP32S3-N16R8-PROTOTYPE-R2-firmware.zip`. The Windows updater validates the R2 DC target, complete GPIO map and image marker. Older target packages are rejected. The Windows EXE is published independently in [Software Releases](https://github.com/Abstinence6/ESP32S3-8Fan-8ARGB-Software/releases); the two components do not need matching release tags. Until Firmware publishes its first compatible stable release, use a verified Firmware CI artifact through the existing manual flashing flow.
 
 No PCB files, standard/legacy board routing, thermal logic, PWM polarity,
 or protection behavior are changed. Verify all physical connections and
