@@ -49,6 +49,14 @@ class LanDiscoveryTests(unittest.TestCase):
             browser.return_value.cancel.assert_called_once()
             constructor.return_value.close.assert_called_once()
 
+    def test_mdns_library_failure_closes_resources_and_is_reportable(self):
+        from zeroconf import Error
+        with patch("zeroconf.Zeroconf") as constructor, \
+                patch("zeroconf.ServiceBrowser", side_effect=Error("event loop unavailable")):
+            with self.assertRaises(OSError):
+                discover_controllers(threading.Event(), timeout=.02)
+            constructor.return_value.close.assert_called_once()
+
     def test_callback_resolves_advertisement_and_coalesces_identity(self):
         from zeroconf import ServiceStateChange
         info = self.info()

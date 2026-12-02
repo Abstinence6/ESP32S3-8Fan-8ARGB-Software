@@ -275,7 +275,10 @@ releases the proxy. If the agent is not active, GUI opens COM directly.
 E1.31 uses a separate nonblocking ownership lease on **127.0.0.1:42387**, so
 foreground handoff also works when the GUI controls ESP32 over LAN. The agent
 closes UDP 5568 before granting ownership; the GUI closes UDP before releasing
-it. A busy port is retried without stopping temperature polling or clearing the
+it. Foreground ownership requires an attached controller and fresh LED geometry;
+disconnect releases ownership immediately even while the GUI stays open. The
+enabled preference remains saved, so reconnect resumes RGB after readback.
+A busy port is retried without stopping temperature polling or clearing the
 saved **E1.31** preference. Enable that checkbox once to allow background RGB;
 the agent follows the same saved preference. `LEDCOUNTS` accepts zero for a
 disabled channel and continues forwarding the remaining active channels.

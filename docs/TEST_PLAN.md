@@ -28,6 +28,10 @@ software CI run does not establish hardware qualification.
 - Real loopback tests verify E1.31 agent→GUI→agent ownership, GUI-first startup,
   a temporarily occupied UDP port, second-GUI exclusion and socket release on
   process exit. Offscreen Qt checks preserve the enabled preference while busy.
+  A real Qt/loopback test also requires an attached controller and fresh geometry,
+  releases the lease on manual/automatic disconnect, and reacquires after USB or
+  LAN reattachment without changing the enabled preference. Asynchronous bind
+  failures are awaited by observable state rather than a single poll assumption.
 - Shared geometry tests accept exactly eight counts in 0..170; a zero disables
   that output only, and a geometry change clears old queued RGB frames.
 - LAN tests use a real framed TCP peer. Discovery must verify the ID in both

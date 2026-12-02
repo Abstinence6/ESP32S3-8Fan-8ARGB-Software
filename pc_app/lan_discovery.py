@@ -73,7 +73,7 @@ def discover_controllers(cancelled: threading.Event, *, timeout=3.0):
         return []
     if not 0 < timeout <= 10:
         raise ValueError("Invalid discovery interval")
-    from zeroconf import IPVersion, ServiceBrowser, ServiceStateChange, Zeroconf
+    from zeroconf import Error as ZeroconfError, IPVersion, ServiceBrowser, ServiceStateChange, Zeroconf
 
     updates = queue.Queue(maxsize=MAX_SERVICES)
 
@@ -85,7 +85,10 @@ def discover_controllers(cancelled: threading.Event, *, timeout=3.0):
         except queue.Full:
             pass
 
-    zeroconf = Zeroconf(ip_version=IPVersion.V4Only)
+    try:
+        zeroconf = Zeroconf(ip_version=IPVersion.V4Only)
+    except ZeroconfError as exc:
+        raise OSError("Пошук mDNS недоступний: " + str(exc)) from exc
     browser = None
     found = {}
     try:
@@ -113,7 +116,11 @@ def discover_controllers(cancelled: threading.Event, *, timeout=3.0):
         if cancelled.is_set():
             return []
         return sorted(set(found.values()), key=lambda item: (item.device_id, item.ip))
+    except ZeroconfError as exc:
+        raise OSError("Пошук mDNS перервано: " + str(exc)) from exc
     finally:
-        if browser is not None:
-            browser.cancel()
-        zeroconf.close()
+        try:
+            if browser is not None:
+                browser.cancel()
+        finally:
+            zeroconf.close()

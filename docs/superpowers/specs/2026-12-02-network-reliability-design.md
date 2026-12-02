@@ -4,7 +4,7 @@ Selected work: Software 1, 2, 3 and 7 from the repository review. Existing split
 
 ## E1.31 ownership
 
-The agent and GUI must never both bind UDP 5568. A separate loopback TCP lease allows the GUI to request ownership regardless of whether its controller transport is USB, the serial proxy or LAN. The agent closes its UDP socket before acknowledging the lease. The GUI closes UDP before releasing its lease; a closed process releases both sockets. Both sides retry a temporarily occupied UDP port without changing the user's enabled preference. Temperature polling and serial forwarding continue while UDP is unavailable. Lease negotiation is nonblocking and bounded.
+The agent and GUI must never both bind UDP 5568. A separate loopback TCP lease allows the GUI to request ownership regardless of whether its controller transport is USB, the serial proxy or LAN. The GUI requests ownership only with an attached transport and valid LED geometry from that session. The agent closes its UDP socket before acknowledging the lease. The GUI closes UDP before releasing its lease on controller disconnect; its enabled preference is preserved, and it reacquires ownership after fresh geometry on reconnect. A GUI opened without a controller cannot steal background RGB. A closed process releases both sockets. Both sides retry a temporarily occupied UDP port without changing the user's enabled preference. Temperature polling and serial forwarding continue while UDP is unavailable. Lease negotiation is nonblocking and bounded.
 
 ## Geometry and diagnostics
 
@@ -14,7 +14,7 @@ A bounded connection journal distinguishes the transport, protocol heartbeat and
 
 ## Discovery and identity
 
-Browse `_fanargb._tcp.local.` in a bounded background job using python-zeroconf. Advertisements provide candidates, never authority to configure a device. The selected connection verifies LAN API 2 and reads VERSION / WIFI CONFIG? / OTA? before becoming the active GUI transport. A discovered device ID must match the 12-digit efuse identity returned by firmware. A saved identity is re-resolved after DHCP changes; duplicate IDs with different addresses are rejected. Legacy manual-IP connections remain supported.
+Browse `_fanargb._tcp.local.` in a bounded background job using python-zeroconf. Advertisements provide candidates, never authority to configure a device. The selected connection verifies LAN API 2 and reads VERSION? / WIFI CONFIG? before becoming the active GUI transport; TARGET comes from VERSION. A discovered device ID must match the 12-digit efuse identity returned by firmware. A saved identity is re-resolved after DHCP changes; duplicate IDs with different addresses are rejected. Legacy manual-IP connections remain supported.
 
 Firmware contract: TXT `id`, `api=2`, `target`, `version`, `web_port`, `ota_port`; stable `DEVICE_ID` in VERSION and WIFI_CONFIG. Optional radio fields: STATE, RSSI, CHANNEL, REASON, DROPS, ATTEMPTS, UPTIME_MS, RESET. RSSI=0 / CHANNEL=0 mean unavailable. No credentials are advertised or journalled.
 

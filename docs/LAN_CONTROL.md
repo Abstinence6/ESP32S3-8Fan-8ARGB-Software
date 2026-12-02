@@ -47,7 +47,9 @@ trusted-network restriction above still applies. No settings are written while
 checking identity. A conflicting ID or changed hardware target requires an
 explicit new selection; automatic reconnect never substitutes an unrelated IP.
 
-The diagnostics page separates the PC transport (TCP, USB or agent proxy),
+Open **Діагностика зв’язку** in the ARGB network card, or **Перевірити** in the
+connection warning. The dialog remains available after disconnect.
+It separates the PC transport (TCP, USB or agent proxy),
 protocol heartbeat, and the ESP's last observed Wi-Fi state. After TCP loss,
 the last Wi-Fi reading remains visible with its age; TCP failure alone is not
 labelled a radio disconnect. Updated firmware also reports the connection

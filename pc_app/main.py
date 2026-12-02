@@ -798,6 +798,9 @@ class FanArgbWindow(QMainWindow):
             return False
 
     def _attach_port(self,port_name,using_agent=False,*,quiet=False,lan=False):
+        # A new controller session must supply its own LED geometry before
+        # foreground RGB can take the agent's UDP receiver.
+        self.sacn.stop()
         self.network_diagnostics.attach("LAN / TCP" if lan else "USB через агента" if using_agent else "USB")
         self._lan_version_identity = None
         self.tx = SerialTransmitter(self.port)
@@ -1097,6 +1100,9 @@ class FanArgbWindow(QMainWindow):
             self.send(audio_command(data))
 
     def disconnect(self, manual: bool = False, *, error=None) -> None:
+        # Release UDP before the lease, while preserving the user's preference.
+        # The headless agent can resume RGB even if this GUI remains open.
+        self.sacn.stop()
         if isinstance(error, LanProtocolError):
             self.network_diagnostics.protocol_error()
         self.network_diagnostics.transport_lost(
@@ -1135,6 +1141,8 @@ class FanArgbWindow(QMainWindow):
         self.heartbeat.reset()
         self.read_buffer = ""
         self.led_counts = None
+        if self.bridge_checkbox.isChecked():
+            self._refresh_sacn_listener_state()
         self.argb_state_supported = False
         self.argb_rgb_supported = False
         self.targb_full_supported = False
@@ -2980,6 +2988,10 @@ class FanArgbWindow(QMainWindow):
             self.settings.setValue("sacnEnabled", False)
             return
         self.settings.setValue("sacnEnabled", True)
+        if not self._sacn_controller_ready():
+            self.sacn.stop()
+            self._refresh_sacn_listener_state()
+            return
         try:
             self.sacn.start()
         except OSError as exc:
@@ -2988,15 +3000,20 @@ class FanArgbWindow(QMainWindow):
             return
         self._refresh_sacn_listener_state()
 
+    def _sacn_controller_ready(self):
+        counts = self.led_counts
+        return (self.port is not None and self.tx is not None and counts is not None and
+                len(counts) == 8 and all(type(count) is int and 0 <= count <= 170 for count in counts))
+
     def _refresh_sacn_listener_state(self):
         active = self.sacn.sock is not None
         self.dashboard.set_bridge_state(active, self.sacn_forwarded)
-        if not active:
+        if not self._sacn_controller_ready():
+            self.bridge_status.setText("Увімкнено · очікуємо підключення ESP32 та дані LED")
+        elif not active:
             self.bridge_status.setText(
                 "UDP 5568 зайнятий або заблокований · повторюємо спробу"
                 if self.sacn.error else "Очікуємо передачу E1.31 від фонового агента…")
-        elif not self.port or self.led_counts is None:
-            self.bridge_status.setText(f"Прийом: 127.0.0.1:{SACN_PORT} · очікуємо ESP32")
         else:
             self.bridge_status.setText(
                 f"Прийом: 127.0.0.1:{SACN_PORT} ({self.sacn_forwarded} кадрів → ESP)")
@@ -3004,16 +3021,22 @@ class FanArgbWindow(QMainWindow):
     def poll_sacn(self) -> None:
         if not self.bridge_checkbox.isChecked():
             return
+        if not self._sacn_controller_ready():
+            if self.sacn.enabled:
+                self.sacn.stop()
+                self.rgb_stream.reset()
+            self._refresh_sacn_listener_state()
+            return
         previously_active = self.sacn.sock is not None
-        self.sacn.maintain()
+        if not self.sacn.enabled:
+            self.sacn.start()
+        else:
+            self.sacn.maintain()
         if previously_active != (self.sacn.sock is not None) or self.sacn.sock is None:
             self._refresh_sacn_listener_state()
         if self.sacn.sock is None:
             return
         frames = self.sacn.read_latest()
-        if not self.port or self.led_counts is None:
-            self.rgb_stream.reset()  # no stale replay after reconnect
-            return
         now = time.monotonic()
         try:
             self.rgb_stream.offer(frames, self.led_counts, now=now)
