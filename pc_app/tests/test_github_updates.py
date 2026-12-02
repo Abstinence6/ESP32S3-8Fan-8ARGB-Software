@@ -1,32 +1,34 @@
-"""Github Releases updater uses strict paired assets, integrity and manual install."""
+"""Test component-specific GitHub releases, verified downloads and manual install."""
 import hashlib
 import io
 import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError
 import zipfile
 
 from pc_app.github_updates import (
-    REPO, API_URL, FIRMWARE_ZIP, WINDOWS_ZIP, RELEASE_BASE,
+    FIRMWARE_ZIP, WINDOWS_ZIP,
     Release, Asset, latest_release, extract_verified_asset,
     download_release,
 )
 
 
-def fake_release(version="v1.2.3"):
-    page = f"https://github.com/{REPO}/releases/tag/{version}"
-    assets = [
-        {
-            "name": name,
-            "browser_download_url": f"{RELEASE_BASE}{version}/{name}",
-            "size": 3333,
-        }
-        for name in (WINDOWS_ZIP, FIRMWARE_ZIP)
-    ]
+SOFTWARE_REPO = "Abstinence6/ESP32S3-8Fan-8ARGB-Software"
+FIRMWARE_REPO = "Abstinence6/ESP32S3-8Fan-8ARGB-Firmware"
+
+
+def fake_release(version="v1.2.3", repo=SOFTWARE_REPO, name=WINDOWS_ZIP):
+    releases = f"https://github.com/{repo}/releases"
     return json.dumps({
-        "tag_name": version, "html_url": page, "assets": assets,
+        "tag_name": version, "html_url": f"{releases}/tag/{version}",
         "draft": False, "prerelease": False,
+        "assets": [{
+            "name": name, "browser_download_url": f"{releases}/download/{version}/{name}",
+            "size": 3333,
+        }],
     }).encode()
 
 
@@ -54,19 +56,100 @@ def make_bundle(content, *, component="windows", corrupt=False, traversal=False)
 
 
 class GithubUpdateTests(unittest.TestCase):
-    def test_version_order_and_independent_windows_discovery(self):
+    def test_independent_release_endpoints_versions_and_packages(self):
+        responses = {
+            f"https://api.github.com/repos/{SOFTWARE_REPO}/releases/latest": fake_release("v2.1.0"),
+            f"https://api.github.com/repos/{FIRMWARE_REPO}/releases/latest": fake_release(
+                "v1.3.7", FIRMWARE_REPO, FIRMWARE_ZIP),
+        }
+
+        def fetch(url, limit):
+            self.assertIn(url, responses)
+            return responses[url]
+
+        windows = latest_release(fetch=fetch)
+        firmware = latest_release(fetch=fetch, component="firmware")
+        self.assertEqual((windows.tag, windows.package("windows").name), ("v2.1.0", WINDOWS_ZIP))
+        self.assertEqual((firmware.tag, firmware.package("firmware").name), ("v1.3.7", FIRMWARE_ZIP))
+
+    def test_missing_release_identifies_its_source_and_other_component_still_works(self):
+        for missing, repo, label, available, other_repo, archive in (
+            ("windows", SOFTWARE_REPO, "Windows", "firmware", FIRMWARE_REPO, FIRMWARE_ZIP),
+            ("firmware", FIRMWARE_REPO, "прошивки", "windows", SOFTWARE_REPO, WINDOWS_ZIP),
+        ):
+            with self.subTest(missing=missing):
+                missing_url = f"https://api.github.com/repos/{repo}/releases/latest"
+                available_url = f"https://api.github.com/repos/{other_repo}/releases/latest"
+
+                def open_api(request, timeout):
+                    self.assertEqual(request.get_header("Accept"), "application/vnd.github+json")
+                    if request.full_url == missing_url:
+                        raise HTTPError(missing_url, 404, "Not Found", {}, None)
+                    self.assertEqual(request.full_url, available_url)
+                    return io.BytesIO(fake_release(repo=other_repo, name=archive))
+
+                with patch("pc_app.github_updates.urlopen", side_effect=open_api) as network:
+                    with self.assertRaises(ValueError) as error:
+                        latest_release(component=missing)
+                    self.assertIn(repo, str(error.exception))
+                    self.assertIn(label, str(error.exception))
+                    self.assertIn("немає", str(error.exception))
+                    self.assertEqual(latest_release(component=available).package(available).name, archive)
+                    self.assertEqual(network.call_count, 2)
+
+    def test_api_rate_limit_message_for_each_repository(self):
+        for component, repo in (("windows", SOFTWARE_REPO), ("firmware", FIRMWARE_REPO)):
+            with self.subTest(component=component):
+                url = f"https://api.github.com/repos/{repo}/releases/latest"
+                headers = {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1740000000"}
+                error = HTTPError(url, 403, "Forbidden", headers, None)
+                with patch("pc_app.github_updates.urlopen", side_effect=error):
+                    with self.assertRaises(ValueError) as raised:
+                        latest_release(component=component)
+                self.assertIn(repo, str(raised.exception))
+                self.assertRegex(str(raised.exception), r"Спробуй після \d\d:\d\d")
+
+    def test_discovery_checks_release_page_and_archive_source_separately(self):
+        monorepo = "Abstinence6/ESP32S3-8Fan-8ARGB"
+        for component, repo, other, archive in (
+            ("windows", SOFTWARE_REPO, FIRMWARE_REPO, WINDOWS_ZIP),
+            ("firmware", FIRMWARE_REPO, SOFTWARE_REPO, FIRMWARE_ZIP),
+        ):
+            for wrong in (monorepo, other):
+                for field in ("html_url", "browser_download_url"):
+                    with self.subTest(component=component, wrong=wrong, field=field):
+                        data = json.loads(fake_release(repo=repo, name=archive))
+                        entry = data if field == "html_url" else data["assets"][0]
+                        entry[field] = entry[field].replace(repo, wrong)
+                        with self.assertRaises(ValueError):
+                            latest_release(fetch=lambda *_: json.dumps(data).encode(),
+                                           component=component)
+
+    def test_same_tag_from_other_component_rejected_before_download(self):
+        software = json.loads(fake_release())
+        firmware = json.loads(fake_release(repo=FIRMWARE_REPO, name=FIRMWARE_ZIP))
+        for origin, component, other, requested in (
+            (software, "windows", firmware, "firmware"),
+            (firmware, "firmware", software, "windows"),
+        ):
+            with self.subTest(component=component), tempfile.TemporaryDirectory() as folder:
+                # The other component's asset has a valid URL and an identical tag.
+                data = {**origin, "assets": origin["assets"] + other["assets"]}
+                release = latest_release(fetch=lambda *_: json.dumps(data).encode(),
+                                         component=component)
+                destination = Path(folder) / ("image.bin" if requested == "firmware" else "app.exe")
+                with self.assertRaises(ValueError):
+                    download_release(release, requested, destination,
+                                     fetch=lambda *_: self.fail("Unexpected archive download"))
+                self.assertFalse(destination.exists())
+
+    def test_version_order(self):
         from pc_app.github_updates import is_newer_release
         self.assertTrue(is_newer_release("v1.0.9", "v1.0.10"))
         self.assertFalse(is_newer_release("v1.0.10", "v1.0.9"))
         self.assertFalse(is_newer_release("v1.0.9", "v1.0.9"))
         self.assertFalse(is_newer_release("development", "v1.0.9"))
         self.assertFalse(is_newer_release("v1.0.9", "v1.1.0-beta"))
-        data = json.loads(fake_release())
-        data["assets"] = data["assets"][:1]
-        release = latest_release(fetch=lambda *_: json.dumps(data).encode(), component="windows")
-        self.assertEqual(release.package("windows").name, WINDOWS_ZIP)
-        with self.assertRaises(ValueError):
-            latest_release(fetch=lambda *_: json.dumps(data).encode(), component="firmware")
 
     def test_unknown_installed_build_is_not_reported_as_current(self):
         from pc_app.github_updates import update_status, build_identity, firmware_identity
@@ -85,7 +168,7 @@ class GithubUpdateTests(unittest.TestCase):
     def test_discovery_only_exact_stable_project_release(self):
         release = latest_release(fetch=lambda *_: fake_release())
         self.assertEqual(release.tag, "v1.2.3")
-        self.assertEqual(release.package("firmware").name, FIRMWARE_ZIP)
+        self.assertEqual(release.package("windows").name, WINDOWS_ZIP)
         for version in ("latest", "v1.2.3/../../invalid", "v1.2.3-"):
             with self.assertRaises(ValueError):
                 latest_release(fetch=lambda *_, v=version: fake_release(v))
@@ -95,11 +178,10 @@ class GithubUpdateTests(unittest.TestCase):
             latest_release(fetch=lambda *_: json.dumps(data).encode())
 
     def test_legacy_release_zip_not_discovered_as_prototype(self):
-        data = json.loads(fake_release())
-        data["assets"][1]["name"] = "ESP32S3-8Fan-8ARGB-firmware.zip"
-        data["assets"][1]["browser_download_url"] = RELEASE_BASE + data["tag_name"] + "/" + data["assets"][1]["name"]
+        old_zip = "ESP32S3-8Fan-8ARGB-firmware.zip"
         with self.assertRaises(ValueError):
-            latest_release(fetch=lambda *_: json.dumps(data).encode())
+            latest_release(fetch=lambda *_: fake_release(repo=FIRMWARE_REPO, name=old_zip),
+                           component="firmware")
 
     def test_verified_exe_download_is_only_saved_not_executed(self):
         content = b"MZ" + bytes(range(128))
@@ -115,9 +197,11 @@ class GithubUpdateTests(unittest.TestCase):
                     WINDOWS_ZIP: Asset(WINDOWS_ZIP, release.package("windows").url, len(archive))
                 },
             )
-            digest, count = download_release(
-                patched, "windows", dest, fetch=lambda *_: archive
-            )
+            with patch("pc_app.github_updates.urlopen", return_value=io.BytesIO(archive)) as network:
+                digest, count = download_release(patched, "windows", dest)
+            request = network.call_args.args[0]
+            self.assertEqual(request.full_url, release.package("windows").url)
+            self.assertEqual(request.get_header("Accept"), "application/octet-stream")
             self.assertEqual(digest, hashlib.sha256(content).hexdigest())
             self.assertEqual(count, len(content))
             self.assertEqual(dest.read_bytes(), content)

@@ -1,19 +1,27 @@
-# Validation plan for consolidated main
+# Validation plan for the separated repositories
 
-The source tree in `main` is the active firmware and Windows companion.
-Older branch implementations remain accessible through Git history, but are
-**not automatically enabled by ancestry merging**. This is a reference
-project: no hardware qualification is implied by a successful CI run.
+This repository contains the active Windows companion. Firmware sources and
+native tests are maintained in [Firmware](https://github.com/Abstinence6/ESP32S3-8Fan-8ARGB-Firmware),
+and board sources in [Hardware](https://github.com/Abstinence6/ESP32S3-8Fan-8ARGB-Hardware).
+Record the exact commit of each component used in an integration test.
+Older implementations remain accessible through Git history. A successful
+software CI run does not establish hardware qualification.
 
 ## Automated validation
 
-1. `sh test/native/run.sh` — native C++ unit/safety smoke tests.
-2. `python -m unittest discover -s pc_app/tests -v` — Windows companion
-   helpers, profile validation, sACN parsing and serial protocol.
-3. `python -m compileall -q pc_app` — Python syntax validation.
-4. `pio run -e esp32s3` — ESP32-S3 PlatformIO build.
-5. Confirm GitHub Actions passes at the **consolidated main commit**, not
-   only at a previous version or an unrelated feature branch.
+1. In Software, install `pc_app/requirements.txt`, set `QT_QPA_PLATFORM=offscreen`,
+   and run `python -m unittest discover -s pc_app/tests -v`. This includes
+   companion helpers, profile validation, sACN, update provenance and the Qt UI.
+2. In Software, run `python -m compileall -q pc_app` and verify the Windows
+   bundle and release ZIP in the Windows workflow.
+3. In Firmware, run `bash test/native/run.sh` and the repository's Python/web
+   interoperability checks with its declared Software validation revision.
+4. In Firmware, build the selected target with PlatformIO; the prototype R2
+   and LC25 have separate build environments and qualification requirements.
+5. Confirm Actions results belong to the exact reviewed commit in each
+   repository. Check independent release discovery with different component
+   versions and with one source unavailable; a Software release must not
+   require a firmware asset or a matching Firmware tag.
 
 ## Hardware-only validation — not yet performed
 
