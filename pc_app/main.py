@@ -1901,7 +1901,8 @@ class FanArgbWindow(QMainWindow):
 
     def _exit_from_tray(self) -> None:
         self._quit_requested = True
-        self.close()
+        if self.close():
+            QApplication.instance().quit()
 
     def _update_sensor_table(self) -> None:
         self.sensor_table.setRowCount(len(self.temperatures))
@@ -3132,14 +3133,27 @@ class FanArgbWindow(QMainWindow):
 
 
 def main() -> None:
-    from windows_updater import (INSTALL_FLAG, CLEANUP_FLAG, SKIP_FLAG, VERIFY_FLAG,
-                                 run_helper, cleanup_stage, supported,
-                                 acknowledge_startup, startup_confirmed)
+    from windows_updater import INSTALL_FLAG, VERIFY_FLAG, GUI_VERIFY_BLOCKED_EXIT, run_helper
     if len(sys.argv) > 1 and sys.argv[1] == INSTALL_FLAG:
         sys.exit(run_helper(sys.argv[2:]))
     if "--headless" in sys.argv:
         from agent import run_agent
         sys.exit(run_agent())
+
+    from gui_instance import GuiInstance
+    verifying = VERIFY_FLAG in sys.argv
+    instance = GuiInstance()
+    try:
+        if not instance.acquire_or_activate(activate=not verifying):
+            sys.exit(GUI_VERIFY_BLOCKED_EXIT if verifying else 0)
+        sys.exit(_run_gui(instance))
+    finally:
+        instance.close()
+
+
+def _run_gui(instance) -> int:
+    from windows_updater import (CLEANUP_FLAG, SKIP_FLAG, VERIFY_FLAG, cleanup_stage,
+                                 supported, acknowledge_startup, startup_confirmed)
     app = QApplication(sys.argv)
     # Keep native Windows controls, fonts, system theme and accessibility.
     app.setApplicationName("FanARGBControl")
@@ -3147,6 +3161,7 @@ def main() -> None:
     app.setOrganizationName("FanARGB")
     app.setWindowIcon(application_icon())
     window = FanArgbWindow()
+    instance.listen(window._restore_from_tray)
     if (START_IN_TRAY_FLAG not in sys.argv or window.tray_icon is None
             or not window.tray_icon.isVisible()):
         window.show()
@@ -3185,7 +3200,7 @@ def main() -> None:
                 if not cleanup_stage(stage, target) and attempt < 12:
                     QTimer.singleShot(2000, lambda: clean(attempt + 1))
             QTimer.singleShot(2000, clean)
-    sys.exit(app.exec())
+    return app.exec()
 
 
 if __name__ == "__main__":

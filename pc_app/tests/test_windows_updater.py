@@ -65,6 +65,17 @@ class WindowsUpdaterTests(unittest.TestCase):
             self.assertEqual(target.read_bytes(), b"MZ-new")
             self.assertEqual((stage / "helper.exe").read_bytes(), b"MZ-old")
 
+    def test_verification_exit_during_gui_contention_preserves_both_binaries(self):
+        with tempfile.TemporaryDirectory() as folder:
+            stage, target, sha = self.setup_stage(Path(folder))
+            # Exit status reserved for a verifier that could not own the GUI.
+            process = Mock(poll=Mock(return_value=3))
+            with self.assertRaises(UpdateUnconfirmed):
+                install_staged(stage, target, sha, launch=Mock(return_value=process))
+            self.assertEqual(target.read_bytes(), b"MZ-new")
+            self.assertEqual((stage / "helper.exe").read_bytes(), b"MZ-old")
+            self.assertFalse((stage / "confirmed").exists())
+
     def test_cleanup_rejects_unrelated_folder(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

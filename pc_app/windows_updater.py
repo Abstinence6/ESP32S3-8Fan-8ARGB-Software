@@ -27,6 +27,7 @@ PREFIX = ".fanargb-update-"
 INSTALL_FLAG = "--fanargb-install-update"
 CLEANUP_FLAG = "--fanargb-cleanup-update"
 VERIFY_FLAG = "--fanargb-verify-update"
+GUI_VERIFY_BLOCKED_EXIT = 3  # A different GUI launch won ownership; do not roll back over it.
 
 class UpdateUnconfirmed(TimeoutError):
     """A still-running new process cannot safely be replaced."""
@@ -158,9 +159,15 @@ def startup_confirmed(stage: Path, token: str) -> bool:
 
 def wait_startup(process, stage: Path, token: str, *, timeout: float = 60.0) -> None:
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if process.poll() is not None:
+    while True:
+        exit_code = process.poll()
+        if exit_code == GUI_VERIFY_BLOCKED_EXIT:
+            raise UpdateUnconfirmed(
+                "Інший запуск FanARGBControl випередив перевірку нової версії. Резервну копію збережено.")
+        if exit_code is not None:
             raise OSError("Нова версія завершилася до підтвердження запуску")
+        if time.monotonic() >= deadline:
+            raise UpdateUnconfirmed("Запуск нової версії не підтверджено. Резервну копію збережено; активний EXE не замінено повторно.")
         try:
             ready = (stage / "ready").read_text(encoding="ascii") == token
         except (OSError, UnicodeError):
@@ -171,9 +178,6 @@ def wait_startup(process, stage: Path, token: str, *, timeout: float = 60.0) -> 
             (stage / "confirmed").write_text(token, encoding="ascii")
             return
         time.sleep(0.25)
-    if process.poll() is not None:
-        raise OSError("Нова версія аварійно завершилася")
-    raise UpdateUnconfirmed("Запуск нової версії не підтверджено. Резервну копію збережено; активний EXE не замінено повторно.")
 
 
 def install_staged(stage: Path, target: Path, digest: str, *,
@@ -190,8 +194,8 @@ def install_staged(stage: Path, target: Path, digest: str, *,
         process = launch(target, VERIFY_FLAG, str(stage), token)
         confirm(process, stage, token)
     except UpdateUnconfirmed:
-        # The new process is still alive. Never overwrite a running EXE
-        # or start another instance; preserve the recoverable old binary.
+        # The EXE may still be running (including a GUI that won the race).
+        # Preserve the recoverable old binary without replacing or relaunching.
         raise
     except OSError:
         # helper.exe is a byte-for-byte copy of the original application.

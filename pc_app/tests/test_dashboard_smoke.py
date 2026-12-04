@@ -78,6 +78,7 @@ class DashboardSmokeTests(unittest.TestCase):
 
     def test_main_shows_window_except_explicit_tray_start_with_visible_icon(self):
         from unittest.mock import Mock, patch
+        from PySide6.QtCore import QStandardPaths
         import main
 
         for args, tray_visible, visible in (
@@ -87,7 +88,9 @@ class DashboardSmokeTests(unittest.TestCase):
             with self.subTest(args=args, tray_visible=tray_visible):
                 self.window.hide()
                 tray = None if tray_visible is None else Mock(isVisible=lambda: tray_visible)
-                with patch.object(self.window, "tray_icon", tray), \
+                with patch.object(QStandardPaths, "writableLocation",
+                                  return_value=str(Path(self.window.settings.fileName()).parent)), \
+                        patch.object(self.window, "tray_icon", tray), \
                         patch.object(sys, "argv", ["FanARGBControl", *args]), \
                         patch.object(main, "FanArgbWindow", return_value=self.window), \
                         patch.object(main, "QApplication", return_value=self.app), \
