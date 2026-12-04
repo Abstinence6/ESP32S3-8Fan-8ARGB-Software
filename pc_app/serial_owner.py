@@ -13,6 +13,8 @@ from typing import Callable
 
 HOST = "127.0.0.1"
 PORT = 42386
+# Winsock can take about two seconds to refuse an unused loopback port.
+_CONNECT_TIMEOUT = 2.5
 HANDSHAKE_PREFIX = "FANARGB-1 "
 FLASH_PREFIX = "FANARGB-FLASH-1 "
 
@@ -29,7 +31,7 @@ class SerialProxyClient:
     is_proxy = True
 
     def __init__(self, port_name: str, *, port: int = PORT) -> None:
-        sock = socket.create_connection((HOST, port), timeout=0.5)
+        sock = socket.create_connection((HOST, port), timeout=_CONNECT_TIMEOUT)
         try:
             sock.settimeout(0.5)
             sock.sendall((HANDSHAKE_PREFIX + port_name + "\n").encode("ascii"))
@@ -113,7 +115,7 @@ class SerialFlashLease:
     @classmethod
     def acquire(cls, port_name: str, *, required: bool, port: int = PORT) -> SerialFlashLease | None:
         try:
-            sock = socket.create_connection((HOST, port), timeout=0.5)
+            sock = socket.create_connection((HOST, port), timeout=_CONNECT_TIMEOUT)
         except ConnectionRefusedError as exc:
             if not required:
                 return None

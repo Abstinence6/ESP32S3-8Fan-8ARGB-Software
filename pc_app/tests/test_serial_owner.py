@@ -2,7 +2,61 @@ import socket
 import threading
 import time
 import unittest
-from pc_app.serial_owner import SerialOwnerServer, SerialProxyClient
+from unittest.mock import MagicMock, patch
+
+from pc_app.serial_owner import (
+    SerialFlashLease,
+    SerialOwnerServer,
+    SerialPortLeasedError,
+    SerialProxyClient,
+)
+
+
+class SerialClientConnectTests(unittest.TestCase):
+    @staticmethod
+    def delayed_refusal(_address, *, timeout):
+        # Model the measured Winsock result without sleeping or using a real port.
+        if timeout <= 2.04:
+            raise TimeoutError("TCP connect budget expired before refusal")
+        raise ConnectionRefusedError("No loopback listener")
+
+    def test_delayed_refusal_reaches_proxy_caller(self):
+        with patch.object(socket, "create_connection", side_effect=self.delayed_refusal):
+            with self.assertRaises(ConnectionRefusedError):
+                SerialProxyClient("COM7")
+
+    def test_delayed_refusal_allows_only_optional_flash_to_proceed(self):
+        with patch.object(socket, "create_connection", side_effect=self.delayed_refusal):
+            self.assertIsNone(SerialFlashLease.acquire("COM7", required=False))
+            with self.assertRaises(ConnectionError) as raised:
+                SerialFlashLease.acquire("COM7", required=True)
+            self.assertIsInstance(raised.exception.__cause__, ConnectionRefusedError)
+
+    def test_proxy_connect_timeout_is_not_reported_as_refusal(self):
+        with patch.object(socket, "create_connection", side_effect=TimeoutError):
+            with self.assertRaises(TimeoutError):
+                SerialProxyClient("COM7")
+
+    def test_proxy_handshake_keeps_short_timeout_and_fails_closed(self):
+        peer = MagicMock(spec=socket.socket)
+        peer.recv.side_effect = TimeoutError("No handshake reply")
+        with patch.object(socket, "create_connection", return_value=peer):
+            with self.assertRaises(SerialPortLeasedError) as raised:
+                SerialProxyClient("COM7")
+        self.assertIsInstance(raised.exception.__cause__, TimeoutError)
+        peer.settimeout.assert_called_once_with(0.5)
+        peer.close.assert_called_once_with()
+
+    def test_optional_flash_handshake_keeps_short_timeout_and_fails_closed(self):
+        peer = MagicMock(spec=socket.socket)
+        response = peer.makefile.return_value.__enter__.return_value
+        response.readline.side_effect = TimeoutError("No handshake reply")
+        with patch.object(socket, "create_connection", return_value=peer):
+            with self.assertRaises(TimeoutError):
+                SerialFlashLease.acquire("COM7", required=False)
+        peer.settimeout.assert_called_once_with(1.0)
+        peer.close.assert_called_once_with()
+
 
 class FakeSerial:
     def __init__(self):
