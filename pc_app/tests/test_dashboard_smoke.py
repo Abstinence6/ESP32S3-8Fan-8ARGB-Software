@@ -76,6 +76,27 @@ class DashboardSmokeTests(unittest.TestCase):
     def tearDown(self):
         self.window.close()
 
+    def test_main_shows_window_except_explicit_tray_start_with_visible_icon(self):
+        from unittest.mock import Mock, patch
+        import main
+
+        for args, tray_visible, visible in (
+            ([], True, True), (["--start-in-tray"], True, False),
+            (["--start-in-tray"], False, True), (["--start-in-tray"], None, True),
+        ):
+            with self.subTest(args=args, tray_visible=tray_visible):
+                self.window.hide()
+                tray = None if tray_visible is None else Mock(isVisible=lambda: tray_visible)
+                with patch.object(self.window, "tray_icon", tray), \
+                        patch.object(sys, "argv", ["FanARGBControl", *args]), \
+                        patch.object(main, "FanArgbWindow", return_value=self.window), \
+                        patch.object(main, "QApplication", return_value=self.app), \
+                        patch.object(self.app, "exec", return_value=0), \
+                        patch.object(main.QTimer, "singleShot"):
+                    with self.assertRaises(SystemExit):
+                        main.main()
+                    self.assertEqual(self.window.isVisible(), visible)
+
     def test_e131_busy_port_preserves_enabled_preference_and_recovers(self):
         import socket
         import time

@@ -41,7 +41,7 @@ from brightness_widgets import BrightnessSlider
 from sacn_bridge import SACN_PORT, SERIAL_BAUD, encode_rgb_frame
 from e131_ownership import ForegroundE131Listener
 from protocol import validate_curve, DEFAULT_CURVE, make_curve_command, parse_curve, parse_status, parse_led_counts
-from serial_owner import SerialProxyClient
+from serial_owner import SerialPortLeasedError, SerialPortUnownedError, SerialProxyClient
 from lan_control import open_buffered_lan, open_verified_lan, LanProtocolError, usb_only, address as lan_address
 from lan_ota import TARGETS as LAN_TARGETS
 from network_diagnostics import NetworkDiagnostics, device_id
@@ -54,6 +54,7 @@ from port_recovery import (PortRecovery, SerialHeartbeat, LanIdentity, LAST_CONN
                            encode_last_connection, decode_last_connection)
 from profiles import PRESETS
 from app_icon import application_icon
+from autostart import START_IN_TRAY_FLAG
 from github_updates import APP_VERSION
 from curve_readout import CurveReadout, curve_target, curve_x_range, constrain_curve_point, configure_curve_plot
 from config_presets import (RGB_SCENES, FAN_CURVES, commands as preset_commands,
@@ -697,7 +698,7 @@ class FanArgbWindow(QMainWindow):
         diagnostic_row = QHBoxLayout()
         health_button = QPushButton("Діагностика 8 вентиляторів")
         health_button.setToolTip("HEALTH: лише читає стан PWM/RPM/TACH; не змінює живлення")
-        health_button.clicked.connect(lambda: self.send("HEALTH"))
+        health_button.clicked.connect(lambda: self.dashboard.diagnostics.refresh())
         diagnostic_row.addWidget(health_button)
         faults_button = QPushButton("Журнал аварій")
         faults_button.clicked.connect(lambda: self.send("FAULTS"))
@@ -768,6 +769,8 @@ class FanArgbWindow(QMainWindow):
         self.connect_to_port(str(port_name))
 
     def connect_to_port(self, port_name: str, quiet: bool = False) -> bool:
+        if self.dashboard.maintenance_panel.usb_flash_active:
+            return False
         if self._lan_request is not None:
             self.disconnect(manual=True)
         if self.port:
@@ -782,7 +785,11 @@ class FanArgbWindow(QMainWindow):
             try:
                 self.port = SerialProxyClient(port_name)
                 using_agent = True
-            except (OSError, ConnectionError):
+            except SerialPortLeasedError as exc:
+                if not quiet:
+                    QMessageBox.warning(self, "Serial", str(exc))
+                return False
+            except (ConnectionRefusedError, SerialPortUnownedError):
                 self.port = serial.Serial(
                     port_name, SERIAL_BAUD, timeout=0, write_timeout=0.3
                 )
@@ -825,6 +832,7 @@ class FanArgbWindow(QMainWindow):
         self._local_sensor_capability = False
         self.connect_button.setText("Від'єднати")
         self.dashboard.set_connected(True, port_name)
+        self.dashboard.diagnostics.reset_session()
         self.statusBar().showMessage(f"{port_name} відкрито; очікуємо відповідь ESP32")
         self.log(
             f"Підключено до {port_name} "
@@ -841,6 +849,8 @@ class FanArgbWindow(QMainWindow):
         return True
 
     def connect_to_lan(self, ip, quiet=False, *, candidate=None):
+        if self.dashboard.maintenance_panel.usb_flash_active:
+            return False
         if self.port:
             return True
         if self._lan_future is not None:
@@ -1009,7 +1019,8 @@ class FanArgbWindow(QMainWindow):
         self._update_auto_connect_hint()
 
     def _try_reconnect(self) -> None:
-        if (not self._auto_connect_enabled or self.port or self._lan_future is not None
+        if (self.dashboard.maintenance_panel.usb_flash_active
+                or not self._auto_connect_enabled or self.port or self._lan_future is not None
                 or not self._reconnect_armed):
             return
         if self._lan_target:
@@ -1172,6 +1183,7 @@ class FanArgbWindow(QMainWindow):
         self.connect_button.setText("Підключити")
         self.reset_curve_feedback()
         self.dashboard.set_connected(False)
+        self.dashboard.diagnostics.reset_session()
         self.dashboard.maintenance_panel.clear_device()
         self.fault_gate.reset()
         self.tach_monitor.reset()
@@ -1260,7 +1272,15 @@ class FanArgbWindow(QMainWindow):
 
     def send_raw(self) -> None:
         raw = self.raw_input.text().strip()
-        if raw and self.send(raw):
+        if not raw:
+            return
+        if raw.split()[0].upper() == "HEALTH":
+            sent = self.dashboard.diagnostics.request_health(raw)
+            if not sent:
+                self.log("HEALTH не надіслано: перевір команду, підключення або дочекайся відповіді ESP32.")
+        else:
+            sent = self.send(raw)
+        if sent:
             secret_command = raw.upper().startswith((
                 "WIFI SET", "MQTT AUTH", "MQTT AUTHHEX", "MQTT TX AUTHHEX", "OTA KEY", "LAN KEY", "WEB KEY",
             ))
@@ -2033,6 +2053,8 @@ class FanArgbWindow(QMainWindow):
         if not 0 <= index < 8:
             return
         self.current_fan = index + 1
+        if hasattr(self, "dashboard"):
+            self.dashboard.diagnostics.update_fault_reset()
         self.fan_source_stack.setCurrentIndex(index)
         self._update_targets()
         self._update_rpm_plot()
@@ -3125,7 +3147,9 @@ def main() -> None:
     app.setOrganizationName("FanARGB")
     app.setWindowIcon(application_icon())
     window = FanArgbWindow()
-    window.show()
+    if (START_IN_TRAY_FLAG not in sys.argv or window.tray_icon is None
+            or not window.tray_icon.isVisible()):
+        window.show()
     QTimer.singleShot(250, window.restore_last_connection)
     from startup_update_ui import StartupUpdater
     window.startup_updater = StartupUpdater(window)

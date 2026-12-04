@@ -36,26 +36,29 @@ except ImportError:
 class FlashWorker(QThread):
     outcome = Signal(bool, str)
 
-    def __init__(self, port: str, firmware_path: str, image_sha256: str, parent=None, *, active_offset=None):
+    def __init__(self, port: str, firmware_path: str, image_sha256: str, parent=None, *,
+                 active_offset=None, agent_required=None):
         super().__init__(parent)
         self.port = port
         self.firmware_path = firmware_path
         self.image_sha256 = image_sha256
         self.active_offset=active_offset
+        self.agent_required = agent_required
+        self.result: tuple[bool, str] | None = None
 
     def run(self) -> None:
         try:
-            kwargs={"expected_sha256":self.image_sha256}
-            if self.active_offset is not None:kwargs["active_offset"]=self.active_offset
-            flash_firmware(self.port,self.firmware_path,**kwargs)
+            flash_firmware(self.port, self.firmware_path, self.image_sha256,
+                           active_offset=self.active_offset, agent_required=self.agent_required)
         except (Exception, SystemExit) as exc:
             # An explicit esptool zero SystemExit is success.
             if isinstance(exc, SystemExit) and exc.code in (0, None):
-                self.outcome.emit(True, "Прошивку записано")
+                self.result = (True, "Прошивку записано")
             else:
-                self.outcome.emit(False, f"Помилка прошивання: {exc}")
+                self.result = (False, f"Помилка прошивання: {exc}")
         else:
-            self.outcome.emit(True, "Прошивку записано")
+            self.result = (True, "Прошивку записано")
+        self.outcome.emit(*self.result)
 
 
 class MaintenancePanel(QGroupBox):
@@ -75,6 +78,8 @@ class MaintenancePanel(QGroupBox):
         self._auto_result=None
         self._expected_version=None
         self._usb_probe=None
+        self._usb_flash_port: str | None = None
+        self._usb_restore_target: tuple[str, str] | None = None
         self._usb_probe_timer=QTimer(self)
         self._usb_probe_timer.setSingleShot(True)
         self._usb_probe_timer.timeout.connect(lambda:self._cancel_usb_probe("USB: немає відповіді OTA? за 5 с; перевір консоль ESP32"))
@@ -148,8 +153,20 @@ class MaintenancePanel(QGroupBox):
     def busy(self):
         release=getattr(getattr(self,"github_updates",None),"worker",None)
         ota=getattr(self,"ota_dialog",None)
-        return bool(self._usb_probe is not None or self._auto_context is not None or (ota is not None and ota._pending is not None)
+        return bool(self.usb_flash_active or self._usb_probe is not None or self._auto_context is not None or (ota is not None and ota._pending is not None)
                     or any(w is not None and w.isRunning() for w in (self.worker,release)))
+
+    @property
+    def usb_flash_active(self) -> bool:
+        return self._usb_flash_port is not None and self.worker is not None
+
+    def _usb_pc_state(self) -> str:
+        dashboard = self.controller.dashboard
+        state = str(getattr(dashboard, "current_pc_state", "unknown")).lower()
+        # A stale "off" is not evidence that the machine is still off.
+        if state == "off" and time.monotonic() - float(getattr(dashboard, "pc_state_updated_at", 0.0)) > 15:
+            return "unknown"
+        return state
 
     def clear_device(self):
         self.device_release=""
@@ -182,7 +199,7 @@ class MaintenancePanel(QGroupBox):
         if state=="on":raise ValueError("ПК увімкнений: перепрошивання заборонено")
         if method=="usb":
             if getattr(port,"is_lan",False):raise ValueError("Для USB потрібен COM-порт")
-            flash_preflight(state,is_proxy=isinstance(port,SerialProxyClient))
+            flash_preflight(self._usb_pc_state(), is_proxy=isinstance(port, SerialProxyClient), agent_handoff=True)
             if require_slot:
                 if self.ota_target!=FIRMWARE_TARGET:
                     raise ValueError("USB: TARGET="+(self.ota_target or "невідомий")+"; очікується "+FIRMWARE_TARGET)
@@ -251,10 +268,12 @@ class MaintenancePanel(QGroupBox):
         unknown=stable_version(original_release) is None
         version_warning=("Номер встановленого релізу невідомий: неможливо визначити, це оновлення чи відкат. "
                          "Підтверди заміну поточної прошивки стабільним релізом GitHub.\n\n" if unknown else "")
+        agent_notice = (" Фоновий агент тимчасово звільнить COM; програма відновить підключення після запису."
+                        if method == "usb" and isinstance(original_port, SerialProxyClient) else "")
         if QMessageBox.warning(self,"Оновлення ESP32",
                 version_warning+"Автоматично завантажити останній стабільний application BIN і прошити через "+method.upper()+" ("+destination+")? "
                 "Підтвердь, що ПК вимкнено або контролер ізольований, fail-ON вентиляторів перевірено, PWR_SW ізольовано. "
-                "NVS зберігається; ESP32 перезапуститься.",
+                "NVS зберігається; ESP32 перезапуститься."+agent_notice,
                 QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No)!=QMessageBox.StandardButton.Yes:return
         try:
@@ -306,7 +325,7 @@ class MaintenancePanel(QGroupBox):
         except (OSError,ValueError) as exc:
             self._end_latest("Оновлення заблоковано: "+str(exc));return
         ctx["tag"]=release.tag
-        self.firmware_path=ctx["path"];self.selected_sha256=digest
+        self.firmware_path=str(ctx["path"]);self.selected_sha256=digest
         self.ota_dialog.path=ctx["path"];self.ota_dialog.file.setText("Перевірений "+release.tag)
         self.status.setText("Перевірено "+release.tag+" · запис "+ctx["method"].upper()+"…")
         # The existing USB/OTA implementations recheck the safety preflight.
@@ -335,7 +354,10 @@ class MaintenancePanel(QGroupBox):
         if not ctx:return
         if success:
             self._expected_version=ctx["tag"]
-            message=f"Образ {ctx['tag']} записано; після перезапуску підключи ESP32 для перевірки VERSION."
+            if ctx["method"] == "usb":
+                message=f"Образ {ctx['tag']} записано; очікуємо VERSION після перезапуску."
+            else:
+                message=f"Образ {ctx['tag']} записано; після перезапуску підключи ESP32 для перевірки VERSION."
         self._end_latest(message)
 
     def open_ota(self) -> None:
@@ -428,32 +450,29 @@ class MaintenancePanel(QGroupBox):
         self.selected_sha256 = digest
         self.status.setText(
             f"{Path(path).name} · {length//1024} КБ · {offset}" +
-            (" · повний BIN стирає NVS" if offset == "0x0" else "")
+            (" · повний BIN стирає NVS" if offset == "0x0" else "") +
+            "\nПеред записом: вимкни ПК або ізолюй контролер; перевір fail-ON вентиляторів та ізоляцію PWR_SW."
         )
         self.status.setToolTip(digest)
 
     def flash(self) -> bool | None:
-        if self.ota_dialog._pending is not None or any(w is not None and w.isRunning()
+        if self.usb_flash_active or self._usb_probe is not None or self.ota_dialog._pending is not None or any(w is not None and w.isRunning()
                 for w in (self.worker, self.github_updates.worker)):
             self.status.setText("Дочекайся завершення операції OTA / GitHub.")
             return
-        if not self.firmware_path or not self.controller.port:
+        connection = self.controller.port
+        path = self.firmware_path
+        if not path or not connection:
             self.status.setText("Вибери BIN і підключи ESP32")
             return
-        if getattr(self.controller.port,"is_lan",False):
+        if getattr(connection,"is_lan",False):
             self.status.setText("Для LAN використовуй OTA; USB-прошивання потребує COM")
             return
-        proxy = isinstance(self.controller.port, SerialProxyClient)
-        dashboard = self.controller.dashboard
-        state = str(getattr(dashboard, "current_pc_state", "unknown"))
-        last_seen = float(getattr(dashboard, "pc_state_updated_at", 0.0))
-        # A stale "off" is not evidence that the machine is still off.
-        if state == "off" and time.monotonic() - last_seen > 15:
-            state = "unknown"
+        proxy = isinstance(connection, SerialProxyClient)
         active_offset=None
         try:
-            flash_preflight(state, is_proxy=proxy)
-            actual_digest, _size, offset = inspect_flash_image(self.firmware_path)
+            flash_preflight(self._usb_pc_state(), is_proxy=proxy, agent_handoff=True)
+            actual_digest, _size, offset = inspect_flash_image(path)
             if actual_digest != self.selected_sha256:
                 raise ValueError("Файл прошивки змінився після вибору. Вибери його ще раз.")
             if self._auto_context is not None:
@@ -470,35 +489,87 @@ class MaintenancePanel(QGroupBox):
             self.controller.log("Прошивання: " + str(exc))
             return
 
-        port = str(getattr(self.controller.port,"port",None) or self.controller.port_box.currentData())
+        port = str(getattr(connection,"port",None) or self.controller.port_box.currentData())
         if not port or port == "None":
             self.status.setText("Не визначено COM-порт")
             return
         if offset=="0x0" and QMessageBox.warning(self,"FULL BIN · NVS RESET",
-                "Повний образ скине GPIO, Wi-Fi, профілі та інші налаштування NVS. Записати?",
+                "Повний образ скине GPIO, Wi-Fi, профілі та інші налаштування NVS. "
+                "Підтвердь, що ПК вимкнено або контролер ізольований, fail-ON вентиляторів перевірено, PWR_SW ізольовано. Записати?",
                 QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No)!=QMessageBox.StandardButton.Yes:return
+        state = self._usb_pc_state()
+        # The FULL BIN dialog runs a nested event loop; verify the connection
+        # and power state again before giving up the normal control channel.
+        if (self.controller.port is not connection or self.firmware_path != path or
+                self.selected_sha256 != actual_digest or self.usb_flash_active):
+            self.status.setText("Прошивання заблоковано: підключення або образ змінилися")
+            return
+        if state == "on":
+            self.status.setText("Прошивання заблоковано: ПК увімкнений")
+            return
         if state != "off":
             self.controller.log(
                 "Прошивання: стан ПК не підтверджено OFF; "
                 "перед записом потрібна фізична ізоляція вентиляторів/PWR_SW"
             )
+        self.worker = FlashWorker(port, path, actual_digest, self,
+                                  active_offset=active_offset, agent_required=proxy)
+        self.worker.finished.connect(self._usb_worker_finished)
+        self._usb_restore_target = None
+        self._usb_flash_port = port
         self.controller.disconnect(manual=True)
         self.flash_button.setEnabled(False)
         self.progress.setRange(0, 0)
         self.progress.setVisible(True)
         self.status.setText(
-            (f"Перевірка таблиці розділів → запис {hex(active_offset)}… не відключай USB" if active_offset is not None
+            ("Звільнення USB в агенті → " if proxy else "") +
+            (f"перевірка таблиці розділів → запис {hex(active_offset)}… не відключай USB" if active_offset is not None
              else f"Запис {offset}… не відключай USB") +
             (" · повний BIN скидає NVS" if offset == "0x0" else "")
         )
-        args=(port,self.firmware_path,actual_digest,self)
-        self.worker=(FlashWorker(*args,active_offset=active_offset) if active_offset is not None else FlashWorker(*args))
-        self.worker.outcome.connect(self._finished)
-        self.worker.finished.connect(self.github_updates._update_buttons)
-        self.worker.start()
+        try:
+            self.worker.start()
+        except RuntimeError as exc:
+            self.worker.result = (False, f"Не вдалося запустити прошивання: {exc}")
+            self._usb_worker_finished()
         self.github_updates._update_buttons()
         return True
+
+    def _usb_worker_finished(self) -> None:
+        port = self._usb_flash_port
+        worker = self.worker
+        if port is None or worker is None:
+            return
+        self.worker = None
+        self._usb_flash_port = None
+        self._finished(*(worker.result or (False, "Результат USB-запису не підтверджено")))
+        worker.deleteLater()
+        self.github_updates._update_buttons()
+        target = self._usb_restore_target = (port, self.status.text())
+        self._restore_usb_connection(target)
+
+    def _restore_usb_connection(self, target: tuple[str, str], attempts: int = 7) -> None:
+        if self._usb_restore_target is not target:
+            return
+        port, message = target
+        retry_text = f"{message} · відновлюємо {port}…"
+        if (self.controller.port or getattr(self.controller, "_lan_request", None)
+                or self.controller.connect_to_port(port, quiet=True)):
+            self._usb_restore_target = None
+            if self.status.text() == retry_text:
+                self.status.setText(message)
+            return
+        if attempts > 1:
+            if self.status.text() == message:
+                self.status.setText(retry_text)
+            QTimer.singleShot(1000, self, lambda: self._restore_usb_connection(target, attempts - 1))
+            return
+        self._usb_restore_target = None
+        detail = f"Не вдалося відновити {port}; підключи ESP32 вручну"
+        if self.status.text() in (message, retry_text):
+            self.status.setText(f"{message} · {detail}")
+        self.controller.log(detail)
 
     def _finished(self, success: bool, message: str) -> None:
         self.progress.setVisible(False)
@@ -509,5 +580,3 @@ class MaintenancePanel(QGroupBox):
         self.controller.log(
             ("ESP32-S3: " if success else "Помилка ESP32-S3: ") + message
         )
-        if success:
-            self.status.setText(message + " · підключися до COM повторно")

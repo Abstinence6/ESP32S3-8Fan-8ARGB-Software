@@ -15,6 +15,11 @@ import struct
 from tempfile import TemporaryDirectory
 from pathlib import Path
 
+try:
+    from .serial_owner import SerialFlashLease
+except ImportError:
+    from serial_owner import SerialFlashLease
+
 
 def inspect_firmware(path: str) -> tuple[str, int]:
     """Validate the ESP32-S3 application image, segments, checksum and SHA.
@@ -175,19 +180,20 @@ def verified_ota_slot(table: bytes, active_offset: int, image_size: int) -> int:
     raise ValueError("Активний OTA-слот не збігається з таблицею або образ завеликий")
 
 
-def flash_preflight(pc_state: str, *, is_proxy: bool) -> None:
-    """Block active PC power and a USB proxy; no self-asserted STEND override.
+def flash_preflight(pc_state: str, *, is_proxy: bool, agent_handoff: bool = False) -> None:
+    """Block active PC power and USB proxy callers without a managed handoff.
 
     An unknown power sensor cannot verify electrical isolation. The UI displays
     an inline hardware caution; writing requires a separate explicit click.
     """
-    if is_proxy:
-        raise ValueError("Вимкни фоновий агент: він володіє USB COM-портом")
     if str(pc_state).lower() == "on":
         raise ValueError("ПК увімкнений: перепрошивання заборонено")
+    if is_proxy and not agent_handoff:
+        raise ValueError("USB COM-порт утримує фоновий агент; потрібне узгоджене звільнення")
 
 
-def flash_firmware(port: str, path: str, expected_sha256: str | None = None, *, active_offset: int | None = None) -> None:
+def flash_firmware(port: str, path: str, expected_sha256: str | None = None, *,
+                   active_offset: int | None = None, agent_required: bool | None = None) -> None:
     digest, size, offset = inspect_flash_image(path)
     if active_offset is not None and offset!="0x10000":
         raise ValueError("Автоматичне USB-оновлення приймає лише application BIN")
@@ -199,6 +205,12 @@ def flash_firmware(port: str, path: str, expected_sha256: str | None = None, *, 
     # Supply only missing streams, without capturing other threads' output or
     # retaining diagnostics; restore them even when esptool raises SystemExit.
     with ExitStack() as stack:
+        if agent_required is not None:
+            lease = SerialFlashLease.acquire(port, required=agent_required)
+            if lease is not None:
+                stack.callback(lease.close)
+            if inspect_flash_image(path) != (digest, size, offset):
+                raise ValueError("BIN змінився під час звільнення USB COM-порту")
         for name, redirect in (("stdout", redirect_stdout), ("stderr", redirect_stderr)):
             if getattr(sys, name) is None:
                 output = stack.enter_context(open(os.devnull, "w", encoding="utf-8"))

@@ -18,6 +18,7 @@ import xml.etree.ElementTree as ET
 
 TASK_NAME = "FanARGBControl Elevated"
 SENSOR_HELPER_TASK_NAME = "FanARGB Sensor Helper"
+START_IN_TRAY_FLAG = "--start-in-tray"
 
 
 def ps_quote(text: str) -> str:
@@ -32,7 +33,7 @@ def build_install_script(exe_path: str, mode: str) -> str:
         raise ValueError("Autostart requires an absolute path to a packaged EXE")
     executable = ps_quote(str(path))
     name = ps_quote(TASK_NAME)
-    argument = ps_quote("--headless" if mode == "agent" else "")
+    argument = ps_quote("--headless" if mode == "agent" else START_IN_TRAY_FLAG)
     return (
         "$ErrorActionPreference='Stop';$env:PSModulePath=Join-Path $PSHOME 'Modules';"
         f"$p={executable};"
@@ -89,12 +90,29 @@ def current_task() -> str:
     if os.name != "nt":
         return "Недоступно (потрібен Windows)"
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    result = subprocess.run(
-        ["schtasks.exe", "/Query", "/TN", TASK_NAME, "/FO", "LIST"],
-        timeout=4.0, capture_output=True, text=True,
-        errors="replace", creationflags=flags,
-    )
-    return "Налаштовано" if result.returncode == 0 else "Не налаштовано"
+    try:
+        result = subprocess.run(
+            ["schtasks.exe", "/Query", "/TN", TASK_NAME, "/XML"],
+            timeout=4.0, capture_output=True, text=True,
+            errors="replace", creationflags=flags,
+        )
+        if result.returncode != 0:
+            return "Завдання не знайдено або недоступне"
+        xml = ET.fromstring(result.stdout)
+    except (OSError, subprocess.TimeoutExpired, ET.ParseError):
+        return "Не вдалося перевірити завдання"
+    if xml.findtext("{*}Settings/{*}Enabled", "true").strip().lower() == "false":
+        return "Завдання вимкнено"
+    actions = xml.find("{*}Actions")
+    if actions is None or len(actions) != 1 or actions.find("{*}Exec") is None:
+        return "Налаштовано · невідомий режим"
+    arguments = actions[0].findtext("{*}Arguments", "").strip()
+    mode = {
+        START_IN_TRAY_FLAG: "GUI · у треї (або вікно, якщо трей недоступний)",
+        "--headless": "Фоновий агент · без вікна й трея",
+        "": "GUI · відкрите вікно (старе завдання)",
+    }.get(arguments, "невідомий режим")
+    return f"Налаштовано · {mode}"
 
 
 def helper_package_directory() -> Path:

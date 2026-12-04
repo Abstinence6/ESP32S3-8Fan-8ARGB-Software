@@ -141,6 +141,33 @@ def run_agent() -> int:
     client_was_connected = False
     next_temps = 0.0
     rgb_stream = AdaptiveRgbStream()
+    released_for_flash = False
+
+    def release_com_for_flash() -> None:
+        nonlocal output, tx, released_for_flash, temp_future, app_scan_future
+        nonlocal next_connect, next_temps, app_next_scan
+        if output is not None:
+            try:
+                output.close()
+            except OSError as exc:
+                log.warning("Unable to release %s for firmware update: %s", port_name, exc)
+                raise
+        # This runs on the serial polling thread. Do not acknowledge until the
+        # physical handle is closed and there is no path left to write to it.
+        output = None
+        if tx is not None:
+            tx.clear()
+        tx = None
+        if temp_future is not None:
+            temp_future.cancel()
+            temp_future = None
+        if app_scan_future is not None:
+            app_scan_future.cancel()
+            app_scan_future = None
+        next_connect = next_temps = app_next_scan = 0.0
+        released_for_flash = True
+        log.info("Released %s for firmware update", port_name)
+
     try:
         while True:
             now = time.monotonic()
@@ -159,7 +186,9 @@ def run_agent() -> int:
                 sacn_last_error = listener.error
                 if sacn_last_error:
                     log.warning("E1.31 waiting for UDP port; retrying: %s", sacn_last_error)
-            if output is None and now >= next_connect:
+            if released_for_flash and not owner.flash_leased:
+                released_for_flash = False
+            if output is None and not released_for_flash and now >= next_connect:
                 next_connect = now + 5.0
                 if port_name:
                     try:
@@ -180,7 +209,7 @@ def run_agent() -> int:
                     except (serial.SerialException, OSError) as exc:
                         output = None
                         log.warning("Unable to connect %s: %s", port_name, exc)
-            owner.poll(tx if tx is not None else output)
+            owner.poll(tx if tx is not None else output, release_for_flash=release_com_for_flash)
             if owner.has_client != client_was_connected:
                 rgb_stream.reset() # never replay stale RGB across GUI handoff
                 if tx is not None:
@@ -364,6 +393,8 @@ def run_agent() -> int:
                 # Drop unattended frames while no COM port is available.
                 listener.read_latest()
                 rgb_stream.reset()
+                if released_for_flash and audio_capture.running:
+                    audio_capture.stop()
             time.sleep(0.02)
     except KeyboardInterrupt:
         return 0

@@ -36,6 +36,9 @@ an **Interactive current-user** task with \`RunLevel Highest\` at logon.
 No passwords, SYSTEM task, UAC bypass or registry autorun hacks are used.
 The **Вимкнути автозапуск** button removes just this named task, again via
 UAC. Installation/removal status must be **rechecked**, not assumed.
+GUI autostart uses `--start-in-tray` and opens a window if the tray is
+unavailable. Re-enable GUI autostart to update an existing GUI task. Normal
+launches open the window; the headless agent never creates a tray icon.
 
 Keep the EXE at a trusted, stable location with appropriate file write
 permissions; running a replaceable binary elevated on every logon is risky.
