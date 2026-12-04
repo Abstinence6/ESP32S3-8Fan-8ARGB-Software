@@ -101,12 +101,15 @@ class SerialFlashHandoffTests(unittest.TestCase):
         self.release.assert_not_called()
 
     def test_direct_usb_can_proceed_without_agent_but_proxy_must_not(self):
-        with socket.socket() as unused:
-            unused.bind((serial_owner.HOST, 0))
-            endpoint = unused.getsockname()[1]
-            self.assertIsNone(serial_owner.SerialFlashLease.acquire("COM7", required=False, port=endpoint))
+        with patch.object(socket, "create_connection", side_effect=ConnectionRefusedError):
+            self.assertIsNone(serial_owner.SerialFlashLease.acquire("COM7", required=False, port=self.endpoint))
             with self.assertRaises(ConnectionError):
-                serial_owner.SerialFlashLease.acquire("COM7", required=True, port=endpoint)
+                serial_owner.SerialFlashLease.acquire("COM7", required=True, port=self.endpoint)
+
+    def test_connect_timeout_does_not_authorize_direct_flash(self):
+        with patch.object(socket, "create_connection", side_effect=TimeoutError):
+            with self.assertRaises(TimeoutError):
+                serial_owner.SerialFlashLease.acquire("COM7", required=False, port=self.endpoint)
 
     def test_direct_usb_does_not_bypass_refused_release_from_running_agent(self):
         self.release.side_effect = OSError("close failed")
