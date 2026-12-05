@@ -66,14 +66,20 @@ class SerialFlashHandoffTests(unittest.TestCase):
         self.assertFalse(self.thread.is_alive())
         self.assertTrue(self.owner.flash_leased)
         # The listener stays open and TCP connects, but no handshake is serviced.
+        port = SimpleNamespace(device="COM7", vid=0x303a, pid=0x1001, serial_number="ESP")
+        recovery = main.PortRecovery()
+        self.assertTrue(recovery.remember([port], "COM7"))
         controller = SimpleNamespace(
             dashboard=SimpleNamespace(maintenance_panel=SimpleNamespace(usb_flash_active=False)),
-            _lan_request=None, port=None,
+            _lan_request=None, port=None, recovery=recovery,
+            _usb_ports=lambda: [port],
+            _wait_for_usb=Mock(),
         )
         with patch.object(main, "SerialProxyClient", partial(main.SerialProxyClient, port=self.endpoint)), \
                 patch.object(main.serial, "Serial") as physical:
             self.assertFalse(gui.connect_to_port(controller, "COM7", quiet=True))
             physical.assert_not_called()
+        controller._wait_for_usb.assert_called_once_with("COM7", "агент не підтвердив доступ до COM", leased=False)
         self.assertTrue(self.owner.flash_leased)
 
     def test_proxy_gets_explicit_nonownership_for_different_com(self):
@@ -180,6 +186,8 @@ class DesktopFlashHandoffTests(unittest.TestCase):
         self.controller = SimpleNamespace(
             port=self.port, port_box=Mock(), settings=Mock(), log=Mock(), send=Mock(return_value=True),
             connect_to_port=Mock(return_value=True),
+            recovery=SimpleNamespace(identity=object()),
+            resolve_usb_restore_port=Mock(return_value="COM7"),
             dashboard=SimpleNamespace(current_pc_state="off", pc_state_updated_at=time.monotonic()),
         )
         self.controller.port_box.currentData.return_value = "COM99"
@@ -288,6 +296,26 @@ class DesktopFlashHandoffTests(unittest.TestCase):
             self.assertIn("Файл прошивки змінився", self.panel.status.text())
         acquire.assert_not_called()
         self.controller.disconnect.assert_not_called()
+
+    def test_restore_rebinds_version_confirmation_to_renumbered_com(self):
+        self.controller.port = None
+        identity = self.panel._usb_restore_identity = self.controller.recovery.identity
+        self.controller.resolve_usb_restore_port.return_value = "COM9"
+        self.panel._usb_version_check = self.ui.VersionCheck("v1.0.46", "COM7", "aabbccddeeff")
+        target = self.panel._usb_restore_target = ("COM7", "written")
+        with patch.object(self.panel, "_wait_for_version") as wait:
+            self.panel._restore_usb_connection(target)
+        self.controller.resolve_usb_restore_port.assert_called_once_with(identity)
+        self.controller.connect_to_port.assert_called_once_with("COM9", quiet=True)
+        self.assertEqual(wait.call_args.args[0].com, "COM9")
+        self.assertEqual(wait.call_args.args[0].identifier, "aabbccddeeff")
+
+    def test_restore_never_opens_unresolved_old_com(self):
+        self.controller.port = None
+        self.controller.resolve_usb_restore_port.return_value = None
+        target = self.panel._usb_restore_target = ("COM7", "written")
+        self.panel._restore_usb_connection(target, attempts=1)
+        self.controller.connect_to_port.assert_not_called()
 
     def test_retry_reconnects_same_port_when_it_reappears(self):
         self.controller.port = None

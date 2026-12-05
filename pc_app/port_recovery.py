@@ -93,34 +93,40 @@ class PortIdentity:
             getattr(port, "serial_number", None) or None,
         )
 
+    @classmethod
+    def for_device(cls, ports, device: str) -> PortIdentity | None:
+        seen = [cls.from_port(p) for p in ports]
+        selected = [p for p in seen if p.device == device]
+        if len(selected) != 1:
+            return None
+        identity = selected[0]
+        return identity if sum(identity.matches(p) for p in seen) == 1 else None
+
+    def matches(self, current: PortIdentity) -> bool:
+        if self.vid is None or self.pid is None or (self.vid, self.pid) != (current.vid, current.pid):
+            return False
+        if self.serial_number:
+            return current.serial_number == self.serial_number
+        return current.device == self.device and not current.serial_number
+
 
 class PortRecovery:
     def __init__(self):
         self.identity: PortIdentity | None = None
 
     def remember(self, ports, device: str) -> bool:
-        matches = [PortIdentity.from_port(p) for p in ports if p.device == device]
-        if len(matches) != 1:
+        identity = PortIdentity.for_device(ports, device)
+        if identity is None:
             return False
-        self.identity = matches[0]
+        self.identity = identity
         return True
 
     def find(self, ports) -> str | None:
         original = self.identity
         if original is None:
             return None
-        seen = [PortIdentity.from_port(p) for p in ports]
-        if original.serial_number and original.vid is not None and original.pid is not None:
-            found = [
-                p for p in seen if p.serial_number == original.serial_number and
-                p.vid == original.vid and p.pid == original.pid
-            ]
-        else:
-            found = [
-                p for p in seen if p.device == original.device and
-                p.vid == original.vid and p.pid == original.pid
-            ]
-        return found[0].device if len(found) == 1 else None
+        found = [p.device for p in ports if original.matches(PortIdentity.from_port(p))]
+        return found[0] if len(found) == 1 else None
 
 
 class SerialHeartbeat:

@@ -25,6 +25,40 @@ class NetworkDiagnosticsTests(unittest.TestCase):
         self.assertIn("останні", diag.wifi_summary(now=22))
         self.assertNotIn("Wi-Fi відключено", diag.events[-1].message)
 
+    def test_reopening_transport_does_not_advance_last_response(self):
+        diag = NetworkDiagnostics()
+        diag.attach("USB", now=1)
+        diag.protocol_reply(now=2)
+        stamp = diag.last_reply_at
+        diag.transport_lost(now=3)
+        diag.attach("USB", now=4)
+        self.assertEqual(diag.protocol_state, "pending")
+        self.assertEqual(diag.last_reply_at, stamp)
+        self.assertIn("остання відповідь", diag.protocol_summary(now=5))
+
+    def test_pong_does_not_extend_fan_telemetry_freshness(self):
+        diag = NetworkDiagnostics()
+        diag.attach("USB", now=1)
+        diag.protocol_reply(now=2, fan_telemetry=True)
+        self.assertIn("Свіжа", diag.telemetry_summary(now=3))
+        diag.protocol_reply(now=20)
+        self.assertIn("відповідає", diag.protocol_summary(now=20))
+        self.assertIn("Застаріла", diag.telemetry_summary(now=20))
+        diag.transport_lost(now=21)
+        self.assertIn("Застаріла", diag.telemetry_summary(now=21))
+        diag.attach("USB", now=22)
+        self.assertIn("Ще не отримано", diag.telemetry_summary(now=22))
+
+    def test_stale_wifi_does_not_display_live_radio_metrics(self):
+        diag = NetworkDiagnostics()
+        diag.attach("USB", now=10)
+        diag.observe_wifi(wifi(), now=11)
+        self.assertIn("-62 dBm", diag.wifi_summary(now=12))
+        self.assertIn("робота 10 с", diag.controller_summary(now=12))
+        self.assertNotIn("-62 dBm", diag.wifi_summary(now=30))
+        self.assertIn("Застарілі", diag.wifi_summary(now=30))
+        self.assertNotIn("робота 10 с", diag.controller_summary(now=30))
+
     def test_legacy_readback_has_unknown_counters_not_fabricated_zero(self):
         diag = NetworkDiagnostics()
         diag.observe_wifi("WIFI_CONFIG ENABLED=1 CONNECTED=0 SSID_HEX=54657374 "

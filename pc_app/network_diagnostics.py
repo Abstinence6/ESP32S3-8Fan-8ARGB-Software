@@ -7,6 +7,8 @@ from datetime import datetime
 import re
 import time
 
+WIFI_OBSERVATION_TTL = 15.0  # Wi-Fi readback is polled every 5 s.
+
 
 def device_id(value):
     return value.lower() if isinstance(value, str) and re.fullmatch(r"[0-9a-fA-F]{12}", value) else None
@@ -44,13 +46,18 @@ class ConnectionEvent:
 
 
 class NetworkDiagnostics:
-    def __init__(self, *, limit=200):
+    def __init__(self, *, limit=200, reply_ttl=18.0, fan_ttl=15.0):
         self.events = deque(maxlen=limit)
         self.revision = 0
         self.transport_kind = "—"
         self.transport_state = "disconnected"
+        self.transport_detail = ""
         self.protocol_state = "unknown"
-        self.last_reply_at = None
+        self.last_reply_at: float | None = None
+        self.last_reply_time = ""
+        self.last_fan_status_at: float | None = None
+        self.reply_ttl = reply_ttl
+        self.fan_ttl = fan_ttl
         self.wifi: WifiObservation | None = None
         self._previous_wifi: WifiObservation | None = None
 
@@ -65,14 +72,16 @@ class NetworkDiagnostics:
     def connecting(self, kind="LAN"):
         self.transport_kind = kind
         self.transport_state = "connecting"
+        self.transport_detail = ""
         self.protocol_state = "pending"
         self._event("З'єднання", f"{kind}: підключення")
 
     def attach(self, kind, *, now=None):
         self.transport_kind = kind
         self.transport_state = "connected"
+        self.transport_detail = ""
         self.protocol_state = "pending"
-        self.last_reply_at = None
+        self.last_fan_status_at = None
         if self.wifi is not None:
             self._previous_wifi = self.wifi
         self.wifi = None
@@ -80,17 +89,62 @@ class NetworkDiagnostics:
 
     def transport_lost(self, detail="Канал закрито", *, now=None, manual=False):
         self.transport_state = "disconnected"
+        self.transport_detail = ""
         if self.protocol_state != "unresponsive":
             self.protocol_state = "unknown"
         # Do not erase last observed Wi-Fi state: its age is shown explicitly.
         self._event("З'єднання", f"{self.transport_kind}: " +
                     ("відключено користувачем" if manual else str(detail)))
 
-    def protocol_reply(self, *, now=None):
+    def wait_for_usb(self, port, detail, *, leased=False):
+        self.transport_kind = f"USB {port}"
+        self.transport_state = "leased" if leased else "waiting"
+        self.transport_detail = detail
+        self.protocol_state = "unknown"
+        self._event("З'єднання", self.transport_summary())
+
+    def transport_summary(self):
+        status = self.transport_detail or {
+            "connected": "відкрито", "connecting": "підключення…", "disconnected": "закрито",
+            "waiting": "очікуємо USB", "leased": "зарезервовано USB-оновленням",
+        }[self.transport_state]
+        return f"{self.transport_kind} · {status}"
+
+    def protocol_reply(self, *, now=None, fan_telemetry=False):
         self.last_reply_at = time.monotonic() if now is None else now
+        self.last_reply_time = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
+        if fan_telemetry:
+            self.last_fan_status_at = self.last_reply_at
         if self.protocol_state != "ok":
             self._event("Протокол", "ESP32 відповідає")
         self.protocol_state = "ok"
+
+    def responding(self, *, now=None):
+        now = time.monotonic() if now is None else now
+        return (self.transport_state == "connected" and self.protocol_state == "ok"
+                and self.last_reply_at is not None and now - self.last_reply_at <= self.reply_ttl)
+
+    def protocol_summary(self, *, now=None):
+        now = time.monotonic() if now is None else now
+        text = {
+            "ok": "ESP32 відповідає" if self.responding(now=now) else "Немає свіжої відповіді ESP32",
+            "pending": "Очікуємо відповідь ESP32",
+            "unresponsive": "Відповідь не підтверджено",
+            "unknown": "Поточний стан невідомий",
+        }[self.protocol_state]
+        if self.last_reply_at is None:
+            return text
+        age = max(0, now - self.last_reply_at)
+        session = " (попередній сеанс)" if self.protocol_state == "pending" else ""
+        return f"{text} · остання відповідь{session}: {self.last_reply_time} ({age:.0f} с тому)"
+
+    def telemetry_summary(self, *, now=None):
+        if self.last_fan_status_at is None:
+            return "Ще не отримано даних FAN"
+        now = time.monotonic() if now is None else now
+        age = max(0, now - self.last_fan_status_at)
+        fresh = self.transport_state == "connected" and age <= self.fan_ttl
+        return f"{'Свіжа' if fresh else 'Застаріла'} · останні дані FAN {age:.0f} с тому"
 
     def protocol_timeout(self, *, now=None):
         self.protocol_state = "unresponsive"
@@ -167,20 +221,26 @@ class NetworkDiagnostics:
         }.get(self.wifi.state, "Підключено" if self.wifi.connected else "Немає підключення")
 
     def wifi_summary(self, *, now=None):
-        if self.wifi is None:
-            return "Невідомо · очікуємо WIFI CONFIG? від ESP32"
         age = self.wifi_age(now=now)
+        if age is None or self.wifi is None:
+            return "Невідомо · очікуємо WIFI CONFIG? від ESP32"
         text = self._wifi_state_text()
-        if self.wifi.rssi is not None:
-            text += f" · {self.wifi.rssi} dBm"
-        if self.wifi.channel is not None:
-            text += f" · канал {self.wifi.channel}"
+        if self.transport_state != "connected" or age > WIFI_OBSERVATION_TTL:
+            text = f"Застарілі дані · останній стан: {text}"
+        else:
+            if self.wifi.rssi is not None:
+                text += f" · {self.wifi.rssi} dBm"
+            if self.wifi.channel is not None:
+                text += f" · канал {self.wifi.channel}"
         return text + f" · останні дані {age:.0f} с тому"
 
-    def controller_summary(self):
+    def controller_summary(self, *, now=None):
         data = self.wifi
-        if data is None:
+        age = self.wifi_age(now=now)
+        if age is None or data is None:
             return "Розширені дані ще не отримано"
+        if self.transport_state != "connected" or age > WIFI_OBSERVATION_TTL:
+            return "Розширені дані застаріли"
         values = []
         if data.device_id:
             values.append("ID " + data.device_id)

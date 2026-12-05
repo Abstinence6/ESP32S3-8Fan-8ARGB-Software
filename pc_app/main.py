@@ -49,7 +49,7 @@ from lan_control_ui import LanDialog
 from serial_tx import SerialTransmitter
 from rgb_stream import AdaptiveRgbStream
 from openrgb_native import OpenRGBNativeServer, PORT as OPENRGB_PORT
-from port_recovery import (PortRecovery, SerialHeartbeat, LanIdentity, LAST_CONNECTION_KEY,
+from port_recovery import (PortIdentity, PortRecovery, SerialHeartbeat, LanIdentity, LAST_CONNECTION_KEY,
                            AUTO_CONNECT_KEY, auto_connect_enabled,
                            encode_last_connection, decode_last_connection)
 from profiles import PRESETS
@@ -61,7 +61,7 @@ from config_presets import (RGB_SCENES, FAN_CURVES, commands as preset_commands,
                             create_configuration, from_json as parse_configuration,
                             to_json as serialize_configuration, openrgb_e131_manifest)
 from ui_dashboard_model import make_scene_commands
-from ui_dashboard import DashboardShell
+from ui_dashboard import DashboardShell, FAN_TELEMETRY_TTL
 from smart_control import SafeTemperatureFilter, AutoProfileSelector
 from tray_monitor import FaultNotificationGate
 from tach_health import TachHealthMonitor, dump_references
@@ -101,8 +101,10 @@ class FanArgbWindow(QMainWindow):
         self.port: Optional[serial.Serial | SerialProxyClient] = None
         self.tx: SerialTransmitter | None = None
         self.recovery = PortRecovery()
+        self._pending_usb_identity: PortIdentity | None = None
         self.heartbeat = SerialHeartbeat(timeout_seconds=18.0)
-        self.network_diagnostics = NetworkDiagnostics()
+        self.network_diagnostics = NetworkDiagnostics(reply_ttl=self.heartbeat.timeout_seconds,
+                                                      fan_ttl=FAN_TELEMETRY_TTL)
         self._reconnect_armed = False
         self._auto_connect_enabled = auto_connect_enabled(self.settings.value(AUTO_CONNECT_KEY, True))
         self._lan_target = None
@@ -205,6 +207,7 @@ class FanArgbWindow(QMainWindow):
         self.rgb_stream = AdaptiveRgbStream()
         self.sacn_forwarded = 0
         self._build_ui()
+        self.dashboard._telemetry_timer.timeout.connect(self._expire_fan_statuses)
         panel=self.dashboard.case_layout
         self.metadata_sync=MetadataSync(self.send,self.settings,self._apply_portable_metadata,self._metadata_status,
                                         can_refresh=self._metadata_can_refresh)
@@ -744,10 +747,17 @@ class FanArgbWindow(QMainWindow):
             "ESP відключено · автоматичне охолодження переходить у fail-safe без телеметрії"
         )
 
-    def refresh_ports(self) -> None:
+    def _usb_ports(self):
+        try:
+            return list(list_ports.comports())
+        except OSError as exc:
+            self.log(f"USB: не вдалося оновити список COM-портів: {exc}")
+            return []
+
+    def refresh_ports(self, *, ports=None) -> None:
         selected = self.port_box.currentData() or self.settings.value("port", "")
         self.port_box.clear()
-        for port in list_ports.comports():
+        for port in self._usb_ports() if ports is None else ports:
             self.port_box.addItem(f"{port.device} ({port.description})", port.device)
         self.port_box.addItem("LAN / Wi-Fi…", "LAN")
         for index in range(self.port_box.count()):
@@ -768,6 +778,11 @@ class FanArgbWindow(QMainWindow):
             return
         self.connect_to_port(str(port_name))
 
+    def resolve_usb_restore_port(self, identity) -> str | None:
+        if identity is None or self.recovery.identity != identity:
+            return None
+        return self.recovery.find(self._usb_ports())
+
     def connect_to_port(self, port_name: str, quiet: bool = False) -> bool:
         if self.dashboard.maintenance_panel.usb_flash_active:
             return False
@@ -775,40 +790,84 @@ class FanArgbWindow(QMainWindow):
             self.disconnect(manual=True)
         if self.port:
             return True
+        self._lan_target = None
+        self._lan_identity = None
+        self._lan_hardware_target = None
+        if not quiet:
+            self._reconnect_armed = False
+            self.recovery.identity = None
+        ports = self._usb_ports()
+        if quiet:
+            target = self.recovery.find(ports)
+            # Both startup and post-flash recovery resolve the current COM first.
+            if target != port_name:
+                detail = ("очікуємо відомий USB-пристрій" if self.recovery.identity is not None
+                          else "USB-ідентичність невідома; вибери порт вручну")
+                self._wait_for_usb(port_name, detail)
+                return False
+        candidate = PortIdentity.for_device(ports, port_name)
+        if quiet and candidate is None:
+            self._wait_for_usb(port_name, "очікуємо однозначний USB-ідентифікатор")
+            return False
+
+        def same_usb_port():
+            if candidate is None:
+                return True  # explicit COM without USB metadata
+            return PortIdentity.for_device(self._usb_ports(), port_name) == candidate
+
         try:
-            self._lan_target = None
-            self._lan_identity = None
-            self._lan_hardware_target = None
-            if not quiet:
-                self._reconnect_armed = False
-                self.recovery.identity = None
             try:
-                self.port = SerialProxyClient(port_name)
+                transport = SerialProxyClient(port_name)
                 using_agent = True
             except SerialPortLeasedError as exc:
+                # An inconclusive handshake also fails closed, but only an
+                # explicit BUSY reply proves a firmware-update lease.
+                leased = exc.__cause__ is None
+                detail = "зайнято оновленням прошивки" if leased else "агент не підтвердив доступ до COM"
+                self._wait_for_usb(port_name, detail, leased=leased)
                 if not quiet:
                     QMessageBox.warning(self, "Serial", str(exc))
                 return False
             except (ConnectionRefusedError, SerialPortUnownedError):
-                self.port = serial.Serial(
+                # The loopback handshake (including delayed Winsock refusal)
+                # may outlive a USB re-enumeration. Never open a recycled COM.
+                if not same_usb_port():
+                    self._wait_for_usb(port_name, "очікуємо відомий USB-пристрій")
+                    return False
+                transport = serial.Serial(
                     port_name, SERIAL_BAUD, timeout=0, write_timeout=0.3
                 )
                 using_agent = False
-            return self._attach_port(port_name,using_agent,quiet=quiet)
+            if not same_usb_port():
+                transport.close()
+                self._wait_for_usb(port_name, "очікуємо відомий USB-пристрій")
+                return False
         except (serial.SerialException, OSError) as exc:
             self.port = None
             self.tx = None
+            self._wait_for_usb(port_name, "не вдалося підтвердити доступ до COM")
             if quiet:
                 self.log(f"Перепідключення ESP не вдалося: {exc}")
             else:
                 QMessageBox.warning(self, "Serial", str(exc))
             return False
+        self.port = transport
+        self.refresh_ports(ports=ports)
+        self._pending_usb_identity = candidate
+        return self._attach_port(port_name, using_agent, quiet=quiet)
+
+    def _wait_for_usb(self, port_name, detail, *, leased=False):
+        self.network_diagnostics.wait_for_usb(port_name, detail, leased=leased)
+        self.statusBar().showMessage(self.network_diagnostics.transport_summary())
+        self._update_tray_tooltip()
 
     def _attach_port(self,port_name,using_agent=False,*,quiet=False,lan=False):
         # A new controller session must supply its own LED geometry before
         # foreground RGB can take the agent's UDP receiver.
         self.sacn.stop()
-        self.network_diagnostics.attach("LAN / TCP" if lan else "USB через агента" if using_agent else "USB")
+        self.network_diagnostics.attach(
+            port_name if lan else f"USB {port_name}" + (" через агента" if using_agent else ""))
+        self.fan_status.clear()
         self._lan_version_identity = None
         self.tx = SerialTransmitter(self.port)
         self.rgb_stream.reset()
@@ -826,7 +885,6 @@ class FanArgbWindow(QMainWindow):
         index = self.port_box.findData("LAN" if lan else port_name)
         if index >= 0:
             self.port_box.setCurrentIndex(index)
-        if not lan:self.settings.setValue("port", port_name)
         self._connection_unconfirmed = True
         self._version_received = False
         self._local_sensor_capability = False
@@ -834,14 +892,12 @@ class FanArgbWindow(QMainWindow):
         self.dashboard.set_connected(True, port_name)
         self.dashboard.diagnostics.reset_session()
         self.statusBar().showMessage(f"{port_name} відкрито; очікуємо відповідь ESP32")
+        self._update_tray_tooltip()
         self.log(
-            f"Підключено до {port_name} "
+            f"Канал {port_name} відкрито; відповідь ESP32 ще не підтверджено "
             f"({'LAN без ключа' if lan else 'через агента' if using_agent else 'COM напряму'})"
         )
-        if not lan:
-            # Reconnect selected the known physical identity; update its COM path.
-            self.recovery.remember(list_ports.comports(), port_name)
-        self._reconnect_armed = self._auto_connect_enabled
+        self._reconnect_armed = self._auto_connect_enabled and (lan or self.recovery.identity is not None)
         self._update_auto_connect_hint()
         current_port = self.port
         QTimer.singleShot(300 if lan else 2200, self,
@@ -956,6 +1012,9 @@ class FanArgbWindow(QMainWindow):
             self._reconnect_armed = False
             if self._lan_request is not None and self._lan_request[1]:
                 self.disconnect(manual=True)
+            elif self.network_diagnostics.transport_state == "waiting":
+                self.network_diagnostics.transport_lost(manual=True)
+                self.statusBar().showMessage(self.network_diagnostics.transport_summary())
         self._update_auto_connect_hint()
         self.dashboard._refresh_connection_text()
 
@@ -1004,7 +1063,12 @@ class FanArgbWindow(QMainWindow):
                 else:
                     value = encode_last_connection(ip=self._lan_target[0])
             else:
-                value = encode_last_connection(identity=self.recovery.identity)
+                identity = self._pending_usb_identity or self.recovery.identity
+                value = encode_last_connection(identity=identity)
+                self.recovery.identity = identity
+                self._pending_usb_identity = None
+                self._reconnect_armed = self._auto_connect_enabled
+                self.settings.setValue("port", identity.device)
         except ValueError:
             # An unknown USB device is never guessed on the next launch.
             self.settings.remove(LAST_CONNECTION_KEY)
@@ -1026,11 +1090,14 @@ class FanArgbWindow(QMainWindow):
         if self._lan_target:
             self.connect_to_lan(*self._lan_target,quiet=True)
             return
-        ports = list(list_ports.comports())
+        identity = self.recovery.identity
+        if identity is None:
+            return
+        ports = self._usb_ports()
         target = self.recovery.find(ports)
         if not target:
+            self._wait_for_usb(identity.device, "очікуємо відомий USB-пристрій")
             return
-        self.refresh_ports()
         self.connect_to_port(target, quiet=True)
 
     def read_device_state(self) -> None:
@@ -1073,6 +1140,7 @@ class FanArgbWindow(QMainWindow):
                 self.send("VERSION?")
             # PONG alone cannot prove the eight fan statuses are still current.
             self.send("STATUS")
+            self.dashboard.diagnostics.readback.poll()
             # Profile capture owns explicit configuration queries; heartbeat
             # and live temperature telemetry continue independently.
             if getattr(getattr(self.dashboard,"profile_operation",None),"busy",False):return
@@ -1114,6 +1182,8 @@ class FanArgbWindow(QMainWindow):
         # Release UDP before the lease, while preserving the user's preference.
         # The headless agent can resume RGB even if this GUI remains open.
         self.sacn.stop()
+        flash_port = (getattr(self.port, "port", None)
+                      if self.dashboard.maintenance_panel.usb_flash_active else None)
         if isinstance(error, LanProtocolError):
             self.network_diagnostics.protocol_error()
         self.network_diagnostics.transport_lost(
@@ -1130,6 +1200,7 @@ class FanArgbWindow(QMainWindow):
         self.audio_capture.stop()
         self.audio_supported = False
         self._connection_unconfirmed = False
+        self._pending_usb_identity = None
         self._version_received = False
         self._local_sensor_capability = False
         if manual:
@@ -1147,6 +1218,8 @@ class FanArgbWindow(QMainWindow):
         self.rgb_stream.reset()
         self.tx = None
         self.port = None
+        self.fan_status.clear()
+        self.dashboard.device_settings.fan_groups.refresh_telemetry(force=True)
         operation=getattr(self.dashboard,"profile_operation",None)
         if operation is not None:operation.disconnected()
         self.heartbeat.reset()
@@ -1187,8 +1260,11 @@ class FanArgbWindow(QMainWindow):
         self.dashboard.maintenance_panel.clear_device()
         self.fault_gate.reset()
         self.tach_monitor.reset()
-        self._update_tray_tooltip()
-        self.statusBar().showMessage("ESP32 відключено · контролер застосовує власну політику охолодження")
+        if flash_port:
+            self._wait_for_usb(flash_port, "зарезервовано USB-оновленням", leased=True)
+        else:
+            self._update_tray_tooltip()
+            self.statusBar().showMessage("ESP32 відключено · контролер застосовує власну політику охолодження")
         self.log("ESP відключено")
         self._update_auto_connect_hint()
 
@@ -1274,10 +1350,21 @@ class FanArgbWindow(QMainWindow):
         raw = self.raw_input.text().strip()
         if not raw:
             return
-        if raw.split()[0].upper() == "HEALTH":
+        words = raw.split()
+        if words[0].upper() == "HEALTH":
             sent = self.dashboard.diagnostics.request_health(raw)
             if not sent:
                 self.log("HEALTH не надіслано: перевір команду, підключення або дочекайся відповіді ESP32.")
+        elif words[0].upper() == "READBACK":
+            readback = self.dashboard.diagnostics.readback
+            if len(words) == 1:
+                sent = readback.request()
+            elif len(words) == 2 and len(words[1]) == 1 and "1" <= words[1] <= "8":
+                sent = readback.request(int(words[1]))
+            else:
+                sent = False
+            if not sent:
+                self.log("READBACK не надіслано: перевір канал, підтримку прошивки або стан діагностики.")
         else:
             sent = self.send(raw)
         if sent:
@@ -1312,6 +1399,9 @@ class FanArgbWindow(QMainWindow):
             return
         if self.network_diagnostics.observe_wifi(line):
             observation = self.network_diagnostics.wifi
+            if self.port:
+                self.network_diagnostics.protocol_reply()
+                self.dashboard.note_esp_response()
             version_identity = self._lan_version_identity
             if (self.port and getattr(self.port, "is_lan", False) and version_identity and
                     observation.device_id == version_identity[0] and self._lan_target):
@@ -1324,12 +1414,13 @@ class FanArgbWindow(QMainWindow):
         operation=getattr(self.dashboard,"profile_operation",None)
         if operation is not None:operation.observe(line)
         self.dashboard.device_settings.observe_power_line(line)
-        if line.startswith("PONG ") and line[5:].isdigit():
+        if line.startswith("PONG ") and line[5:].isascii() and line[5:].isdigit():
             self.network_diagnostics.protocol_reply()
             if self.heartbeat.pending_since is not None:
                 self._remember_confirmed_connection()
             self.heartbeat.pong()
             self.dashboard.note_esp_response()
+            self._update_tray_tooltip()
             return
         if self.pid_tune_dialog is not None and self.pid_tune_dialog.handle_line(line):
             return
@@ -1385,6 +1476,8 @@ class FanArgbWindow(QMainWindow):
             return
         status = parse_status(line)
         if status:
+            self.network_diagnostics.protocol_reply(fan_telemetry=True)
+            self.dashboard.note_esp_response()
             self._remember_confirmed_connection()
             self.fan_status[status.channel] = status
             self.dashboard.device_settings.update_output_status(status)
@@ -1424,13 +1517,15 @@ class FanArgbWindow(QMainWindow):
             fields = dict(x.split("=", 1) for x in line.split() if "=" in x)
             try:
                 version = int(fields["VERSION"])
-                if version > 0:
-                    self.network_diagnostics.protocol_reply()
-                    identifier = device_id(fields.get("DEVICE_ID"))
-                    if identifier and fields.get("TARGET") in LAN_TARGETS and fields.get("LAN_API") == "2":
-                        self._lan_version_identity = (identifier, fields["TARGET"])
-                    self._version_received = True
-                    self._remember_confirmed_connection()
+                if version <= 0:
+                    return
+                self.network_diagnostics.protocol_reply()
+                identifier = device_id(fields.get("DEVICE_ID"))
+                if identifier and fields.get("TARGET") in LAN_TARGETS and fields.get("LAN_API") == "2":
+                    self._lan_version_identity = (identifier, fields["TARGET"])
+                self._version_received = True
+                self._remember_confirmed_connection()
+                self.dashboard.diagnostics.readback.set_version(fields.get("READBACK"))
                 self.dashboard.device_settings.gpio_dialog.set_pc_pin_info(fields)
                 if features.PC_POWER and fields.get("PC_POWER") == "0":
                     self.dashboard.update_pc_state("disabled BUSY=0")
@@ -1868,15 +1963,34 @@ class FanArgbWindow(QMainWindow):
     def _update_tray_tooltip(self) -> None:
         if self.tray_icon is None:
             return
-        connected = "підключено" if self.port else "відключено"
+        model = self.network_diagnostics
+        if model.responding():
+            connected = "відповідає"
+        else:
+            connected = {
+                "connected": "відкрито, без свіжої відповіді", "connecting": "підключення…",
+                "waiting": "очікуємо USB", "leased": "USB зайнято оновленням",
+                "disconnected": "відключено",
+            }[model.transport_state]
         recent = len(self.temperatures)
-        problems = sum(1 for ch, fan in self.fan_status.items()
-                       if self.dashboard.is_channel_installed(ch) and (fan.fault or not fan.fresh))
+        fans = [fan for ch, fan in self.fan_status.items() if self.dashboard.is_channel_installed(ch)]
+        fan_summary = (f"FAN: {len(fans)} з даними, {sum(fan.fault or not fan.fresh for fan in fans)} проблемні"
+                       if fans else "FAN: немає свіжих даних")
         self.tray_icon.setToolTip(
             f"FanARGB · ESP {connected}\n"
             f"Температурних датчиків: {recent}\n"
-            f"Проблемні вентилятори: {problems}"
+            f"{fan_summary}"
         )
+
+    def _expire_fan_statuses(self) -> None:
+        self.dashboard.diagnostics.readback.refresh()
+        now = time.monotonic()
+        expired = [ch for ch in self.fan_status if self.dashboard._fan_telemetry_stale(ch, now)]
+        for ch in expired:
+            del self.fan_status[ch]
+        if expired:
+            self.dashboard.device_settings.fan_groups.refresh_telemetry(force=True)
+        self._update_tray_tooltip()
 
     def _disable_auto_for_manual_change(self) -> None:
         """Manual fan-curve edits take precedence over future auto profiles."""

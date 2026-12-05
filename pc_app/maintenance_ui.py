@@ -1,11 +1,13 @@
 """Maintenance UI: portable settings backup and guarded firmware upgrade."""
 from __future__ import annotations
+from dataclasses import dataclass, replace
 import os
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any
 
-from PySide6.QtCore import QThread, Signal, QTimer
+from PySide6.QtCore import QThread, Signal, QTimer, Qt
 from PySide6.QtWidgets import (
     QFileDialog, QGroupBox, QHBoxLayout, QLabel,
     QMessageBox, QProgressBar, QPushButton, QVBoxLayout, QSizePolicy, QWidget, QMenu,
@@ -15,6 +17,7 @@ try:
     from .config_backup import to_json, from_json, restore_settings
     from .firmware_update import inspect_flash_image, flash_firmware, flash_preflight
     from .serial_owner import SerialProxyClient
+    from .network_diagnostics import device_id
     from .github_update_ui import GitHubUpdatePanel, LatestApplicationWorker
     from .lan_ota_ui import OtaDialog
     from .github_updates import FIRMWARE_TARGET, stable_version, update_status
@@ -25,6 +28,7 @@ except ImportError:
     from config_backup import to_json, from_json, restore_settings
     from firmware_update import inspect_flash_image, flash_firmware, flash_preflight
     from serial_owner import SerialProxyClient
+    from network_diagnostics import device_id
     from github_update_ui import GitHubUpdatePanel, LatestApplicationWorker
     from lan_ota_ui import OtaDialog
     from github_updates import FIRMWARE_TARGET, stable_version, update_status
@@ -33,8 +37,18 @@ except ImportError:
 
 
 
+@dataclass(frozen=True)
+class VersionCheck:
+    expected: str | None
+    com: str | None
+    identifier: str | None
+    ip: str | None = None
+    previous_connection: object | None = None
+
+
 class FlashWorker(QThread):
     outcome = Signal(bool, str)
+    phase = Signal(str)
 
     def __init__(self, port: str, firmware_path: str, image_sha256: str, parent=None, *,
                  active_offset=None, agent_required=None):
@@ -45,14 +59,22 @@ class FlashWorker(QThread):
         self.active_offset=active_offset
         self.agent_required = agent_required
         self.result: tuple[bool, str] | None = None
+        self.last_phase = ""
+        self.last_detail = ""
+
+    def _on_phase(self, phase: str, detail: str) -> None:
+        self.last_phase = phase
+        self.last_detail = detail
+        self.phase.emit(detail)
 
     def run(self) -> None:
         try:
             flash_firmware(self.port, self.firmware_path, self.image_sha256,
-                           active_offset=self.active_offset, agent_required=self.agent_required)
+                           active_offset=self.active_offset, agent_required=self.agent_required,
+                           on_phase=self._on_phase)
         except (Exception, SystemExit) as exc:
-            # An explicit esptool zero SystemExit is success.
-            if isinstance(exc, SystemExit) and exc.code in (0, None):
+            # Only a zero exit from the actual write can mark it complete.
+            if isinstance(exc, SystemExit) and exc.code in (0, None) and self.last_phase == "write":
                 self.result = (True, "Прошивку записано")
             else:
                 self.result = (False, f"Помилка прошивання: {exc}")
@@ -71,15 +93,23 @@ class MaintenancePanel(QGroupBox):
         self.selected_sha256 = ""
         self.device_release=""
         self.device_api_version=0
+        self._device_id = None
         self.ota_target=""
         self.ota_ready=self.ota_enabled=False
         self.ota_ip=""
-        self._auto_context=None
+        self._auto_context: dict[str, Any] | None = None
         self._auto_result=None
-        self._expected_version=None
+        self._version_check: VersionCheck | None = None
+        self._version_queried_connection = None
+        self._version_unconfirmed = ""
+        self._version_timer = QTimer(self)
+        self._version_timer.setSingleShot(True)
+        self._version_timer.timeout.connect(self._version_timed_out)
         self._usb_probe=None
         self._usb_flash_port: str | None = None
+        self._usb_version_check: VersionCheck | None = None
         self._usb_restore_target: tuple[str, str] | None = None
+        self._usb_restore_identity = None
         self._usb_probe_timer=QTimer(self)
         self._usb_probe_timer.setSingleShot(True)
         self._usb_probe_timer.timeout.connect(lambda:self._cancel_usb_probe("USB: немає відповіді OTA? за 5 с; перевір консоль ESP32"))
@@ -93,6 +123,7 @@ class MaintenancePanel(QGroupBox):
         unified=self.github_updates.layout()
         self.status=QLabel("Обери спосіб оновлення; BIN буде завантажено автоматично.")
         self.status.setWordWrap(True);self.status.setMinimumWidth(0)
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
         unified.addWidget(self.status)
         self.progress=QProgressBar();self.progress.setVisible(False)
         unified.addWidget(self.progress)
@@ -153,7 +184,7 @@ class MaintenancePanel(QGroupBox):
     def busy(self):
         release=getattr(getattr(self,"github_updates",None),"worker",None)
         ota=getattr(self,"ota_dialog",None)
-        return bool(self.usb_flash_active or self._usb_probe is not None or self._auto_context is not None or (ota is not None and ota._pending is not None)
+        return bool(self.usb_flash_active or self._usb_restore_target is not None or self._usb_probe is not None or self._auto_context is not None or (ota is not None and ota._pending is not None)
                     or any(w is not None and w.isRunning() for w in (self.worker,release)))
 
     @property
@@ -171,6 +202,7 @@ class MaintenancePanel(QGroupBox):
     def clear_device(self):
         self.device_release=""
         self.device_api_version=0
+        self._device_id = None
         self.ota_target="";self.ota_ip=""
         self.ota_ready=self.ota_enabled=False
         self.ota_active_offset=None;self.ota_supported=False
@@ -181,15 +213,73 @@ class MaintenancePanel(QGroupBox):
         try:self.device_api_version=max(0,int(fields.get("VERSION",0)))
         except (TypeError,ValueError):self.device_api_version=0
         self.device_release=str(fields.get("RELEASE",""))
-        if self._expected_version and stable_version(self.device_release):
-            expected=self._expected_version
-            if stable_version(expected)==stable_version(self.device_release):
-                self.status.setText(f"Оновлення підтверджено: ESP32 {self.device_release}")
-                self._expected_version=None
-            else:
-                self.status.setText(f"Очікувалась {expected}, ESP32 повідомив {self.device_release}; оновлення не підтверджено")
+        self._device_id = device_id(fields.get("DEVICE_ID"))
+        self._observe_version()
         if self.github_updates.release and not self.busy():
             self.github_updates._checked(self.github_updates.release,"")
+
+    @property
+    def _expected_version(self):
+        return self._version_check.expected if self._version_check is not None else None
+
+    def _clear_version_check(self) -> None:
+        self._version_timer.stop()
+        self._version_check = None
+        self._version_queried_connection = None
+
+    def _wait_for_version(self, check: VersionCheck) -> None:
+        self._version_check = check
+        self._version_unconfirmed = ""
+        self._version_timer.start(20000)
+        result = "ESP32 прийняв OTA-образ" if check.ip is not None else "Прошивку записано за звітом esptool"
+        self._update_phase(f"{result} · Очікуємо відповідь VERSION? від ESP32 ({check.ip or check.com})…")
+
+    def _version_timed_out(self) -> None:
+        check = self._version_check
+        if check is None:
+            return
+        self._clear_version_check()
+        expected = f" {check.expected}" if check.expected else ""
+        detail = self._version_unconfirmed or f"Версію{expected} не підтверджено: немає відповіді VERSION від цільового ESP32."
+        self._update_phase(detail + " Перевір підключення та версію вручну; запис не повторювався.")
+
+    def _observe_version(self) -> None:
+        check = self._version_check
+        port = self.controller.port
+        if check is None or port is None or self.device_api_version <= 0 or not self._matches_version_port(check, port):
+            return
+        if port is check.previous_connection and port is not self._version_queried_connection:
+            return
+        if check.identifier is not None and self._device_id != check.identifier:
+            return
+        release = stable_version(self.device_release)
+        observed = self.device_release or "відповідь без номера релізу"
+        if check.expected is None:
+            message = (f"ESP32 відповів VERSION: {observed}. "
+                       "Очікувана версія локального BIN невідома; збіг образу не підтверджено.")
+        elif release is not None and release == stable_version(check.expected):
+            message = f"VERSION підтвердив очікуваний реліз ESP32: {self.device_release}."
+        else:
+            message = f"Очікувалась {check.expected}; ESP32: {observed}. Очікувану версію не підтверджено."
+            # An old OTA reply can arrive before the ESP reboots. Only an
+            # expected release is terminal while we wait on an open transport.
+            if check.ip is not None:
+                if self._version_unconfirmed != message:
+                    self._version_unconfirmed = message
+                    self._update_phase(message)
+                return
+        self._clear_version_check()
+        self._update_phase(message)
+
+    @staticmethod
+    def _matches_version_port(check: VersionCheck, port) -> bool:
+        if getattr(port, "is_lan", False):
+            return check.ip is not None and getattr(port, "ip", None) == check.ip
+        return check.com is not None and str(getattr(port, "port", "")).casefold() == check.com.casefold()
+
+    def _update_phase(self, message: str) -> None:
+        self.status.setText(message)
+        self.controller.log("Оновлення ESP32: " + message)
 
     def _latest_preflight(self,method,*,require_slot=True):
         port=self.controller.port
@@ -232,6 +322,7 @@ class MaintenancePanel(QGroupBox):
         except (OSError,ValueError) as exc:
             message="Оновлення заблоковано: "+str(exc)
             self.status.setText(message);self.controller.log(message);return
+        self._clear_version_check()
         # Never depend on OTA? sent only at connect time. The same explicit
         # click starts a bounded read-only discovery, then the normal dialog.
         probe=self._usb_probe=(self.controller.port,)
@@ -264,6 +355,7 @@ class MaintenancePanel(QGroupBox):
         original_port=self.controller.port
         original_release=self.device_release
         original_api=self.device_api_version
+        original_id=self._device_id
         original_offset=self.ota_active_offset
         unknown=stable_version(original_release) is None
         version_warning=("Номер встановленого релізу невідомий: неможливо визначити, це оновлення чи відкат. "
@@ -278,7 +370,7 @@ class MaintenancePanel(QGroupBox):
                 QMessageBox.StandardButton.No)!=QMessageBox.StandardButton.Yes:return
         try:
             if (self.controller.port is not original_port or self.device_release!=original_release
-                    or self.device_api_version!=original_api
+                    or self.device_api_version!=original_api or self._device_id!=original_id
                     or (method=="usb" and self.ota_active_offset!=original_offset) or self._latest_preflight(method)!=destination
                     or self.busy()):
                 raise ValueError("Контролер або стан підключення змінилися; повтори дію")
@@ -287,7 +379,8 @@ class MaintenancePanel(QGroupBox):
         path=str(Path(directory.name)/"firmware.bin")
         self._auto_context=dict(method=method,destination=destination,port=self.controller.port,
                                 release=self.device_release,api=self.device_api_version,offset=self.ota_active_offset,
-                                directory=directory,path=path)
+                                identifier=self._device_id,directory=directory,path=path)
+        self._clear_version_check()
         self._auto_result=None
         self.usb_card.setEnabled(False);self.ota_dialog.setEnabled(False);self.advanced.setEnabled(False)
         self.progress.setRange(0,0);self.progress.show()
@@ -314,7 +407,7 @@ class MaintenancePanel(QGroupBox):
             self._end_latest("Оновлення не потрібне: "+release.tag);return
         try:
             if (self.controller.port is not ctx["port"] or self.device_release!=ctx["release"]
-                    or self.device_api_version!=ctx["api"]):
+                    or self.device_api_version!=ctx["api"] or self._device_id!=ctx["identifier"]):
                 raise ValueError("Підключення або версія ESP32 змінилися під час завантаження")
             if (self._latest_preflight(ctx["method"])!=ctx["destination"]
                     or (ctx["method"]=="usb" and self.ota_active_offset!=ctx["offset"])):
@@ -327,7 +420,7 @@ class MaintenancePanel(QGroupBox):
         ctx["tag"]=release.tag
         self.firmware_path=str(ctx["path"]);self.selected_sha256=digest
         self.ota_dialog.path=ctx["path"];self.ota_dialog.file.setText("Перевірений "+release.tag)
-        self.status.setText("Перевірено "+release.tag+" · запис "+ctx["method"].upper()+"…")
+        self._update_phase("Перевірено BIN "+release.tag+" і SHA-256")
         # The existing USB/OTA implementations recheck the safety preflight.
         # The already confirmed single action may proceed without a second dialog.
         started=(self.flash() if ctx["method"]=="usb" else
@@ -352,13 +445,24 @@ class MaintenancePanel(QGroupBox):
     def _latest_written(self,success,message):
         ctx=self._auto_context
         if not ctx:return
-        if success:
-            self._expected_version=ctx["tag"]
-            if ctx["method"] == "usb":
-                message=f"Образ {ctx['tag']} записано; очікуємо VERSION після перезапуску."
-            else:
-                message=f"Образ {ctx['tag']} записано; після перезапуску підключи ESP32 для перевірки VERSION."
+        check = None
+        if success and ctx["method"] == "ota":
+            com = getattr(ctx["port"], "port", None) if not getattr(ctx["port"], "is_lan", False) else None
+            check = VersionCheck(ctx["tag"], com, ctx["identifier"], ctx["destination"], ctx["port"])
+            message = f"ESP32 прийняв образ {ctx['tag']}; версія ще не підтверджена."
         self._end_latest(message)
+        if check is not None:
+            self._wait_for_version(check)
+            QTimer.singleShot(3000, self, lambda: self._request_ota_version(check))
+
+    def _request_ota_version(self, check: VersionCheck, attempts: int = 3) -> None:
+        if self._version_check is not check:
+            return
+        port = self.controller.port
+        if port is not None and self._matches_version_port(check, port) and self.controller.send("VERSION?"):
+            self._version_queried_connection = port
+        if attempts > 1:
+            QTimer.singleShot(3000, self, lambda: self._request_ota_version(check, attempts - 1))
 
     def open_ota(self) -> None:
         self.ota_dialog.choose_current()
@@ -438,6 +542,7 @@ class MaintenancePanel(QGroupBox):
         )
         if not path:
             return
+        self._clear_version_check()
         self.firmware_path = ""
         self.selected_sha256 = ""
         try:
@@ -456,7 +561,7 @@ class MaintenancePanel(QGroupBox):
         self.status.setToolTip(digest)
 
     def flash(self) -> bool | None:
-        if self.usb_flash_active or self._usb_probe is not None or self.ota_dialog._pending is not None or any(w is not None and w.isRunning()
+        if self.usb_flash_active or self._usb_restore_target is not None or self._usb_probe is not None or self.ota_dialog._pending is not None or any(w is not None and w.isRunning()
                 for w in (self.worker, self.github_updates.worker)):
             self.status.setText("Дочекайся завершення операції OTA / GitHub.")
             return
@@ -513,21 +618,32 @@ class MaintenancePanel(QGroupBox):
                 "Прошивання: стан ПК не підтверджено OFF; "
                 "перед записом потрібна фізична ізоляція вентиляторів/PWR_SW"
             )
+        self._clear_version_check()
+        expected = self._auto_context["tag"] if self._auto_context is not None else None
+        self._usb_restore_identity = getattr(getattr(self.controller, "recovery", None), "identity", None)
+        self._usb_version_check = VersionCheck(expected, port, self._device_id, previous_connection=connection)
         self.worker = FlashWorker(port, path, actual_digest, self,
                                   active_offset=active_offset, agent_required=proxy)
+        self.worker.phase.connect(self._update_phase)
         self.worker.finished.connect(self._usb_worker_finished)
-        self._usb_restore_target = None
         self._usb_flash_port = port
-        self.controller.disconnect(manual=True)
         self.flash_button.setEnabled(False)
         self.progress.setRange(0, 0)
         self.progress.setVisible(True)
-        self.status.setText(
-            ("Звільнення USB в агенті → " if proxy else "") +
-            (f"перевірка таблиці розділів → запис {hex(active_offset)}… не відключай USB" if active_offset is not None
-             else f"Запис {offset}… не відключай USB") +
-            (" · повний BIN скидає NVS" if offset == "0x0" else "")
-        )
+        self._update_phase(f"Закриваємо поточне підключення до {port}…")
+        try:
+            self.controller.disconnect(manual=True)
+            if self.controller.port is not None or (not proxy and getattr(connection, "is_open", False)):
+                raise OSError("COM не звільнено")
+        except (OSError, RuntimeError) as exc:
+            worker, self.worker = self.worker, None
+            self._usb_flash_port = None
+            self._usb_version_check = None
+            self._usb_restore_identity = None
+            worker.deleteLater()
+            self._finished(False, f"Не вдалося закрити {port}: {exc}; запис не розпочато")
+            self.github_updates._update_buttons()
+            return True  # Terminal status and automatic-download cleanup are already owned here.
         try:
             self.worker.start()
         except RuntimeError as exc:
@@ -543,33 +659,59 @@ class MaintenancePanel(QGroupBox):
             return
         self.worker = None
         self._usb_flash_port = None
-        self._finished(*(worker.result or (False, "Результат USB-запису не підтверджено")))
+        success, message = worker.result or (False, "Результат USB-запису не підтверджено")
+        if success:
+            message += " за звітом esptool; версія ще не підтверджена"
+        elif worker.last_detail:
+            message += f" · етап: {worker.last_detail}"
+        if not success:
+            self._usb_version_check = None
+        target = self._usb_restore_target = (port, message)
+        self._finished(success, message)
         worker.deleteLater()
         self.github_updates._update_buttons()
-        target = self._usb_restore_target = (port, self.status.text())
         self._restore_usb_connection(target)
 
     def _restore_usb_connection(self, target: tuple[str, str], attempts: int = 7) -> None:
         if self._usb_restore_target is not target:
             return
         port, message = target
+        resolved = self.controller.resolve_usb_restore_port(self._usb_restore_identity)
+        if resolved is not None:
+            port = resolved
         retry_text = f"{message} · відновлюємо {port}…"
-        if (self.controller.port or getattr(self.controller, "_lan_request", None)
-                or self.controller.connect_to_port(port, quiet=True)):
+        first_attempt = attempts == 7
+        if first_attempt:
+            self._update_phase(retry_text)
+        connection = self.controller.port
+        if (connection is not None or getattr(self.controller, "_lan_request", None)
+                or (resolved is not None and self.controller.connect_to_port(port, quiet=True))):
             self._usb_restore_target = None
-            if self.status.text() == retry_text:
+            self._usb_restore_identity = None
+            check, self._usb_version_check = self._usb_version_check, None
+            elsewhere = ((connection is not None and
+                          (resolved is None or getattr(connection, "is_lan", False) or
+                           str(getattr(connection, "port", "")).casefold() != port.casefold()))
+                         or getattr(self.controller, "_lan_request", None))
+            if elsewhere:
+                self._update_phase(f"{message} · {port} не відновлено: вибрано інше підключення")
+            elif check is not None:
+                self._wait_for_version(replace(check, com=port))
+            else:
                 self.status.setText(message)
+            self.github_updates._update_buttons()
             return
         if attempts > 1:
-            if self.status.text() == message:
-                self.status.setText(retry_text)
             QTimer.singleShot(1000, self, lambda: self._restore_usb_connection(target, attempts - 1))
             return
         self._usb_restore_target = None
+        self._usb_version_check = None
+        self._usb_restore_identity = None
         detail = f"Не вдалося відновити {port}; підключи ESP32 вручну"
         if self.status.text() in (message, retry_text):
             self.status.setText(f"{message} · {detail}")
         self.controller.log(detail)
+        self.github_updates._update_buttons()
 
     def _finished(self, success: bool, message: str) -> None:
         self.progress.setVisible(False)

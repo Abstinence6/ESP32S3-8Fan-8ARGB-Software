@@ -1,12 +1,14 @@
-"""Explicit opt-in elevated Windows logon task, with no stored credentials.
+"""Explicit opt-in Windows logon tasks, with no stored credentials.
 
 Never bypasses UAC on registration/removal. The task uses current-user
-Interactive logon and Highest run level; no SYSTEM account or password.
+Interactive logon; no SYSTEM account or password.
 """
 from __future__ import annotations
 import base64
 import ctypes
+from dataclasses import dataclass
 import hashlib
+import json
 import ntpath
 import os
 from pathlib import Path
@@ -17,8 +19,11 @@ import zipfile
 import xml.etree.ElementTree as ET
 
 TASK_NAME = "FanARGBControl Elevated"
+GUI_TASK_NAME = "FanARGBControl GUI"
+GUI_TASK_NAMES = (GUI_TASK_NAME, TASK_NAME)
 SENSOR_HELPER_TASK_NAME = "FanARGB Sensor Helper"
 START_IN_TRAY_FLAG = "--start-in-tray"
+_SCHEDULER_PREAMBLE = "$ErrorActionPreference='Stop';$env:PSModulePath=Join-Path $PSHOME 'Modules';"
 
 
 def ps_quote(text: str) -> str:
@@ -26,29 +31,35 @@ def ps_quote(text: str) -> str:
 
 
 def build_install_script(exe_path: str, mode: str) -> str:
-    if mode not in {"gui", "agent"}:
-        raise ValueError("Only gui and agent modes are valid")
+    if mode not in {"gui", "agent", "gui-limited"}:
+        raise ValueError("Only gui, agent and gui-limited modes are valid")
     path = Path(exe_path)
     if not (path.is_absolute() or ntpath.isabs(exe_path)) or path.suffix.lower() != ".exe":
         raise ValueError("Autostart requires an absolute path to a packaged EXE")
     executable = ps_quote(str(path))
-    name = ps_quote(TASK_NAME)
+    limited = mode == "gui-limited"
+    name = ps_quote(GUI_TASK_NAME if limited else TASK_NAME)
+    run_level = "Limited" if limited else "Highest"
+    replace = "" if limited else "-Force "
+    guard = (f"if (Get-ScheduledTask -TaskPath '\\' -TaskName {name} -ErrorAction SilentlyContinue) "
+             "{throw 'Existing GUI task was not changed'};" if limited else "")
     argument = ps_quote("--headless" if mode == "agent" else START_IN_TRAY_FLAG)
     return (
-        "$ErrorActionPreference='Stop';$env:PSModulePath=Join-Path $PSHOME 'Modules';"
+        _SCHEDULER_PREAMBLE +
         f"$p={executable};"
+        f"{guard}"
         "if (!(Test-Path -LiteralPath $p -PathType Leaf)) {throw 'EXE missing'};"
         "$user=[Security.Principal.WindowsIdentity]::GetCurrent().Name;"
         "$principal=New-ScheduledTaskPrincipal -UserId $user "
-        "-LogonType Interactive -RunLevel Highest;"
+        f"-LogonType Interactive -RunLevel {run_level};"
         f"$action=New-ScheduledTaskAction -Execute $p -Argument {argument} "
         "-WorkingDirectory (Split-Path -Parent $p);"
         "$trigger=New-ScheduledTaskTrigger -AtLogOn -User $user;"
         "$settings=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries "
         "-DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds 0) "
         "-MultipleInstances IgnoreNew -StartWhenAvailable;"
-        f"Register-ScheduledTask -TaskName {name} -Action $action "
-        "-Trigger $trigger -Principal $principal -Settings $settings -Force "
+        f"Register-ScheduledTask -TaskPath '\\' -TaskName {name} -Action $action "
+        f"-Trigger $trigger -Principal $principal -Settings $settings {replace}"
         "-ErrorAction Stop | Out-Null;"
     )
 
@@ -56,7 +67,7 @@ def build_install_script(exe_path: str, mode: str) -> str:
 def build_remove_script() -> str:
     return (
         "$ErrorActionPreference='Stop';$env:PSModulePath=Join-Path $PSHOME 'Modules';"
-        f"$task=Get-ScheduledTask -TaskName {ps_quote(TASK_NAME)} "
+        f"$task=Get-ScheduledTask -TaskPath '\\' -TaskName {ps_quote(TASK_NAME)} "
         "-ErrorAction SilentlyContinue;"
         "if ($task) { Unregister-ScheduledTask -InputObject $task -Confirm:$false "
         "-ErrorAction Stop; }"
@@ -73,7 +84,7 @@ def invoke_uac(script: str) -> None:
         raise OSError("Windows Task Scheduler is only supported on Windows")
     encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
     args = "-NoLogo -NoProfile -NonInteractive -EncodedCommand " + encoded
-    powershell = Path(_windows_directory()) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    powershell = _powershell_path()
     if not powershell.is_file():
         raise FileNotFoundError("Windows PowerShell не знайдено у системній папці")
     shell = ctypes.windll.shell32
@@ -83,6 +94,18 @@ def invoke_uac(script: str) -> None:
     )
     if not rc or int(rc) <= 32:
         raise OSError(f"UAC cancelled or PowerShell launch failed ({rc})")
+
+
+def _task_mode(arguments: str) -> str:
+    flags = arguments.split()
+    if flags == ["--headless"]:
+        return "Фоновий агент · без вікна й трея"
+    gui_flags = {START_IN_TRAY_FLAG, "--fanargb-skip-update"}
+    if len(flags) != len(set(flags)) or not set(flags) <= gui_flags:
+        return "невідомий режим"
+    if START_IN_TRAY_FLAG in flags:
+        return "GUI · у треї (або вікно, якщо трей недоступний)"
+    return "GUI · відкрите вікно"
 
 
 def current_task() -> str:
@@ -107,12 +130,116 @@ def current_task() -> str:
     if actions is None or len(actions) != 1 or actions.find("{*}Exec") is None:
         return "Налаштовано · невідомий режим"
     arguments = actions[0].findtext("{*}Arguments", "").strip()
-    mode = {
-        START_IN_TRAY_FLAG: "GUI · у треї (або вікно, якщо трей недоступний)",
-        "--headless": "Фоновий агент · без вікна й трея",
-        "": "GUI · відкрите вікно (старе завдання)",
-    }.get(arguments, "невідомий режим")
-    return f"Налаштовано · {mode}"
+    return f"Налаштовано · {_task_mode(arguments)}"
+
+
+@dataclass(frozen=True)
+class SchedulerTask:
+    name: str
+    state: str
+    executable: str = ""
+    mode: str = "невідомий режим"
+    run_level: str = ""
+    delays: tuple[str, ...] = ()
+    result: int | None = None
+    definition_digest: str = ""
+
+    def summary(self) -> str:
+        if not self.definition_digest:
+            return f"{self.name} · {self.state}"
+        result = f"0x{self.result & 0xffffffff:08X}" if self.result is not None else "недоступний"
+        delay = ", ".join(self.delays) or "немає тригера входу"
+        return (f"{self.name} · {self.state} · {self.mode} · {self.run_level or 'невідомі права'}\n"
+                f"{self.executable or 'не одна EXE-дія'}\n"
+                f"Затримка після входу: {delay} · Останній результат Scheduler: {result}")
+
+    def can_test_gui(self, exe_path: str) -> bool:
+        return (self.name in GUI_TASK_NAMES and self.state == "Ready" and self.mode.startswith("GUI ·")
+                and bool(self.definition_digest) and bool(exe_path)
+                and ntpath.normcase(self.executable) == ntpath.normcase(exe_path))
+
+
+def build_status_script() -> str:
+    names = ",".join(map(ps_quote, GUI_TASK_NAMES))
+    return (
+        _SCHEDULER_PREAMBLE +
+        f"$rows=@(foreach($name in {names}) {{"
+        "try {$task=Get-ScheduledTask -TaskPath '\\' -TaskName $name -ErrorAction Stop;"
+        "$xml=Export-ScheduledTask -InputObject $task -ErrorAction Stop;"
+        "$info=Get-ScheduledTaskInfo -InputObject $task -ErrorAction SilentlyContinue;"
+        "[pscustomobject]@{Name=$name;State=[string]$task.State;Xml=[string]$xml;Result=$info.LastTaskResult}"
+        "} catch {[pscustomobject]@{Name=$name}}});"
+        "ConvertTo-Json -InputObject $rows -Compress"
+    )
+
+
+def parse_scheduler_tasks(output: str) -> tuple[SchedulerTask, ...]:
+    rows = json.loads(output)
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise ValueError("Некоректна відповідь Task Scheduler")
+    tasks = []
+    for row in rows:
+        name = row.get("Name")
+        if name not in GUI_TASK_NAMES:
+            raise ValueError("Неочікуване завдання Task Scheduler")
+        definition = row.get("Xml")
+        if not definition:
+            tasks.append(SchedulerTask(name, "не знайдено або недоступне"))
+            continue
+        if not isinstance(definition, str):
+            raise ValueError("Некоректне визначення завдання")
+        try:
+            xml = ET.fromstring(definition)
+        except ET.ParseError as exc:
+            raise ValueError("Некоректне визначення завдання") from exc
+        actions = xml.find("{*}Actions")
+        action = actions.find("{*}Exec") if actions is not None and len(actions) == 1 else None
+        executable = action.findtext("{*}Command", "").strip() if action is not None else ""
+        mode = _task_mode(action.findtext("{*}Arguments", "")) if executable and action is not None else "невідомий режим"
+        level = xml.findtext("{*}Principals/{*}Principal/{*}RunLevel", "LeastPrivilege")
+        levels = {"LeastPrivilege": "Limited", "HighestAvailable": "Highest (адмін)"}
+        delays = tuple(node.findtext("{*}Delay") or "без затримки"
+                       for node in xml.findall("{*}Triggers/{*}LogonTrigger"))
+        result = row.get("Result")
+        tasks.append(SchedulerTask(name, str(row.get("State") or "стан невідомий"), executable,
+                                   mode, levels.get(level, ""), delays,
+                                   result if type(result) is int else None,
+                                   hashlib.sha256(definition.encode("utf-8")).hexdigest()))
+    return tuple(tasks)
+
+
+def build_test_script(task: SchedulerTask, exe_path: str) -> str:
+    if not task.can_test_gui(exe_path):
+        raise ValueError("Безпечний тест доступний лише для готового GUI-завдання з поточним EXE")
+    return (
+        _SCHEDULER_PREAMBLE +
+        f"$exe={ps_quote(exe_path)};$name={ps_quote(task.name)};"
+        "$task=Get-ScheduledTask -TaskPath '\\' -TaskName $name;"
+        "$action=$task.Actions | Select-Object -First 1;"
+        "$identity=[Security.Principal.WindowsIdentity]::GetCurrent();"
+        "$hash=[Security.Cryptography.SHA256]::Create();"
+        "try {$xml=Export-ScheduledTask -InputObject $task;"
+        "$digest=[BitConverter]::ToString($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($xml))).Replace('-','')}"
+        "finally {$hash.Dispose()};"
+        f"if ($digest -ine {ps_quote(task.definition_digest)} -or $task.State -ne 'Ready' "
+        "-or @($task.Actions).Count -ne 1 -or $action.Execute -ine $exe "
+        "-or $task.Settings.MultipleInstances -ne 'IgnoreNew' -or $task.Principal.LogonType -ne 'Interactive' "
+        "-or ($task.Principal.UserId -ine $identity.Name -and $task.Principal.UserId -ne $identity.User.Value) "
+        "-or !(Test-Path -LiteralPath $exe -PathType Leaf)) {throw 'Task changed or is not safe to start'};"
+        "Start-ScheduledTask -InputObject $task -ErrorAction Stop"
+    )
+
+
+def _powershell_path() -> Path:
+    return Path(_windows_directory()) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+
+
+def scheduler_command(script: str) -> tuple[str, list[str]]:
+    if os.name != "nt":
+        raise OSError("Task Scheduler доступний лише у Windows")
+    script = "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);" + script
+    encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
+    return str(_powershell_path()), ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded]
 
 
 def helper_package_directory() -> Path:

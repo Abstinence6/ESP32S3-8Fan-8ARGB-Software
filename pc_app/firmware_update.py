@@ -7,6 +7,7 @@ and the active OTA slot. A merged flash at 0x0 overwrites NVS.
 from __future__ import annotations
 
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from collections.abc import Callable
 import hashlib
 import os
 import re
@@ -193,7 +194,10 @@ def flash_preflight(pc_state: str, *, is_proxy: bool, agent_handoff: bool = Fals
 
 
 def flash_firmware(port: str, path: str, expected_sha256: str | None = None, *,
-                   active_offset: int | None = None, agent_required: bool | None = None) -> None:
+                   active_offset: int | None = None, agent_required: bool | None = None,
+                   on_phase: Callable[[str, str], None] | None = None) -> None:
+    if on_phase is not None:
+        on_phase("validate_image", "Перевіряємо структуру та SHA-256 BIN…")
     digest, size, offset = inspect_flash_image(path)
     if active_offset is not None and offset!="0x10000":
         raise ValueError("Автоматичне USB-оновлення приймає лише application BIN")
@@ -206,6 +210,8 @@ def flash_firmware(port: str, path: str, expected_sha256: str | None = None, *,
     # retaining diagnostics; restore them even when esptool raises SystemExit.
     with ExitStack() as stack:
         if agent_required is not None:
+            if on_phase is not None:
+                on_phase("release_port", f"Очікуємо звільнення {port} для USB-запису…")
             lease = SerialFlashLease.acquire(port, required=agent_required)
             if lease is not None:
                 stack.callback(lease.close)
@@ -217,6 +223,8 @@ def flash_firmware(port: str, path: str, expected_sha256: str | None = None, *,
                 stack.enter_context(redirect(output))
         import esptool  # bundled dependency in Windows EXE
         if active_offset is not None:
+            if on_phase is not None:
+                on_phase("validate_slot", "Зчитуємо і перевіряємо таблицю розділів та активний слот…")
             with TemporaryDirectory(prefix="fanargb-partitions-") as directory:
                 table=Path(directory)/"partitions.bin"
                 read_args=args[:-3]+["read_flash","0x8000","0x1000",str(table)]
@@ -233,4 +241,7 @@ def flash_firmware(port: str, path: str, expected_sha256: str | None = None, *,
             check,check_size,check_offset=inspect_flash_image(path)
             if (check,check_size,check_offset)!=(digest,size,offset):
                 raise ValueError("BIN змінився під час перевірки розділів")
+        if on_phase is not None:
+            suffix = " · повний BIN скидає NVS" if offset == "0x0" else ""
+            on_phase("write", f"Запис за адресою {args[-2]}… Не відключай USB{suffix}")
         esptool.main(args)

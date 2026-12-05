@@ -16,10 +16,12 @@ class NetworkDiagnosticPanel(QGroupBox):
         form = QFormLayout()
         self.transport = QLabel()
         self.protocol = QLabel()
+        self.telemetry = QLabel()
         self.wifi = QLabel()
         self.controller = QLabel()
         for caption, widget in (("Канал ПК → ESP32", self.transport),
                                 ("Відповідь ESP32", self.protocol),
+                                ("Остання телеметрія FAN", self.telemetry),
                                 ("Wi-Fi на ESP32", self.wifi),
                                 ("Деталі контролера", self.controller)):
             widget.setWordWrap(True)
@@ -39,12 +41,9 @@ class NetworkDiagnosticPanel(QGroupBox):
 
     def refresh(self):
         model = self.model
-        states = {"connected": "відкрито", "connecting": "підключення…", "disconnected": "закрито"}
-        self.transport.setText(f"{model.transport_kind} · {states[model.transport_state]}")
-        self.protocol.setText({
-            "ok": "ESP32 відповідає", "pending": "Очікуємо відповідь ESP32",
-            "unresponsive": "Відповідь не підтверджено", "unknown": "Поточний стан невідомий",
-        }[model.protocol_state])
+        self.transport.setText(model.transport_summary())
+        self.protocol.setText(model.protocol_summary())
+        self.telemetry.setText(model.telemetry_summary())
         self.wifi.setText(model.wifi_summary())
         self.controller.setText(model.controller_summary())
         if model.revision == self._revision:

@@ -27,7 +27,7 @@ REQUIRED = frozenset({
     "github_updates", "github_update_ui", "_release_version", "_build_version", "lan_ota", "lan_ota_ui", "case_layout", "case_layout_ui", "lan_control", "lan_control_ui", "game_sync", "game_sync_ui",
     "tray_monitor", "gui_instance", "serial_tx", "port_recovery", "tach_health",
     "telemetry_store", "openrgb_native", "device_config_protocol", "device_settings_ui",
-    "diagnostics", "diagnostics_ui", "sensor_manager_ui", "sensor_helper", "responsive_layout",
+    "diagnostics", "diagnostics_ui", "device_readback", "device_readback_ui", "sensor_manager_ui", "sensor_helper", "responsive_layout",
     "e131_ownership", "lan_discovery", "network_diagnostics", "network_diagnostics_ui",
     "zeroconf", "ifaddr",
 })

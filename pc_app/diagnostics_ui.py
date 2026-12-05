@@ -13,9 +13,11 @@ from PySide6.QtWidgets import (
 )
 try:
     from .diagnostics import parse_health, export_support_bundle
+    from .device_readback_ui import DeviceReadbackPanel
     from .network_diagnostics_ui import NetworkDiagnosticPanel
 except ImportError:
     from diagnostics import parse_health, export_support_bundle
+    from device_readback_ui import DeviceReadbackPanel
     from network_diagnostics_ui import NetworkDiagnosticPanel
 
 
@@ -100,6 +102,8 @@ class DiagnosticPanel(QGroupBox):
         self._evidence_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._evidence_timer.timeout.connect(self.update_fault_reset)
         self.update_fault_reset()
+        self.readback = DeviceReadbackPanel(controller)
+        root.addWidget(self.readback)
         self.network = NetworkDiagnosticPanel(controller.network_diagnostics)
         root.addWidget(self.network)
         self.poll_timer = QTimer(self)
@@ -114,6 +118,7 @@ class DiagnosticPanel(QGroupBox):
 
     def _refresh_rows(self):
         mask = 255 if self.show_all.isChecked() else self.installed_mask
+        self.readback.set_mask(mask)
         for i in range(8):
             self.table.setRowHidden(i, not bool(mask & (1 << i)))
         if self.records:
@@ -222,6 +227,7 @@ class DiagnosticPanel(QGroupBox):
             self._show_unverified(request, "ESP32 не завершив HEALTH. Дочекайся відповіді або перепідключись.")
 
     def reset_session(self) -> None:
+        self.readback.reset_session()
         if self._health_request is not None and self._health_request.purpose != "poll":
             self._show_unverified(self._health_request, "Зв’язок з ESP32 розірвано.")
         elif self.controller.port is not None:
@@ -281,6 +287,8 @@ class DiagnosticPanel(QGroupBox):
             self.fault_reset_status.setText(f"FAN {channel:02d}: результат невідомий — немає зчитування HEALTH.")
 
     def handle_line(self, line: str) -> bool:
+        if self.readback.handle_line(line):
+            return True
         if line == "HEALTH_END":
             self._finish_health()
             return True
