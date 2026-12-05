@@ -63,14 +63,16 @@ class SchedulerSettingsTests(unittest.TestCase):
         code = f"print({result!r})"
         with patch.object(settings_widgets, "scheduler_command", return_value=(sys.executable, ["-c", code])) as command, \
                 patch.object(settings_widgets, "packaged_executable", return_value=EXE):
-            panel._refresh()
+            panel.check_start_button.click()
             self.assertFalse(panel.check_start_button.isEnabled())
             loop = QEventLoop()
             process = panel._scheduler_process
-            assert process is not None
+            assert process is not None, panel.start_status.text()
             process.finished.connect(loop.quit)
-            QTimer.singleShot(3000, loop, loop.quit)
+            # The watchdog must outlast the production process timeout (10 s).
+            QTimer.singleShot(15000, loop, loop.quit)
             loop.exec()
+            self.assertIsNone(panel._scheduler_process, "Scheduler process did not finish")
         self.assertTrue(panel.check_start_button.isEnabled())
         self.assertIn("0x00041301", panel.start_status.text())
         self.assertIn("FanARGBControl Elevated", panel.start_status.text())
@@ -97,3 +99,24 @@ class SchedulerSettingsTests(unittest.TestCase):
                 panel._test_task(task)
                 self.assertIn("Start-ScheduledTask", run.call_args.args[0])
             app.processEvents()
+
+    def test_destroying_panel_with_active_scheduler_does_not_touch_deleted_controls(self):
+        from PySide6.QtWidgets import QApplication
+        from shiboken6 import delete
+        from pc_app import settings_widgets
+
+        app = QApplication.instance() or QApplication([])
+        panel = settings_widgets.DesktopSettingsPanel(Mock())
+        # Keep the child alive until the panel shuts down, without calling Scheduler.
+        code = "import sys; sys.stdin.read()"
+        with patch.object(settings_widgets, "scheduler_command", return_value=(sys.executable, ["-c", code])), \
+                patch.object(sys, "excepthook") as unhandled:
+            panel._refresh()
+            process = panel._scheduler_process
+            try:
+                assert process is not None, panel.start_status.text()
+                self.assertTrue(process.waitForStarted(5000), process.errorString())
+            finally:
+                delete(panel)
+            app.processEvents()
+        unhandled.assert_not_called()

@@ -240,18 +240,24 @@ class DashboardSmokeTests(unittest.TestCase):
     def test_network_panel_distinguishes_tcp_loss_and_last_observed_radio(self):
         window = self.window
         model = window.network_diagnostics
+        panel = window.dashboard.diagnostics.network
         model.attach("LAN / TCP")
         window.handle_line("WIFI_CONFIG ENABLED=1 CONNECTED=1 SSID_HEX=54657374 PASSWORD_SET=1 "
                            "IP=192.168.1.15 STATE=CONNECTED RSSI=-63 CHANNEL=6 REASON=200 "
                            "DROPS=2 ATTEMPTS=3 UPTIME_MS=120000 RESET=1 DEVICE_ID=aabbccddeeff")
+        panel.refresh()
+        self.assertIn("-63 dBm", panel.wifi.text())
+        self.assertIn("канал 6", panel.wifi.text())
+        self.assertIn("втрат Wi-Fi 2", panel.controller.text())
+
         window.disconnect(error=OSError("reset"))
-        panel = window.dashboard.diagnostics.network
         panel.refresh()
         self.assertIn("закрито", panel.transport.text())
-        self.assertIn("Підключено", panel.wifi.text())
+        self.assertIn("Застарілі дані · останній стан: Підключено", panel.wifi.text())
         self.assertIn("останні дані", panel.wifi.text())
-        self.assertIn("-63 dBm", panel.wifi.text())
-        self.assertIn("втрат Wi-Fi 2", panel.controller.text())
+        self.assertNotIn("dBm", panel.wifi.text())
+        self.assertNotIn("канал", panel.wifi.text())
+        self.assertEqual("Розширені дані застаріли", panel.controller.text())
 
     def test_network_diagnostics_can_be_opened_after_disconnect(self):
         window = self.window
@@ -2391,7 +2397,7 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertEqual(panel._expected["ARGB"][6], 8)
 
     def test_flash_only_needs_explicit_button_not_bench_popup(self):
-        from unittest.mock import patch
+        from unittest.mock import Mock, patch
         from PySide6.QtWidgets import QMessageBox
         shell = self.window.dashboard
         panel = shell.maintenance_panel
@@ -2400,36 +2406,35 @@ class DashboardSmokeTests(unittest.TestCase):
         self.assertNotIn("СТЕНД", panel.status.text())
         panel.firmware_path = "verified-firmware.bin"
         panel.selected_sha256 = "test-sha"
-        self.window.port = object()
-        self.window.port_box.addItem("COM77", "COM77")
-        self.window.port_box.setCurrentIndex(self.window.port_box.findData("COM77"))
-        shell.current_pc_state = "unknown"
+        port = self.window.port = Mock(port="COM77", is_lan=False, is_open=True)
+        port.close.side_effect = lambda: setattr(port, "is_open", False)
+
+        def check_released_before_start():
+            port.close.assert_called_once()
+            self.assertFalse(port.is_open)
+            self.assertIsNone(self.window.port)
+
         with (
             patch("maintenance_ui.inspect_flash_image", return_value=("test-sha", 2048, "0x10000")),
             patch("maintenance_ui.FlashWorker") as worker,
-            patch.object(self.window, "disconnect") as disconnect,
+            patch.object(panel, "worker", None),  # The intercepted worker never emits finished.
             patch.object(QMessageBox, "warning") as warning,
             patch.object(QMessageBox, "question") as question,
         ):
-            panel.flash()
+            # A verified running PC blocks the write without a popup or COM release.
+            shell.current_pc_state = "on"
+            panel.flash_button.click()
+            self.assertIn("заблоковано", panel.status.text())
+            worker.assert_not_called()
+            port.close.assert_not_called()
+
+            shell.current_pc_state = "unknown"
+            worker.return_value.start.side_effect = check_released_before_start
+            panel.flash_button.click()
             worker.assert_called_once()
             worker.return_value.start.assert_called_once()
-            disconnect.assert_called_once_with(manual=True)
             warning.assert_not_called()
             question.assert_not_called()
-        # A verified running PC still blocks the write without a popup.
-        panel.worker = None
-        shell.current_pc_state = "on"
-        with (
-            patch("maintenance_ui.inspect_flash_image", return_value=("test-sha", 2048, "0x10000")),
-            patch("maintenance_ui.FlashWorker") as worker,
-            patch.object(QMessageBox, "warning") as warning,
-        ):
-            panel.flash()
-            worker.assert_not_called()
-            warning.assert_not_called()
-        self.assertIn("заблоковано", panel.status.text())
-        self.window.port = None
 
     def test_github_update_panel_requires_explicit_update_action(self):
         shell = self.window.dashboard

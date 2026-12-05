@@ -248,9 +248,17 @@ class DesktopSettingsPanel(QGroupBox):
         timeout.setSingleShot(True)
         timeout.timeout.connect(process.kill)
 
+        def close_on_destroy():
+            # Closing can emit finished; don't update controls during teardown.
+            process.blockSignals(True)
+            process.close()
+
+        self.destroyed.connect(close_on_destroy)
+
         def finish(ok, failure=""):
             if self._scheduler_process is not process:
                 return
+            self.destroyed.disconnect(close_on_destroy)
             timeout.stop()
             self._scheduler_process = None
             for button in buttons:
