@@ -28,6 +28,7 @@ REQUIRED = frozenset({
     "tray_monitor", "gui_instance", "serial_tx", "port_recovery", "tach_health",
     "telemetry_store", "openrgb_native", "device_config_protocol", "device_settings_ui",
     "diagnostics", "diagnostics_ui", "device_readback", "device_readback_ui", "sensor_manager_ui", "sensor_helper", "responsive_layout",
+    "pump_protocol", "pump_settings_ui", "benchmark_cooling", "benchmark_cooling_ui", "benchmark_workflow",
     "e131_ownership", "lan_discovery", "network_diagnostics", "network_diagnostics_ui",
     "zeroconf", "ifaddr",
 })

@@ -365,6 +365,32 @@ highlighting, all four settings action-footers, 1080/1510px layout clipping
 and saves real Qt preview screenshots for visual review. The preview's
 status bar explicitly states that the measurements are demo data.
 
+## Cooling benchmark · offline demo
+
+Open **Охолодження → Бенчмарк охолодження…**. In the demo, start the baseline,
+wait at least five seconds, mark it complete, and repeat for the candidate and
+confirmation. Both fan groups and all CPU/GPU/TACH measurements are simulated;
+do not start a real stress test. The comparison uses equivalent CPU/GPU load
+and power and scores the smaller of the two peak-temperature margins. Each
+trial verifies requested and applied PWM before measurement, then checks the
+original fan modes and targets after rollback. Cancel or close the dialog to
+stop. The final suggestion is for review only: there is no Apply, NVS write,
+or settings persistence in this workflow.
+
+**Real start is disabled**, even with a complete diagnostic `READBACK=1`:
+
+- The Windows NWinfo path does not provide independently fresh CPU and GPU
+  telemetry with trustworthy explicit thermal-throttle state alongside each
+  component's temperature, utilization and power. Unknown is not `false`.
+- `READBACK=1` gives a controller tick, applied PWM, RPM and guard reason; it
+  does not prove TACH acquisition time and explicit fault validity per tested
+  channel. Receipt time and an absent guard reason do not fill those gaps.
+- `FANMASK` is a command, not a controller-enforced, expiring benchmark lease.
+  Neither the USB flash lease nor the ARGB lease excludes other fan writers
+  across GUI, agent, LAN and MQTT or guarantees fan rollback on disconnect.
+  Live control requires a lease-bound, nonpersistent override and an
+  authoritative readback of the original and restored modes/setpoints.
+
 
 ## Оновлення з GitHub Releases
 

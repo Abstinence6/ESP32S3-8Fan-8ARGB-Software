@@ -25,6 +25,10 @@ class FanHealth:
 
     @property
     def assessment(self) -> str:
+        if self.failsafe == "pump_config":
+            return "Помпа · помилка конфігурації"
+        if self.failsafe == "pump_fault":
+            return "Помпа · зафіксована аварія TACH"
         if self.fault:
             return "Аварія"
         if self.failsafe == "overheat":
@@ -55,7 +59,8 @@ def parse_health(line: str) -> FanHealth | None:
         age_text = fields.get("AGE_MS", "-")
         failsafe = fields.get("FAILSAFE", "unknown")
         if (source not in ("usb", "ds18b20", "ntc", "mqtt", "none", "unknown") or
-                failsafe not in ("none", "fault", "sensor", "overheat", "dc_lock", "unknown") or
+                failsafe not in ("none", "fault", "sensor", "overheat", "dc_lock", "unknown",
+                                 "pump_config", "pump_fault") or
                 (age_text != "-" and (not age_text.isdigit() or len(age_text) > 10))):
             return None
         age_ms = None if age_text == "-" else int(age_text)

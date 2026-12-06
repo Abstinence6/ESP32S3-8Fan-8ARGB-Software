@@ -77,6 +77,8 @@ from application_profiles import (
 from application_profiles_ui import ApplicationProfilesDialog
 from game_sync_ui import GameSync
 from pid_autotune_ui import PidAutotuneDialog
+from pump_protocol import ordinary_targets
+from pump_settings_ui import PumpSettings
 from telemetry_store import TelemetryStore
 from sensor_pipeline import (
     FanSensorRoute, plan_sensor_telemetry, resolve_route_temperature,
@@ -102,6 +104,7 @@ class FanArgbWindow(QMainWindow):
         self.tx: SerialTransmitter | None = None
         self.recovery = PortRecovery()
         self._pending_usb_identity: PortIdentity | None = None
+        self._pump_usb_identity: PortIdentity | None = None
         self.heartbeat = SerialHeartbeat(timeout_seconds=18.0)
         self.network_diagnostics = NetworkDiagnostics(reply_ttl=self.heartbeat.timeout_seconds,
                                                       fan_ttl=FAN_TELEMETRY_TTL)
@@ -539,6 +542,9 @@ class FanArgbWindow(QMainWindow):
         self.start_button.setProperty("role", "primary")
         self.start_button.clicked.connect(self.start_calibration)
         cal_actions.addWidget(self.start_button)
+        self._ordinary_pump_widgets = (auto_button, self.manual_mode_button, self.manual_pwm_apply,
+                                       type_button, self.start_button, rpm_target_button, pid_tune,
+                                       self.pid_checkbox, self.dual_checkbox)
         stop_button = QPushButton("Перервати")
         stop_button.setProperty("role", "danger")
         stop_button.clicked.connect(lambda: self.send("CAL CANCEL"))
@@ -739,6 +745,15 @@ class FanArgbWindow(QMainWindow):
             scenes=RGB_SCENES.keys(),
         )
         self.setCentralWidget(self.dashboard)
+        self.pump_settings = PumpSettings(self)
+        self.pump_button = QPushButton("Помпа · налаштування та діагностика…")
+        self.pump_diagnostic_button = QPushButton("Помпа…")
+        self.dashboard._fan_groups_slot.addWidget(self.pump_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.dashboard.diagnostics_dialog.layout().insertWidget(
+            0, self.pump_diagnostic_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        for button in (self.pump_button, self.pump_diagnostic_button):
+            button.clicked.connect(self.show_pump_settings)
+        self.refresh_pump_controls()
         self.dashboard._apply_channel_masks()
         self.dashboard.set_bridge_state(False)
         for ch, box in enumerate(self.source_boxes, start=1):
@@ -854,6 +869,7 @@ class FanArgbWindow(QMainWindow):
         self.port = transport
         self.refresh_ports(ports=ports)
         self._pending_usb_identity = candidate
+        self._pump_usb_identity = None if using_agent else candidate
         return self._attach_port(port_name, using_agent, quiet=quiet)
 
     def _wait_for_usb(self, port_name, detail, *, leased=False):
@@ -865,6 +881,9 @@ class FanArgbWindow(QMainWindow):
         # A new controller session must supply its own LED geometry before
         # foreground RGB can take the agent's UDP receiver.
         self.sacn.stop()
+        if lan or using_agent:
+            self._pump_usb_identity = None
+        self.pump_settings.reset()
         self.network_diagnostics.attach(
             port_name if lan else f"USB {port_name}" + (" через агента" if using_agent else ""))
         self.fan_status.clear()
@@ -1141,6 +1160,7 @@ class FanArgbWindow(QMainWindow):
             # PONG alone cannot prove the eight fan statuses are still current.
             self.send("STATUS")
             self.dashboard.diagnostics.readback.poll()
+            self.pump_settings.poll()
             # Profile capture owns explicit configuration queries; heartbeat
             # and live temperature telemetry continue independently.
             if getattr(getattr(self.dashboard,"profile_operation",None),"busy",False):return
@@ -1218,7 +1238,11 @@ class FanArgbWindow(QMainWindow):
         self.rgb_stream.reset()
         self.tx = None
         self.port = None
+        self._pump_usb_identity = None
         self.fan_status.clear()
+        pump = getattr(self, "pump_settings", None)
+        if pump is not None:
+            pump.reset("З’єднання втрачено; запис не підтверджено." if pump.busy else "")
         self.dashboard.device_settings.fan_groups.refresh_telemetry(force=True)
         operation=getattr(self.dashboard,"profile_operation",None)
         if operation is not None:operation.disconnected()
@@ -1268,7 +1292,53 @@ class FanArgbWindow(QMainWindow):
         self.log("ESP відключено")
         self._update_auto_connect_hint()
 
-    def send(self, message: str) -> bool:
+    def pump_usb_identity(self):
+        port = self.port
+        identity = self._pump_usb_identity
+        if (identity is None or not isinstance(port, serial.Serial) or not port.is_open
+                or getattr(port, "is_lan", False) or getattr(port, "is_proxy", False)
+                or port.port != identity.device):
+            return None
+        return identity if PortIdentity.for_device(self._usb_ports(), port.port) == identity else None
+
+    def show_pump_settings(self) -> None:
+        if self.pump_settings.supported:
+            self.pump_settings.show_for_channel(self.current_fan)
+
+    def ordinary_fan_blocked(self, channel) -> bool:
+        pump = getattr(self, "pump_settings", None)
+        if getattr(self.fan_status.get(channel), "mode", None) == "pump":
+            return True
+        if pump is None or pump.port is not self.port or self.port is None:
+            return False
+        if pump.probing or pump.quarantined:
+            return True
+        if not pump.supported:
+            return False
+        row = pump.records.get(channel)
+        return pump.busy or not pump.fresh or row is None or row.provisioned
+
+    def refresh_pump_controls(self) -> None:
+        if not hasattr(self, "pump_button"):
+            return
+        pump = self.pump_settings
+        self.pump_button.setVisible(pump.supported)
+        self.pump_diagnostic_button.setVisible(pump.supported)
+        blocked = self.ordinary_fan_blocked(self.current_fan)
+        for widget in self._ordinary_pump_widgets:
+            if blocked:
+                widget.setEnabled(False)
+            elif getattr(self, "_pump_widgets_blocked", False):
+                widget.setEnabled(True)
+        if not blocked and getattr(self, "_pump_widgets_blocked", False):
+            self.manual_pwm_apply.setEnabled(bool(self.port and self.dashboard.is_channel_available(self.current_fan)))
+        if blocked:
+            self.save_button.setEnabled(False)
+        elif getattr(self, "_pump_widgets_blocked", False):
+            self.refresh_curve_feedback()
+        self._pump_widgets_blocked = blocked
+
+    def send(self, message: str, *, pump_session=None) -> bool:
         if not features.command_allowed(message):
             self.log("Додаткова периферія тимчасово вимкнена")
             return False
@@ -1277,10 +1347,26 @@ class FanArgbWindow(QMainWindow):
         try:
             if self.tx is None:
                 return False
+            words = message.upper().split()
+            pump = getattr(self, "pump_settings", None)
+            if words and words[0] in {"PUMP", "PUMP?"}:
+                if pump is None or pump_session is not pump or self.port is not pump.port:
+                    self.log("Для PUMP використовуй окреме вікно помпи.")
+                    return False
+                if words[0] == "PUMP" and not pump.permits_write(message):
+                    return False
+            if pump is not None and pump.busy and pump_session is not pump and words:
+                # Fence the response shapes used for commissioning and reject
+                # concurrent configuration of the waveform or power policy.
+                if words[0] in {"VERSION?", "TYPE?", "CONFIG", "GPIO?", "GPIO", "PCSTBY?", "PCSTBY",
+                                "STATUS", "PC", "CLEARFAULT"}:
+                    return False
+            if any(self.ordinary_fan_blocked(ch) for ch in ordinary_targets(words)):
+                self.log("Команду FAN відхилено: потрібен свіжий стан без ролі помпи для всіх цільових каналів.")
+                return False
             if getattr(self.port,"is_lan",False) and usb_only(message):
                 self.log("Ця команда доступна лише через USB")
                 return False
-            words = message.upper().split()
             if words and (words[0] in ("LED", "OFF", "RAINBOW", "ALLLED", "ALLOFF") or
                           (words[0] in ("FX", "RFX", "AUDIOCFG", "FXGROUP") and
                            len(words) > 1 and words[1] in ("SET", "START", "STOP"))):
@@ -1397,6 +1483,14 @@ class FanArgbWindow(QMainWindow):
     def handle_line(self, line: str) -> None:
         if not line:
             return
+        pump = getattr(self, "pump_settings", None)
+        if pump is not None:
+            if line.startswith("8Fan/8ARGB ready |"):
+                pump.reset("ESP32 перезапущено; попередній запис не підтверджено.")
+                self._version_received = False
+                self.send("VERSION?")
+            if pump.observe(line):
+                return
         if self.network_diagnostics.observe_wifi(line):
             observation = self.network_diagnostics.wifi
             if self.port:
@@ -1473,6 +1567,8 @@ class FanArgbWindow(QMainWindow):
         if self.dashboard.device_settings.handle_line(line):
             return
         if self.dashboard.diagnostics.handle_line(line):
+            if pump is not None and line == "READBACK_END":
+                pump.refresh_live()
             return
         status = parse_status(line)
         if status:
@@ -1482,6 +1578,8 @@ class FanArgbWindow(QMainWindow):
             self.fan_status[status.channel] = status
             self.dashboard.device_settings.update_output_status(status)
             self.dashboard.update_fan(status.channel, status)
+            if status.channel == self.current_fan:
+                self.refresh_pump_controls()
             alert = self.fault_gate.observe(
                 status.channel, fault=status.fault,
                 fresh=status.fresh, now=time.monotonic(),
@@ -1525,6 +1623,8 @@ class FanArgbWindow(QMainWindow):
                     self._lan_version_identity = (identifier, fields["TARGET"])
                 self._version_received = True
                 self._remember_confirmed_connection()
+                if pump is not None:
+                    pump.set_version(fields)
                 self.dashboard.diagnostics.readback.set_version(fields.get("READBACK"))
                 self.dashboard.device_settings.gpio_dialog.set_pc_pin_info(fields)
                 if features.PC_POWER and fields.get("PC_POWER") == "0":
@@ -1870,9 +1970,14 @@ class FanArgbWindow(QMainWindow):
         if getattr(getattr(self.dashboard,"profile_operation",None),"busy",False):return
         if not self.port:
             return
+        ordinary = tuple(ch for ch in range(1, 9) if not self.ordinary_fan_blocked(ch))
+        if not ordinary:
+            return
         now = time.monotonic()
         opt_in = str(self.settings.value("appProfilesEnabled", "false")).lower() in ("true", "1")
-        if opt_in and self.runtime_curve_supported:
+        # RTCURVE COMMIT requires all eight channels, so this lease cannot
+        # exclude a protected channel. The base scheduler can skip that channel.
+        if opt_in and self.runtime_curve_supported and len(ordinary) == 8:
             if self.app_scan_future is None:
                 self.app_scan_future = self.app_executor.submit(scan_processes)
             if self.app_scan_future.done():
@@ -1915,22 +2020,23 @@ class FanArgbWindow(QMainWindow):
         )
         if desired:
             try:
-                for command in automatic_profile_commands(desired):
-                    if not self.send(command):
+                commands = automatic_profile_commands(desired)
+                for ch in ordinary:
+                    if not self.send(commands[ch - 1]):
                         self.log("Автопрофіль: COM недоступний, зміни не завершено")
                         return
             except ValueError as exc:
                 self.log(f"Автопрофіль: {exc}")
                 return
-            for ch in range(1, 9):
+            for ch in ordinary:
                 self.curves[ch] = list(PRESETS[desired])
                 self._curve_dirty.add((ch,False))
                 self._request_curve_readback((ch,False),list(self.curves[ch]))
-            self.dashboard.fan_group_board.sync_applied_curves(range(1,9),force=True)
+            self.dashboard.fan_group_board.sync_applied_curves(ordinary,force=True)
             self.auto_selector.applied(desired, time.monotonic())
             self.profile_box.setCurrentText(desired)
             self._update_targets()
-            self.log(f"Автопрофіль {desired}: надіслано 8 кривих, без зміни захисту")
+            self.log(f"Автопрофіль {desired}: надіслано {len(ordinary)} кривих, без зміни захисту")
 
     def _setup_tray(self) -> None:
         self.tray_icon = None
@@ -2178,6 +2284,7 @@ class FanArgbWindow(QMainWindow):
         self._refresh_history()
         self._update_secondary_box()
         self.refresh_curve_feedback()
+        self.refresh_pump_controls()
 
     def _active_curve(self) -> list[tuple[int, int]]:
         return self.secondary_curves[self.current_fan] if self.secondary_checkbox.isChecked() else self.curves[self.current_fan]
@@ -2293,7 +2400,7 @@ class FanArgbWindow(QMainWindow):
         self.refresh_pc_temperature_evidence()
         enabled = (self.dashboard.is_connected and not self.dashboard._demo
                    and self.dashboard.is_channel_available(ch) and key not in self._curve_pending)
-        self.save_button.setEnabled(enabled)
+        self.save_button.setEnabled(enabled and not self.ordinary_fan_blocked(ch))
         self.reread_curve_button.setEnabled(enabled)
 
     def refresh_pc_temperature_evidence(self) -> None:
@@ -2704,10 +2811,17 @@ class FanArgbWindow(QMainWindow):
         if not self.port:
             QMessageBox.warning(self, "Профіль", "Підключи ESP32 перед застосуванням")
             return
+        ordinary = tuple(ch for ch in selected if not self.ordinary_fan_blocked(ch))
+        if not ordinary or channels is not None and ordinary != selected:
+            QMessageBox.warning(self, "Профіль", "У цілі є помпа або немає свіжого стану FAN. Команди не надіслано.")
+            return False
+        selected = ordinary
         confirm = QMessageBox.question(self, "Профіль охолодження",
             f"Змінити температурні криві FAN {', '.join(map(str,selected))} на {name} та записати в ESP32 NVS?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
         if confirm != QMessageBox.StandardButton.Yes: return
+        if any(self.ordinary_fan_blocked(ch) for ch in selected):
+            return False
         self._disable_auto_for_manual_change()
         for ch in selected:
             points=curves[ch-1]
@@ -2734,12 +2848,15 @@ class FanArgbWindow(QMainWindow):
         except ValueError as exc:
             QMessageBox.warning(self, "Конфігурація", str(exc))
             return
+        if any(self.ordinary_fan_blocked(ch) for ch in range(1, 9)):
+            QMessageBox.warning(self, "Конфігурація", "Усі вісім FAN мусять мати свіжий стан без ролі помпи.")
+            return
         confirmed = QMessageBox.question(
             self, "Застосувати конфігурацію",
             "Замінити температурні криві восьми вентиляторів (запис у NVS) "
             "і застосувати режими ARGB? Тип вентиляторів та захист не змінюються.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
-        if confirmed != QMessageBox.StandardButton.Yes:
+        if confirmed != QMessageBox.StandardButton.Yes or any(self.ordinary_fan_blocked(ch) for ch in range(1, 9)):
             return
         self._disable_auto_for_manual_change()
         for index,line in enumerate(lines):
@@ -2982,6 +3099,8 @@ class FanArgbWindow(QMainWindow):
 
     def start_calibration(self) -> None:
         if getattr(getattr(self.dashboard,"profile_operation",None),"busy",False):return
+        if self.ordinary_fan_blocked(self.current_fan):
+            return
         answer = QMessageBox.question(
             self, "Калібрування RPM",
             f"Вентилятор {self.current_fan} по черзі отримає PWM від 0 до 100%. "

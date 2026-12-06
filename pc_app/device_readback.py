@@ -4,15 +4,20 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import json
 
+try:
+    from .pump_protocol import ACTIVE_STATES, valid_settings
+except ImportError:
+    from pump_protocol import ACTIVE_STATES, valid_settings
+
 
 CHANNELS = frozenset(range(1, 9))
 RESPONSE_TIMEOUT = 3.0
 SNAPSHOT_TTL = 12.0
 _PREFIX = 'READBACK '
 _END = 'READBACK_END'
-_MODES = {'auto', 'manual', 'rpm', 'calibration'}
+_MODES = {'auto', 'manual', 'rpm', 'calibration', 'pump'}
 _REASONS = {'unavailable', 'calibration', 'pwm_fault', 'pc_standby', 'master_stop',
-            'fault', 'overheat', 'sensor', 'dc_lock', 'spinup', 'stop_blocked'}
+            'fault', 'overheat', 'sensor', 'dc_lock', 'spinup', 'stop_blocked', 'pump_fault', 'pump_config'}
 
 
 @dataclass(frozen=True)
@@ -25,6 +30,9 @@ class FanReadback:
     rpm_request: int | None
     rpm: int | None
     reason: str | None
+    pump_state: str | None = None
+    pump_min_rpm: int | None = None
+    pump_run_pwm: int | None = None
 
 
 @dataclass(frozen=True)
@@ -80,7 +88,16 @@ def _parse_record(line: str) -> tuple[int, FanReadback]:
             or (mode == 'manual') != (duty is not None) or (mode == 'rpm') != (target_rpm is not None)
             or not available and (rpm is not None or reason != 'unavailable')):
         raise ValueError('inconsistent FAN readback')
-    return uptime, FanReadback(channel, available, mode, duty, pwm, target_rpm, rpm, reason)
+    pump_state = pump_min_rpm = pump_run_pwm = None
+    if mode == 'pump':
+        pump_state = _token(fan['pumpState'], ACTIVE_STATES | {'config_fault'})
+        pump_min_rpm = _nullable_int(fan['pumpMinRpm'], 65535)
+        pump_run_pwm = _nullable_int(fan['pumpRunPwm'], 255)
+        if (pump_state is None or (pump_state in ACTIVE_STATES
+                and not valid_settings(pump_min_rpm or 0, pump_run_pwm or 0))):
+            raise ValueError('inconsistent pump readback')
+    return uptime, FanReadback(channel, available, mode, duty, pwm, target_rpm, rpm, reason,
+                               pump_state, pump_min_rpm, pump_run_pwm)
 
 
 @dataclass

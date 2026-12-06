@@ -26,6 +26,7 @@ from profiles import PRESETS
 from application_profiles_ui import ApplicationProfilesDialog
 from profile_bank_ui import GlobalProfileSelector, ProfileOperation
 from fan_groups_ui import FanGroupBoard
+from benchmark_cooling_ui import BenchmarkCoolingDialog
 from native_effects_ui import NativeEffectsPanel
 from brightness_widgets import BrightnessSlider
 from native_effects_protocol import MODES as NATIVE_ARGB_MODES
@@ -1514,6 +1515,12 @@ class DashboardShell(QWidget):
         # the console workspace.
         self.diagnostics_dialog.open()
 
+    def _open_cooling_benchmark(self):
+        if self.benchmark_dialog is None:
+            self.benchmark_dialog = BenchmarkCoolingDialog(
+                lambda: self.diagnostics.readback.model.snapshot, self)
+        self.benchmark_dialog.open()
+
     def _reflow_cooling_tiles(self):
         if not hasattr(self, "_fan_tile_layout") or not hasattr(self, "fan_channel_buttons"):
             return
@@ -1596,6 +1603,10 @@ class DashboardShell(QWidget):
         layout.addWidget(toolbar)
         self._fan_groups_slot = QVBoxLayout()
         layout.addLayout(self._fan_groups_slot)
+        self.benchmark_dialog: BenchmarkCoolingDialog | None = None
+        self.benchmark_button = QPushButton("Бенчмарк охолодження…")
+        self.benchmark_button.clicked.connect(self._open_cooling_benchmark)
+        self._fan_groups_slot.addWidget(self.benchmark_button, alignment=Qt.AlignmentFlag.AlignLeft)
         self.fan_curve_editor = QWidget()
         curve_layout = QVBoxLayout(self.fan_curve_editor)
         curve_layout.setContentsMargins(0, 0, 0, 0)

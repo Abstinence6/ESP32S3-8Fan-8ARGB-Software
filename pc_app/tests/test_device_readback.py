@@ -64,6 +64,18 @@ class ReadbackTests(unittest.TestCase):
             model.observe(port, line, 4)
         self.assertEqual([r.channel for r in model.snapshot.rows], list(range(1, 9)))
 
+    def test_pump_state_keeps_configured_duty_separate_from_applied_and_tach_unknown(self):
+        model, port = self.session, self.port
+        model.set_version(port, '1')
+        model.begin(port, 1, 3)
+        model.observe(port, record(3, mode='pump', dutyRequest=None, reason='pump_fault',
+                                   pumpState='fault', pumpMinRpm=900, pumpRunPwm=40), 2)
+        model.observe(port, 'READBACK_END', 2)
+        self.assertEqual(model.status, 'live')
+        row = model.snapshot.rows[0]
+        self.assertEqual((row.pump_state, row.pump_min_rpm, row.pump_run_pwm, row.pwm, row.rpm),
+                         ('fault', 900, 40, 100, None))
+
     def test_timeout_requires_drain_and_late_frame_cannot_be_published(self):
         model, port = self.session, self.port
         model.set_version(port, '1')
