@@ -8,4 +8,5 @@ __pycache__/
 .DS_Store
 
 pc_app/_build_version.py
+pc_app/dist/
 include/GeneratedReleaseVersion.h
