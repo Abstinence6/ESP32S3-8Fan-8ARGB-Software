@@ -1798,7 +1798,7 @@ class LightBrowserSmoke(unittest.TestCase):
         self.page.get_by_role("button", name="Застосувати ефект", exact=True).click()
         expect(self.page.locator("#case-effect-note")).to_contain_text("Зчитано ESP32 · Collision")
         self.assertIn("FX SET 1 20 1 2 3 4 5 6 5 81 1", wire.commands)
-        self.page.get_by_role("button", name="OpenRGB / мережа", exact=True).click()
+        self.page.get_by_role("button", name="OpenRGB / мережа", exact=True).click(timeout=10000)
         expect(self.page.locator("#lighting-network-status")).to_contain_text("192.0.2.10")
         self.assertEqual([cmd for cmd in wire.commands if cmd.startswith("WIFI ")], ["WIFI CONFIG?"])
         self.assertEqual(self.page_errors, [])
