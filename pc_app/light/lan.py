@@ -18,7 +18,12 @@ GPIO_OFFER_SECONDS = 120
 
 POLL_SECONDS = 4.0  # Also keeps the firmware's 20-second idle timeout from expiring in the tray.
 RETRY_SECONDS = 2.0
-RETRY_ATTEMPTS = 3
+RETRY_MAX_SECONDS = 30.0
+
+
+def _retry_delay(attempts):
+    """Keep trying a verified controller without flooding an offline network."""
+    return min(RETRY_MAX_SECONDS, RETRY_SECONDS * (2 ** min(attempts, 4)))
 
 
 @dataclass(frozen=True)
@@ -262,10 +267,9 @@ class LightLan:
             except (RequestError, OSError, ValueError, ImportError):
                 if self._selection is not None:
                     self._error = 'Не вдалося підтвердити ESP32-C6 у локальній мережі.'
-                    if self._reconnecting and self._attempts < RETRY_ATTEMPTS:
-                        self._retry_at = now + RETRY_SECONDS
+                    if self._reconnecting:
+                        self._retry_at = now + _retry_delay(self._attempts)
                     else:
-                        self._reconnecting = False
                         self._selection = None
             else:
                 if self._selection is None:

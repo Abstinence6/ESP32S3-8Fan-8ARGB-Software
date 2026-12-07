@@ -287,8 +287,11 @@ def flash_app(port, target, image, phase):
             rom = rom.run_stub()
             phase('partition')
             rom.flash_spi_attach(0)
-            if detect_flash_size(rom) != '4MB':
-                raise FlashRefused('Actual flash size is not the supported 4 MB.')
+            detected_size = detect_flash_size(rom)
+            if detected_size not in ('4MB', '8MB'):
+                raise FlashRefused(f'Unsupported or unknown actual flash size: {detected_size!s}; expected 4 MB or 8 MB.')
+            # Both supported geometries retain the same independently checked
+            # 4 MB partition map. Never access the extra space on an 8 MB chip.
             rom.flash_set_parameters(FLASH_SIZE)
             slot = verified_slot(rom.read_flash(PARTITION_ADDRESS, SECTOR), target.slot, len(image.data))
             _verify_boot_selector(rom.read_flash(OTADATA_ADDRESS, 2 * SECTOR), slot)

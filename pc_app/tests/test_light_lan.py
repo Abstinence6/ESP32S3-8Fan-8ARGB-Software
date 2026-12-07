@@ -115,6 +115,29 @@ class LightLanRecoveryTests(unittest.TestCase):
         first.apply.assert_called_once_with('LED 1 17 34 51')
         second.apply.assert_not_called()
 
+    def test_verified_controller_recovers_after_more_than_three_failures(self):
+        from pc_app.light.lan import LightLan, Selection, _retry_delay
+        chosen = Selection(IP, ID, TARGET)
+        first, recovered = Mock(), Mock()
+        first.zones.side_effect = [ZONES.decode().splitlines(), OSError('offline')]
+        recovered.zones.return_value = ZONES.decode().splitlines()
+        opener = Mock(side_effect=[(first, chosen)] + [OSError('offline')] * 5 + [(recovered, chosen)])
+        owner = LightLan(connect=opener)
+        self.addCleanup(owner.close)
+        owner.connect(chosen)
+        self.await_state(owner, 'session')
+        old = owner.state()['session']
+        with patch('pc_app.light.lan.RETRY_SECONDS', 0):
+            owner._poll_at = 0
+            owner.service()
+            self.assertIsNone(owner.state()['session'])
+            self.await_state(owner, 'session')
+        self.assertEqual(opener.call_count, 7)
+        self.assertNotEqual(old, owner.state()['session'])
+        self.assertTrue(all(call.args[2] for call in opener.call_args_list[1:]))
+        self.assertEqual(_retry_delay(100), 30.0)
+        recovered.apply.assert_not_called()
+
     def test_connect_completing_after_disconnect_is_closed_not_published(self):
         from pc_app.light.lan import LightLan, Selection
         entered, finish = Event(), Event()

@@ -192,7 +192,7 @@ class FakeRom:
 
 
 class BootloaderTest(unittest.TestCase):
-    def exercise(self, rom, write):
+    def exercise(self, rom, write, flash_size: str | None = '4MB'):
         from pc_app.light.firmware_update import FlashTarget, flash_app, inspect_image
 
         raw = app()
@@ -200,7 +200,7 @@ class BootloaderTest(unittest.TestCase):
         target = FlashTarget(MAC, 'native_usb', 0x150000, '13', '2a' * 32, b'\xff' * 8, 1)
         phases = []
         fake_esptool = SimpleNamespace(detect_chip=Mock(return_value=rom))
-        fake_cmds = SimpleNamespace(detect_flash_size=lambda _: '4MB', write_flash=write)
+        fake_cmds = SimpleNamespace(detect_flash_size=lambda _: flash_size, write_flash=write)
         fake_serial = SimpleNamespace(Serial=Mock(return_value=nullcontext(object())))
         with patch.dict('sys.modules', esptool=fake_esptool, **{'esptool.cmds': fake_cmds, 'serial': fake_serial}):
             flash_app('COM7', target, image, phases.append)
@@ -230,6 +230,27 @@ class BootloaderTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.exercise(rom, write)
             write.assert_not_called()
+
+    def test_eight_megabyte_chip_requires_the_same_verified_layout(self):
+        rom = FakeRom(app())
+        write = Mock()
+        self.exercise(rom, write, '8MB')
+        write.assert_called_once()
+        self.assertIn(('size', 0x400000), rom.calls)
+        broken = FakeRom(app(), partitions=table(flags=1))
+        write = Mock()
+        with self.assertRaises(ValueError):
+            self.exercise(broken, write, '8MB')
+        write.assert_not_called()
+
+    def test_unknown_flash_sizes_are_rejected_before_write(self):
+        for size in (None, '2MB', '16MB'):
+            with self.subTest(size=size):
+                rom, write = FakeRom(app()), Mock()
+                with self.assertRaisesRegex(ValueError, 'Unsupported or unknown'):
+                    self.exercise(rom, write, size)
+                write.assert_not_called()
+                self.assertEqual(rom.calls[-1], ('reset',))
 
     def test_wrong_readback_is_not_a_completed_flash(self):
         rom = FakeRom(b'wrong data')
