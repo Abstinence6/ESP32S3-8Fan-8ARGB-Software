@@ -29,6 +29,7 @@ except ImportError:
 
 SENSOR_POLL_KEY = "sensorPollIntervalMs"
 SENSOR_POLL_MS_OPTIONS = (500, 1000, 1500, 2000, 3000)
+_INTERVAL_PROVIDERS = ("CPU", "GPU")
 
 
 def sensor_poll_interval_ms(value) -> int:
@@ -76,11 +77,12 @@ class HardwareMetric:
 
 class SensorBatch(list):
     """Backward compatible list of temperatures with additional live metrics."""
-    def __init__(self, readings=(), metrics=(), *, warning="", require_cpu_for_cooling=False):
+    def __init__(self, readings=(), metrics=(), *, warning="", require_cpu_for_cooling=False, stamps=None):
         super().__init__(readings)
         self.metrics: list[HardwareMetric] = list(metrics)
         self.warning = warning
         self.require_cpu_for_cooling = require_cpu_for_cooling
+        self.stamps: dict[str, float] = {} if stamps is None else stamps
 
 
 def _metric_type(name: str) -> tuple[str, str] | None:
@@ -419,6 +421,7 @@ class NwinfoSensorSampler:
         self.problems: dict[str, str] = {}
         self._helper_readings: list[TemperatureSensor] = []
         self._helper_metrics: list[HardwareMetric] = []
+        self._helper_stamps: dict[str, float] = {}
         self._helper_problem = ""
         self._helper_connected = False
         self._helper_client = None
@@ -432,7 +435,13 @@ class NwinfoSensorSampler:
     def set_poll_interval_ms(self, interval) -> None:
         # CPU/GPU use the chosen target interval. Slow disk/platform probes
         # retain independent limits; failed providers retain their backoff.
-        self._poll_interval_ms = sensor_poll_interval_ms(interval)
+        interval = sensor_poll_interval_ms(interval)
+        previous = self._poll_interval_ms
+        self._poll_interval_ms = interval
+        for provider in _INTERVAL_PROVIDERS:
+            deadline = self._next_scan.get(provider, 0.0)
+            if deadline > 0 and provider not in self._failures:
+                self._next_scan[provider] = (deadline - previous / 1000) + interval / 1000
 
     def set_enabled(self, providers: set[str]) -> None:
         """User-managed sensor sources. Disabled sources cannot supply stale data."""
@@ -524,9 +533,8 @@ class NwinfoSensorSampler:
                     else:
                         self.problems.pop(provider, None)
                     self._failures.pop(provider, None)
-                    interval = (self._poll_interval_ms / 1000
-                                if provider in ("CPU", "GPU") else self._frequency[provider])
-                    self._next_scan[provider] = now + interval
+                    if provider not in _INTERVAL_PROVIDERS:
+                        self._next_scan[provider] = now + self._frequency[provider]
                 else:
                     # Some platforms do not have Zen, Intel, DIMM thermistors
                     # or supported disk counters; absence is not an error.
@@ -554,12 +562,14 @@ class NwinfoSensorSampler:
                     item for item in helper_batch.metrics
                     if item.sensor_id.split("/", 2)[1].upper() in self._active_providers
                 ]
+                self._helper_stamps = getattr(helper_batch, 'stamps', {})
                 self._helper_problem = ""
                 self._helper_connected = True
                 self.problems.pop("HELPER", None)
             except Exception as exc:
                 self._helper_readings.clear()
                 self._helper_metrics.clear()
+                self._helper_stamps.clear()
                 self._helper_problem = str(exc)
                 self._helper_connected = False
                 if any(provider in self._active_providers for provider in _ELEVATED_PROVIDERS):
@@ -568,17 +578,22 @@ class NwinfoSensorSampler:
                     self.problems.pop("HELPER", None)
 
         for provider in self._active_providers:
-            if self.unprivileged and provider in _ELEVATED_PROVIDERS:
-                if (provider == "CPU" and provider not in self._inflight
-                        and now >= self._next_scan[provider]):
-                    self._inflight[provider] = self._executor.submit(_fetch_standard_cpu_metrics)
+            if provider in self._inflight or now < self._next_scan[provider]:
                 continue
-            if provider not in self._inflight and now >= self._next_scan[provider]:
+            if self.unprivileged and provider in _ELEVATED_PROVIDERS:
+                if provider != "CPU":
+                    continue
+                self._inflight[provider] = self._executor.submit(_fetch_standard_cpu_metrics)
+            else:
                 self._inflight[provider] = self._executor.submit(
                     fetch_temperatures,
                     self._timeout[provider],
                     (provider,),
                 )
+            if provider in _INTERVAL_PROVIDERS:
+                # A fast probe has already run during this interval. Do not add
+                # another whole interval when its result is harvested.
+                self._next_scan[provider] = now + self._poll_interval_ms / 1000
 
         fresh = self._fresh_temperature_sensors(now)
         if fresh:
@@ -601,6 +616,14 @@ class NwinfoSensorSampler:
             key=lambda item: (item.kind, item.name.casefold()),
         )
 
+    def sample_stamps(self, now: float) -> dict[str, float]:
+        """Monotonic receipt of each provider batch, not the Light poll time."""
+        return {
+            **{row.sensor_id: stamp for cache in (self._latest, self._metric_latest)
+               for stamp, rows in cache.values() if 0 <= now - stamp < self._max_age for row in rows},
+            **{sensor_id: stamp for sensor_id, stamp in self._helper_stamps.items() if 0 <= now - stamp < 5},
+        }
+
     @property
     def helper_connected(self) -> bool:
         return self._helper_connected and not self._helper_problem
@@ -609,5 +632,6 @@ class NwinfoSensorSampler:
         self._closed = True
         self._helper_readings.clear()
         self._helper_metrics.clear()
+        self._helper_stamps.clear()
         if self._owns_executor:
             self._executor.shutdown(wait=False, cancel_futures=True)

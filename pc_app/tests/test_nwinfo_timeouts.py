@@ -25,6 +25,31 @@ class ImmediateExecutor:
 
 
 class ProviderIsolationTests(unittest.TestCase):
+    def test_fast_cpu_and_gpu_dispatch_at_configured_cadence_not_harvest_plus_interval(self):
+        clock = 0.0
+        calls = []
+
+        def read(timeout, providers):
+            calls.append((clock, providers[0]))
+            return nwinfo_sensors.parse_nwinfo_temperatures(
+                {"Sensors": {providers[0]: {"Fixture": {"Temperature": 58.0}}}})
+
+        with patch.object(nwinfo_sensors, "fetch_temperatures", side_effect=read), \
+                patch.object(nwinfo_sensors, "standard_user_mode", return_value=False):
+            sampler = nwinfo_sensors.NwinfoSensorSampler(executor=ImmediateExecutor())
+            self.addCleanup(sampler.close)
+            sampler.set_enabled({"GPU", "CPU", "SMART"})
+            sampler.set_poll_interval_ms(500)
+            for clock in (10.0, 10.5, 11.0):
+                sampler.poll(now=clock)
+            sampler.set_poll_interval_ms(3000)
+            for clock in (11.5, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0):
+                sampler.poll(now=clock)
+
+        for provider in ("CPU", "GPU"):
+            self.assertEqual([stamp for stamp, source in calls if source == provider], [10, 10.5, 11, 14, 17])
+        self.assertEqual([stamp for stamp, source in calls if source == "SMART"], [15, 19])
+
     def test_gpu_still_updates_if_cpu_provider_times_out(self):
         def read(timeout=4.0, providers=("CPU", "GPU", "SMART")):
             if providers == ("CPU",):

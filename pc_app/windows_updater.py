@@ -8,6 +8,7 @@ never deletes the original. No elevation, shell commands or policy bypass.
 from __future__ import annotations
 
 import hashlib
+from importlib import import_module
 import os
 from pathlib import Path
 import re
@@ -17,11 +18,6 @@ import subprocess
 import sys
 import tempfile
 import time
-
-try:
-    from .github_updates import download_release
-except ImportError:
-    from github_updates import download_release
 
 PREFIX = ".fanargb-update-"
 INSTALL_FLAG = "--fanargb-install-update"
@@ -38,7 +34,7 @@ def supported() -> bool:
     return os.name == "nt" and bool(getattr(sys, "frozen", False))
 
 
-def _validate_stage(stage: Path, target: Path) -> None:
+def validate_stage(stage: Path, target: Path) -> None:
     if (stage.is_symlink() or not stage.is_dir() or
             stage.resolve().parent != target.resolve().parent or
             not re.fullmatch(r"\.fanargb-update-[a-z0-9_]{8,32}", stage.name) or
@@ -49,7 +45,7 @@ def _validate_stage(stage: Path, target: Path) -> None:
 def cleanup_stage(stage: Path, target: Path) -> bool:
     """Remove only the known files from the verified, private staging folder."""
     try:
-        _validate_stage(stage, target)
+        validate_stage(stage, target)
         for name in ("new.exe", "helper.exe", "rollback.exe", "ready", "ready.tmp", "confirmed"):
             (stage / name).unlink(missing_ok=True)
         stage.rmdir()
@@ -70,12 +66,18 @@ def file_digest(path: Path) -> str:
 
 
 def prepare_update(release, target: Path) -> tuple[Path, str]:
+    # Legacy S3 discovery is not needed by the shared installer itself.
+    legacy = import_module('.github_updates', __package__) if __package__ else import_module('github_updates')
+    return prepare_staged(target, lambda path: legacy.download_release(release, "windows", path)[0])
+
+
+def prepare_staged(target: Path, stage_verified) -> tuple[Path, str]:
     target = target.resolve()
     if not target.is_file() or target.suffix.lower() != ".exe":
         raise ValueError("Не визначено поточний EXE")
     stage = Path(tempfile.mkdtemp(prefix=PREFIX, dir=target.parent))
     try:
-        digest, _ = download_release(release, "windows", stage / "new.exe")
+        digest = stage_verified(stage / "new.exe")
         if file_digest(stage / "new.exe") != digest:
             raise ValueError("Контрольна сума EXE не збігається")
         # Copy the already-running local binary, not an untrusted helper.
@@ -98,10 +100,10 @@ def _launch(executable: Path, *args: str):
                             env=env, close_fds=True)
 
 
-def launch_helper(stage: Path, target: Path, digest: str) -> None:
-    _validate_stage(stage, target)
+def launch_helper(stage: Path, target: Path, digest: str, *, restart_args=()) -> None:
+    validate_stage(stage, target)
     _launch(stage / "helper.exe", INSTALL_FLAG, str(target.resolve()), digest,
-            str(os.getpid()))
+            str(os.getpid()), *restart_args)
 
 
 def wait_parent(pid: int, timeout_ms: int = 60000) -> None:
@@ -142,7 +144,7 @@ def replace_after_exit(source: Path, target: Path, *, timeout: float = 30.0) -> 
 
 
 def acknowledge_startup(stage: Path, target: Path, token: str) -> None:
-    _validate_stage(stage, target)
+    validate_stage(stage, target)
     if not re.fullmatch(r"[0-9a-f]{32}", token):
         raise ValueError("Invalid update startup token")
     temp = stage / "ready.tmp"
@@ -181,8 +183,8 @@ def wait_startup(process, stage: Path, token: str, *, timeout: float = 60.0) -> 
 
 
 def install_staged(stage: Path, target: Path, digest: str, *,
-                   replace=replace_after_exit, launch=_launch, confirm=wait_startup) -> None:
-    _validate_stage(stage, target)
+                   replace=replace_after_exit, launch=_launch, confirm=wait_startup, restart_args=()) -> None:
+    validate_stage(stage, target)
     if not re.fullmatch(r"[0-9a-f]{64}", digest) or file_digest(stage / "new.exe") != digest:
         raise ValueError("Контрольна сума оновлення не збігається")
     if not target.is_file() or not (stage / "helper.exe").is_file():
@@ -191,7 +193,7 @@ def install_staged(stage: Path, target: Path, digest: str, *,
     replace(stage / "new.exe", target)
     try:
         token = secrets.token_hex(16)
-        process = launch(target, VERIFY_FLAG, str(stage), token)
+        process = launch(target, VERIFY_FLAG, str(stage), token, *restart_args)
         confirm(process, stage, token)
     except UpdateUnconfirmed:
         # The EXE may still be running (including a GUI that won the race).
@@ -204,14 +206,16 @@ def install_staged(stage: Path, target: Path, digest: str, *,
         raise
 
 
-def run_helper(args: list[str]) -> int:
-    if not supported() or len(args) != 3:
+def run_helper(args: list[str], *, app_name="FanARGBControl", allowed_restart_args=()) -> int:
+    restart_args = args[3:]
+    if (not supported() or len(args) < 3 or len(restart_args) != len(set(restart_args))
+            or any(arg not in allowed_restart_args for arg in restart_args)):
         return 2
     stage = Path(sys.executable).resolve().parent
     target = Path(args[0]).resolve()
     waited = False
     try:
-        _validate_stage(stage, target)
+        validate_stage(stage, target)
         if Path(sys.executable).name.lower() != "helper.exe":
             raise ValueError("Некоректний процес оновлення")
         pid = int(args[2])
@@ -219,17 +223,17 @@ def run_helper(args: list[str]) -> int:
             raise ValueError("Некоректний PID")
         wait_parent(pid)
         waited = True
-        install_staged(stage, target, args[1])
+        install_staged(stage, target, args[1], restart_args=restart_args)
         return 0
     except (OSError, ValueError) as exc:
         import ctypes
         ctypes.windll.user32.MessageBoxW(
-            None, f"Не вдалося оновити FanARGBControl:\n{exc}\n"
+            None, f"Не вдалося оновити {app_name}:\n{exc}\n"
                   f"Резервна копія: {stage / 'helper.exe'}",
-            "FanARGBControl", 0x10)
+            app_name, 0x10)
         if waited and target.is_file() and not isinstance(exc, UpdateUnconfirmed):
             try:
-                _launch(target, SKIP_FLAG)
+                _launch(target, SKIP_FLAG, *restart_args)
             except OSError:
                 pass
         return 1

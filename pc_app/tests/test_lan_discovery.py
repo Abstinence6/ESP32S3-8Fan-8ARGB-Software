@@ -29,6 +29,15 @@ class LanDiscoveryTests(unittest.TestCase):
             with self.subTest(changes=changes):
                 self.assertIsNone(candidate_from_service(self.info(**changes)))
 
+    def test_c6_control_advertisement_with_no_ota_port(self):
+        for connector in ("CDC", "UART"):
+            target = f"FANARGB-OTA-V1:ESP32C6-LIGHT-{connector}"
+            with self.subTest(connector=connector):
+                candidate = candidate_from_service(self.info(target=target, web_port="0", ota_port="0"))
+                self.assertIsNotNone(candidate)
+                assert candidate is not None
+                self.assertEqual(candidate.target, target)
+
     def test_duplicate_id_with_different_addresses_is_not_selected(self):
         first = candidate_from_service(self.info())
         other = LanCandidate(first.device_id, "192.168.1.16", first.target, "development")

@@ -7,12 +7,15 @@ from collections import deque, OrderedDict
 import threading
 import time
 try:
-    from .lan_ota import address, TARGETS
+    from .lan_endpoint import address, LEGACY_TARGETS
     from .network_diagnostics import device_id
 except ImportError:
-    from lan_ota import address, TARGETS
+    from lan_endpoint import address, LEGACY_TARGETS
     from network_diagnostics import device_id
 PORT=8766
+# C6 uses the same identity field shape but does not speak legacy OTA.
+C6_TARGETS = ("FANARGB-OTA-V1:ESP32C6-LIGHT-CDC", "FANARGB-OTA-V1:ESP32C6-LIGHT-UART")
+TARGETS = LEGACY_TARGETS + C6_TARGETS
 HELLO=b"FANARGB-LAN-2\n"
 LIMIT=1024
 HEADER=struct.Struct("!HI")
@@ -64,6 +67,8 @@ def usb_only(command):
 class LanPort:
     is_lan=True
     is_proxy=False
+    device_id: str | None = None
+    target: str | None = None
     def __init__(self,ip):
         self.ip=address(ip)
         sock=socket.create_connection((self.ip,PORT),timeout=1.5)
@@ -224,9 +229,11 @@ def open_buffered_lan(ip, cancelled):
     return BufferedLanPort(transport)
 
 
-def verify_lan_identity(transport, cancelled, identifier, target, *, timeout=2.5):
+def verify_lan_identity(transport, cancelled, identifier, target, *, timeout=2.5,
+                        allowed_targets=TARGETS, replay_readback=True):
     """Read-only proof before exposing a discovered/reconnected socket to GUI."""
-    if device_id(identifier) != identifier or target not in TARGETS:
+    if (identifier is None) != (target is None) or (identifier is not None and
+            (device_id(identifier) != identifier or target not in allowed_targets)):
         raise ValueError("Некоректний ID або апаратний варіант контролера")
     if cancelled.is_set():
         raise OSError("LAN connection cancelled")
@@ -252,13 +259,25 @@ def verify_lan_identity(transport, cancelled, identifier, target, *, timeout=2.5
             raw, _, remainder = lines.partition(b"\n")
             lines = bytearray(remainder)
             text = raw.decode("ascii", "strict").strip()
-            fields = dict(token.split("=", 1) for token in text.split() if "=" in token)
+            if not text.startswith(("FW VERSION=", "WIFI_CONFIG ")):
+                continue
+            tokens = [token.split("=", 1) for token in text.split() if "=" in token]
+            fields = dict(tokens)
+            if len(tokens) != len(fields):
+                raise LanProtocolError("Duplicate LAN identity field")
             if text.startswith("FW VERSION="):
+                if version is not None:
+                    raise LanProtocolError("Duplicate LAN version readback")
                 version = fields
-            elif text.startswith("WIFI_CONFIG "):
+            else:
+                if wifi is not None:
+                    raise LanProtocolError("Duplicate LAN Wi-Fi readback")
                 wifi = fields
         if version is not None and wifi is not None:
+            if identifier is None:
+                identifier, target = version.get("DEVICE_ID"), version.get("TARGET")
             if (version.get("LAN_API") != "2" or version.get("DEVICE_ID") != identifier or
+                    not identifier or device_id(identifier) != identifier or target not in allowed_targets or
                     wifi.get("DEVICE_ID") != identifier or version.get("TARGET") != target or
                     wifi.get("CONNECTED") != "1" or wifi.get("IP") != transport.ip):
                 raise LanProtocolError("ID, мережа або апаратний варіант ESP32 не збігається з вибраним контролером")
@@ -268,10 +287,11 @@ def verify_lan_identity(transport, cancelled, identifier, target, *, timeout=2.5
             except ValueError:
                 raise LanProtocolError("Некоректна версія протоколу ESP32") from None
             # The dashboard still receives normal capability/config readbacks.
-            transport.pending[:0] = consumed
+            if replay_readback:
+                transport.pending[:0] = consumed
             transport.device_id = identifier
             transport.target = target
-            return
+            return version
     raise LanProtocolError("ESP32 не підтвердив свій ID; підключення скасовано")
 
 

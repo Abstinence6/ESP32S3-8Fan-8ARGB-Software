@@ -7,10 +7,10 @@ import threading
 import time
 
 try:
-    from .lan_ota import TARGETS, address
+    from .lan_control import TARGETS, address
     from .network_diagnostics import device_id
 except ImportError:
-    from lan_ota import TARGETS, address
+    from lan_control import TARGETS, address
     from network_diagnostics import device_id
 
 SERVICE_TYPE = "_fanargb._tcp.local."

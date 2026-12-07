@@ -44,19 +44,20 @@ def pack_packet(device: int, cmd: int, body: bytes) -> bytes:
     return HEADER.pack(MAGIC, device, cmd, len(body)) + body
 
 
-def controller_description(counts: tuple[int, ...], protocol: int) -> bytes:
+def controller_description(counts: tuple[int, ...], protocol: int, *, name="FanARGB ESP32-S3",
+                           serial="ESP32S3-8Fan-8ARGB", location="USB via FanARGBControl") -> bytes:
     """OpenRGB SDK Controller Description block for versions 0 and 1."""
     if protocol not in (0, 1) or len(counts) != 8 or not any(counts) or any(not 0 <= n <= 170 for n in counts):
         raise ValueError("Invalid OpenRGB device layout")
     total = sum(counts)
     dev = struct.pack("<i", 4)  # DEVICE_TYPE_LEDSTRIP
-    dev += _s("FanARGB ESP32-S3")
+    dev += _s(name)
     if protocol >= 1:
         dev += _s("FanARGB")
     dev += _s("8 independent addressable LED strips")
     dev += _s("7")
-    dev += _s("ESP32S3-8Fan-8ARGB")
-    dev += _s("USB via FanARGBControl")
+    dev += _s(serial)
+    dev += _s(location)
     dev += struct.pack("<Hi", 1, 0)  # num_modes, active_mode
     dev += _s("Direct")
     dev += struct.pack("<i", 0)  # mode value, SDK v0/v1
@@ -86,10 +87,12 @@ def _colors(raw: bytes) -> bytes:
 
 
 class OpenRGBNativeServer:
-    def __init__(self, port: int = PORT):
+    def __init__(self, port: int = PORT, *, name="FanARGB ESP32-S3",
+                 serial="ESP32S3-8Fan-8ARGB", location="USB via FanARGBControl"):
         self.port = port
         self.host = HOST
         self.led_counts: tuple[int, ...] = ()
+        self._identity = dict(name=name, serial=serial, location=location)
         self._listener: socket.socket | None = None
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
@@ -97,6 +100,10 @@ class OpenRGBNativeServer:
         self._frames: OrderedDict[int, bytes] = OrderedDict()
         self._colors: list[bytearray] = []
         self.connections = 0
+
+    @property
+    def address(self):
+        return self._listener.getsockname() if self._listener is not None else None
 
     def start(self, counts) -> None:
         counts = tuple(counts)
@@ -106,7 +113,8 @@ class OpenRGBNativeServer:
             return
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+            sock.setsockopt(socket.SOL_SOCKET, exclusive if exclusive is not None else socket.SO_REUSEADDR, 1)
             sock.bind((self.host, self.port))
             sock.listen(1)
             sock.settimeout(0.25)
@@ -140,7 +148,7 @@ class OpenRGBNativeServer:
             return pack_packet(dev, cmd, struct.pack("<I", 1))
         if cmd == REQUEST_DATA and dev == 0 and len(payload) in (0, 4):
             protocol = 0 if len(payload) == 0 else min(VERSION, struct.unpack("<I", payload)[0])
-            return pack_packet(dev, cmd, controller_description(self.led_counts, protocol))
+            return pack_packet(dev, cmd, controller_description(self.led_counts, protocol, **self._identity))
         if cmd in (SET_CLIENT_NAME, SET_CUSTOM_MODE) or dev != 0:
             return None
         if cmd == UPDATE_ZONE and len(payload) >= 10:
@@ -155,9 +163,13 @@ class OpenRGBNativeServer:
                 return None
             rgb = _colors(payload[6:])
             offset = 0
-            for zone, num in enumerate(self.led_counts):
-                self._enqueue(zone, rgb[offset:offset + num * 3])
-                offset += num * 3
+            with self._lock:
+                for zone, num in enumerate(self.led_counts):
+                    if num:
+                        row = rgb[offset:offset + num * 3]
+                        self._colors[zone][:] = row
+                        self._frames[zone + 1] = row
+                    offset += num * 3
         elif cmd == UPDATE_SINGLE and len(payload) == 8:
             index, color = struct.unpack("<i4s", payload)
             if not 0 <= index < sum(self.led_counts):
@@ -208,6 +220,11 @@ class OpenRGBNativeServer:
                         continue
                     except (OSError, ValueError):
                         break
+            # A later peer must not inherit queued writes or partial-update
+            # colors from the peer that just disconnected.
+            with self._lock:
+                self._frames.clear()
+                self._colors = [bytearray(n * 3) for n in self.led_counts]
 
     def stop(self) -> None:
         self._stop.set()

@@ -192,6 +192,7 @@ class SensorHelperClient:
         now = time.monotonic()
         temperatures: dict[str, TemperatureSensor] = {}
         metrics: dict[str, HardwareMetric] = {}
+        stamps = {}
         for row in samples:
             parsed = self._parse_sample(row, now)
             if parsed is None:
@@ -199,10 +200,12 @@ class SensorHelperClient:
             provider, sensor, metric = parsed
             if metric is not None:
                 metrics[metric.sensor_id] = metric
+                stamps[metric.sensor_id] = float(row['sampled'])
             elif sensor is not None:
                 temperatures[sensor.sensor_id] = sensor
+                stamps[sensor.sensor_id] = float(row['sampled'])
         return SensorBatch(sorted(temperatures.values(), key=lambda s: s.name.casefold()),
-                           sorted(metrics.values(), key=lambda m: (m.kind, m.name.casefold())))
+                           sorted(metrics.values(), key=lambda m: (m.kind, m.name.casefold())), stamps=stamps)
 
     @staticmethod
     def _parse_sample(row, now):

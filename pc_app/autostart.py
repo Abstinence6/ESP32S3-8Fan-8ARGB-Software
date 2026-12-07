@@ -280,9 +280,9 @@ def build_sensor_helper_install_script(archive_path: str, archive_sha256: str,
     if not re_full_sha256(archive_sha256):
         raise ValueError("Некоректний SHA-256 пакета помічника")
     return (
-        "$ErrorActionPreference='Stop';"
+        _SCHEDULER_PREAMBLE +
         f"$archive={ps_quote(str(archive))};$expected={ps_quote(archive_sha256.upper())};"
-        "trap {$ErrorActionPreference='Continue';if ($stage -and (Test-Path -LiteralPath $stage)) {Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue};if ($secureArchive) {Remove-Item -LiteralPath $secureArchive -Force -ErrorAction SilentlyContinue};Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue;if ($target -and (Test-Path -LiteralPath $target) -and (Get-ScheduledTask -TaskName 'FanARGB Sensor Helper' -ErrorAction SilentlyContinue)) {Start-ScheduledTask -TaskName 'FanARGB Sensor Helper' -ErrorAction SilentlyContinue};Write-Error $_;exit 1};"
+        "trap {$ErrorActionPreference='Continue';if ($stage -and (Test-Path -LiteralPath $stage)) {Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue};if ($secureArchive) {Remove-Item -LiteralPath $secureArchive -Force -ErrorAction SilentlyContinue};Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue;if ($stoppedTask -and (Test-Path -LiteralPath $target)) {Start-ScheduledTask -InputObject $stoppedTask -ErrorAction SilentlyContinue};Write-Error $_;exit 1};"
         f"$expectedUser={ps_quote(user_name)};"
         "$identity=[Security.Principal.WindowsIdentity]::GetCurrent();"
         "if ($identity.Name -ne $expectedUser) {throw 'UAC має бути підтверджений для того самого Windows-користувача'};"
@@ -311,18 +311,20 @@ def build_sensor_helper_install_script(archive_path: str, archive_sha256: str,
         "$installedHash=(Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash;if ($installedHash -ne $archiveHash) {throw 'SHA-256 розпакованого файла не збігається'} }; } finally {$zip.Dispose()};"
         "$helper=Join-Path $stage 'SensorHelper.exe';if (!(Test-Path -LiteralPath $helper -PathType Leaf)) {throw 'SensorHelper.exe відсутній'};"
         "if (!(Get-ChildItem -LiteralPath $stage -Recurse -File -Filter nwinfo.exe | Select-Object -First 1)) {throw 'NWinfo відсутній у пакеті'};"
-        "$task=Get-ScheduledTask -TaskName 'FanARGB Sensor Helper' -ErrorAction SilentlyContinue;"
-        "if ($task) {$oldAction=$task.Actions | Select-Object -First 1;if ([IO.Path]::GetFullPath($oldAction.Execute) -ne [IO.Path]::GetFullPath((Join-Path $target 'SensorHelper.exe')) -or $task.Principal.UserId -ne $expectedUser) {throw 'Існує однойменне завдання з іншим шляхом або користувачем'};"
-        "Stop-ScheduledTask -TaskName 'FanARGB Sensor Helper' -ErrorAction SilentlyContinue;for($i=0;$i -lt 20;$i++){Start-Sleep -Milliseconds 250;$state=(Get-ScheduledTask -TaskName 'FanARGB Sensor Helper').State;if($state -eq 'Ready'){break}};if($state -eq 'Running') {throw 'Сенсорний помічник не зупинився'};};"
+        + _sensor_helper_task_guard() +
+        "if ($task -and $task.State -eq 'Running') {Stop-ScheduledTask -InputObject $task;"
+        "for($i=0;$i -lt 20;$i++){Start-Sleep -Milliseconds 250;$state=(Get-ScheduledTask -TaskPath '\\' -TaskName 'FanARGB Sensor Helper').State;if($state -ne 'Running'){break}};"
+        "if($state -eq 'Running') {throw 'Сенсорний помічник не зупинився'};$stoppedTask=$task;};"
         "if (Test-Path -LiteralPath $target) {if ([IO.Path]::GetFullPath($target) -ne [IO.Path]::GetFullPath((Join-Path $base 'SensorHelper'))) {throw 'Відмова: шлях не збігається'};Move-Item -LiteralPath $target -Destination $backup};"
         "try {Move-Item -LiteralPath $stage -Destination $target;"
         "$principal=New-ScheduledTaskPrincipal -UserId $expectedUser -LogonType Interactive -RunLevel Highest;"
         "$action=New-ScheduledTaskAction -Execute (Join-Path $target 'SensorHelper.exe') -WorkingDirectory $target;"
         "$trigger=New-ScheduledTaskTrigger -AtLogOn -User $expectedUser;"
         "$settings=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -MultipleInstances IgnoreNew -StartWhenAvailable;"
-        "Register-ScheduledTask -TaskName 'FanARGB Sensor Helper' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null;"
-        "Start-ScheduledTask -TaskName 'FanARGB Sensor Helper';if (Test-Path -LiteralPath $backup) {Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue};"
-        "} catch {if (Test-Path -LiteralPath $target) {Remove-Item -LiteralPath $target -Recurse -Force};if (Test-Path -LiteralPath $backup) {Move-Item -LiteralPath $backup -Destination $target} else {Unregister-ScheduledTask -TaskName 'FanARGB Sensor Helper' -Confirm:$false -ErrorAction SilentlyContinue};throw};"
+        "$register=@{TaskPath='\\';TaskName='FanARGB Sensor Helper';Action=$action;Trigger=$trigger;Principal=$principal;Settings=$settings};"
+        "if ($task) {$register.Force=$true};$registered=Register-ScheduledTask @register;"
+        "Start-ScheduledTask -InputObject $registered;if (Test-Path -LiteralPath $backup) {Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue};"
+        "} catch {if ($registered -and !$task) {Unregister-ScheduledTask -InputObject $registered -Confirm:$false -ErrorAction SilentlyContinue};if (Test-Path -LiteralPath $target) {Remove-Item -LiteralPath $target -Recurse -Force};if (Test-Path -LiteralPath $backup) {Move-Item -LiteralPath $backup -Destination $target};throw};"
         "Remove-Item -LiteralPath $secureArchive -Force -ErrorAction SilentlyContinue;Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue;"
     )
 
@@ -331,17 +333,43 @@ def re_full_sha256(value: str) -> bool:
     return len(value) == 64 and all(char in "0123456789abcdefABCDEF" for char in value)
 
 
+# Scheduler can return a bare account name even for tasks registered with a qualified name.
+_SENSOR_HELPER_USER_MATCH = (
+    'function Test-HelperTaskUser([string]$account) {'
+    'if ([string]::IsNullOrWhiteSpace($account) -or !$identity.User) {return $false};'
+    'if ($account -eq $identity.User.Value) {return $true};'
+    'try {return [Security.Principal.NTAccount]::new($account).Translate('
+    '[Security.Principal.SecurityIdentifier]).Value -eq $identity.User.Value} catch {return $false}'
+    '};'
+)
+
+
+def _sensor_helper_task_guard() -> str:
+    return (
+        _SENSOR_HELPER_USER_MATCH +
+        "$task=Get-ScheduledTask -ErrorAction Stop | Where-Object {$_.TaskPath -eq '\\' -and $_.TaskName -eq 'FanARGB Sensor Helper'};"
+        "if ($task -and (@($task.Actions).Count -ne 1 -or $task.Actions[0].Execute -ine (Join-Path $target 'SensorHelper.exe') "
+        '-or $task.Actions[0].Arguments -or $task.Actions[0].WorkingDirectory -ine $target '
+        "-or !(Test-HelperTaskUser $task.Principal.UserId) -or $task.Principal.LogonType -ne 'Interactive' "
+        "-or $task.Principal.RunLevel -ne 'Highest' -or $task.Settings.MultipleInstances -ne 'IgnoreNew' "
+        "-or @($task.Triggers).Count -ne 1 -or $task.Triggers[0].CimClass.CimClassName -ne 'MSFT_TaskLogonTrigger' "
+        "-or !(Test-HelperTaskUser $task.Triggers[0].UserId))) {throw 'Existing helper task does not match this user and installation'};"
+    )
+
+
 def build_sensor_helper_remove_script(user_name: str) -> str:
     return (
         "$ErrorActionPreference='Stop';$env:PSModulePath=Join-Path $PSHOME 'Modules';"
         f"$expectedUser={ps_quote(user_name)};"
-        "if ([Security.Principal.WindowsIdentity]::GetCurrent().Name -ne $expectedUser) {throw 'UAC має бути підтверджений для того самого Windows-користувача'};"
+        "$identity=[Security.Principal.WindowsIdentity]::GetCurrent();"
+        "if ($identity.Name -ne $expectedUser) {throw 'UAC має бути підтверджений для того самого Windows-користувача'};"
         "$base=[IO.Path]::GetFullPath((Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)) 'FanARGBControl'));"
         "$target=[IO.Path]::GetFullPath((Join-Path $base 'SensorHelper'));"
         "if (!$target.StartsWith($base + [IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)) {throw 'Некоректний шлях видалення'};"
-        "$task=Get-ScheduledTask -TaskName 'FanARGB Sensor Helper' -ErrorAction SilentlyContinue;"
-        "if ($task) {$action=$task.Actions | Select-Object -First 1;if ([IO.Path]::GetFullPath($action.Execute) -ne [IO.Path]::GetFullPath((Join-Path $target 'SensorHelper.exe')) -or $task.Principal.UserId -ne $expectedUser) {throw 'Існує однойменне завдання з іншим шляхом або користувачем'};"
-        "Stop-ScheduledTask -TaskName 'FanARGB Sensor Helper' -ErrorAction SilentlyContinue;for($i=0;$i -lt 20;$i++){Start-Sleep -Milliseconds 250;$state=(Get-ScheduledTask -TaskName 'FanARGB Sensor Helper').State;if($state -eq 'Ready'){break}};if($state -eq 'Running') {throw 'Сенсорний помічник не зупинився'};Unregister-ScheduledTask -TaskName 'FanARGB Sensor Helper' -Confirm:$false};"
+        + _sensor_helper_task_guard() +
+        "if (!$task) {return};"
+        "if ($task.State -eq 'Running') {Stop-ScheduledTask -InputObject $task;for($i=0;$i -lt 20;$i++){Start-Sleep -Milliseconds 250;$state=(Get-ScheduledTask -TaskPath '\\' -TaskName 'FanARGB Sensor Helper').State;if($state -ne 'Running'){break}};if($state -eq 'Running') {throw 'Сенсорний помічник не зупинився'};};"
+        'Unregister-ScheduledTask -InputObject $task -Confirm:$false;'
         "if (Test-Path -LiteralPath $target) {Remove-Item -LiteralPath $target -Recurse -Force};"
     )
 

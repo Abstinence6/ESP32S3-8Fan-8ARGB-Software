@@ -9,10 +9,10 @@ from dataclasses import dataclass, asdict
 import json
 from ipaddress import IPv4Address
 try:
-    from .lan_ota import TARGETS, address
+    from .lan_control import TARGETS, address
     from .network_diagnostics import device_id
 except ImportError:
-    from lan_ota import TARGETS, address
+    from lan_control import TARGETS, address
     from network_diagnostics import device_id
 
 LAST_CONNECTION_KEY = "lastConnectionV1"

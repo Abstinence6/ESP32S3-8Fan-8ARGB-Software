@@ -43,7 +43,7 @@ from e131_ownership import ForegroundE131Listener
 from protocol import validate_curve, DEFAULT_CURVE, make_curve_command, parse_curve, parse_status, parse_led_counts
 from serial_owner import SerialPortLeasedError, SerialPortUnownedError, SerialProxyClient
 from lan_control import open_buffered_lan, open_verified_lan, LanProtocolError, usb_only, address as lan_address
-from lan_ota import TARGETS as LAN_TARGETS
+from lan_control import TARGETS as LAN_TARGETS
 from network_diagnostics import NetworkDiagnostics, device_id
 from lan_control_ui import LanDialog
 from serial_tx import SerialTransmitter

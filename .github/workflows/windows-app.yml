@@ -1,17 +1,17 @@
-name: Windows desktop application
+name: FanARGB Light for Windows
 
 on:
   push:
-    branches: ['**']
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+    branches: [light]
     paths:
       - 'pc_app/**'
-      - 'scripts/**'
+      - 'scripts/package_light_release.py'
       - '.github/workflows/windows-app.yml'
   pull_request:
+    branches: [light]
     paths:
       - 'pc_app/**'
-      - 'scripts/**'
+      - 'scripts/package_light_release.py'
       - '.github/workflows/windows-app.yml'
   workflow_dispatch:
 
@@ -19,115 +19,42 @@ permissions:
   contents: read
 
 jobs:
-  exe:
-    if: github.event_name != 'push' || !github.event.deleted
-    runs-on: windows-latest
+  light:
+    if: >-
+      ${{ !github.event.deleted && (github.ref == 'refs/heads/light' ||
+      (github.event_name == 'pull_request' && github.base_ref == 'light')) }}
+    # The pinned NWinfo source requires the Visual Studio 2026 v145 toolset.
+    runs-on: windows-2025-vs2026
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Stamp Windows build identity
-        shell: bash
+          architecture: x64
+      - name: Install Light build dependencies
+        run: python -m pip install -r pc_app/light/requirements.txt "pyinstaller>=6,<7"
+      - name: Set up Chromium for browser tests
         run: |
-          commit=$(git rev-parse HEAD)
-          test "$commit" = "$(git rev-parse "${GITHUB_SHA}^{commit}")"
-          version=development
-          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag ]]; then
-            version="$GITHUB_REF_NAME"
-          fi
-          python scripts/stamp_version.py --component windows --version "$version" --commit "$commit"
-          echo "SOURCE_COMMIT=$commit" >> "$GITHUB_ENV"
-      - name: Install dependencies
-        run: python -m pip install -r pc_app/requirements.txt pyinstaller
-      - name: Run the full offscreen test suite and render the UI preview
-        env:
-          QT_QPA_PLATFORM: offscreen
-          SAVE_DASHBOARD_PREVIEW: '1'
-        run: python -m unittest discover -s pc_app/tests -v
-      - uses: actions/upload-artifact@v4
-        with:
-          name: FanARGBControl-UI-preview
-          path: dist/ui-preview/*.png
-          if-no-files-found: error
+          python -m pip install "playwright>=1.50,<2"
+          python -m playwright install chromium
+      - name: Test Light without hardware
+        run: python -m unittest discover -s pc_app/tests -p "test_light_*.py" -v
       - uses: microsoft/setup-msbuild@v2
-      - name: Build verified NWinfo user-mode sensor engine
+        with:
+          msbuild-architecture: x64
+      - name: Build and inspect the Light package
         shell: pwsh
-        run: ./pc_app/prepare_nwinfo.ps1 -OutputDirectory dist/nwinfo
-      - name: Build protected sensor helper payload
-        run: python -m PyInstaller --clean --noconfirm --onedir --windowed --paths pc_app --add-data "dist/nwinfo;nwinfo" --name SensorHelper pc_app/sensor_helper_entry.py
-      - name: Render application icon
-        run: python pc_app/app_icon.py dist/fanargb.ico
-      - name: Bundle EXE
-        run: python -m PyInstaller --icon dist/fanargb.ico --add-data "pc_app/assets/fanargb.svg;assets" --clean --noconfirm --windowed --onefile --paths pc_app --add-data "dist/nwinfo;nwinfo" --add-data "dist/SensorHelper;SensorHelper" --collect-all esptool --collect-all soundcard --collect-all zeroconf --collect-all ifaddr --name FanARGBControl pc_app/main.py
-      - name: Verify Windows bundle includes local modules
-        run: python pc_app/verify_windows_bundle.py dist/FanARGBControl.exe dist/SensorHelper
-      - name: Write Windows release checksums and manifest
-        run: python scripts/build_manifest.py --component windows --directory dist --commit $env:SOURCE_COMMIT --file FanARGBControl.exe
-      - name: Package the Windows update
-        working-directory: dist
-        run: python -m zipfile -c FanARGBControl-Windows.zip FanARGBControl.exe manifest.json SHA256SUMS
-      - name: Verify the packaged EXE with the application updater
-        shell: bash
-        run: |
-          python - <<'PYTHON'
-          from filecmp import cmp
-          from pathlib import Path
-          from tempfile import TemporaryDirectory
-
-          from pc_app.github_updates import WINDOWS_ZIP, extract_verified_asset
-
-          dist = Path("dist")
-          with TemporaryDirectory() as tmp:
-              extracted = Path(tmp) / "FanARGBControl.exe"
-              extract_verified_asset((dist / WINDOWS_ZIP).read_bytes(), "windows", extracted)
-              if not cmp(extracted, dist / extracted.name, shallow=False):
-                  raise SystemExit("Packaged EXE differs from the verified build")
-          PYTHON
+        run: ./pc_app/build_windows.ps1
+      - name: Smoke-test the packaged loopback UI
+        run: python -m pc_app.light.verify_bundle --smoke pc_app/dist/light/FanARGBLight.exe
+      - name: Smoke-test packaged restart and rollback on an isolated copy
+        run: python -m pc_app.light.verify_bundle --smoke-restart pc_app/dist/light/FanARGBLight.exe
       - uses: actions/upload-artifact@v4
         with:
-          name: FanARGBControl-Windows
-          path: dist/FanARGBControl-Windows.zip
+          name: FanARGBLight-Windows
+          path: pc_app/dist/light/FanARGBLight-Windows.zip
           if-no-files-found: error
           compression-level: 0
-
-  publish:
-    needs: exe
-    if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
-    concurrency: windows-release-${{ github.ref }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: FanARGBControl-Windows
-          path: release
-      - name: Publish the Windows update from the tagged main history
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          tag="$GITHUB_REF_NAME"
-          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          commit=$(git rev-parse "${GITHUB_SHA}^{commit}")
-          test "$(git rev-parse "refs/tags/${tag}^{commit}")" = "$commit"
-          git merge-base --is-ancestor "$commit" refs/remotes/origin/main
-
-          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' > "$RUNNER_TEMP/release-tags"
-          if grep -Fxq -- "$tag" "$RUNNER_TEMP/release-tags"; then
-            echo "Release $tag already exists" >&2
-            exit 1
-          fi
-          printf 'Windows desktop application %s, built from commit %s.\n\nThe ZIP includes FanARGBControl.exe, manifest.json and SHA256SUMS.\n' \
-            "$tag" "$commit" > "$RUNNER_TEMP/release-notes.md"
-          gh release create "$tag" release/FanARGBControl-Windows.zip \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --target "$commit" --title "$tag" --notes-file "$RUNNER_TEMP/release-notes.md"

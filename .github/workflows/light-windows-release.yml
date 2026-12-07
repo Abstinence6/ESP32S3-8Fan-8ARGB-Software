@@ -1,0 +1,64 @@
+name: FanARGB Light Windows release assets
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: New stable Light version (MAJOR.MINOR.PATCH; 0.0.0 is reserved for tests)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  release-assets:
+    if: github.repository == 'Abstinence6/ESP32S3-8Fan-8ARGB-Software' && github.ref == 'refs/heads/light'
+    # The pinned NWinfo source requires the Visual Studio C++ v145 toolset.
+    runs-on: windows-2025-vs2026
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - uses: microsoft/setup-msbuild@v2
+        with:
+          msbuild-architecture: x64
+      - name: Install Windows x64 dependencies and Chromium
+        run: |
+          python -m pip install -r pc_app/light/requirements.txt "pyinstaller>=6,<7" "playwright>=1.50,<2"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m playwright install chromium
+      - name: Verify exact source and stable version
+        env:
+          VERSION: ${{ inputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$VERSION" != '0.0.0'
+          python -m scripts.package_light_release windows-tag "light-windows-v$VERSION"
+      - name: Test Light without hardware
+        run: python -m unittest discover -s pc_app/tests -p "test_light_*.py" -v
+      - name: Build the candidate and an isolated prior-version test fixture
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          ./pc_app/build_windows.ps1 -LightVersion $env:VERSION
+          ./pc_app/build_windows.ps1 -LightVersion 0.0.0
+      - name: Verify cross-version restart and rollback before handing off assets
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          python -m pc_app.light.verify_bundle --smoke-restart pc_app/dist/light/release-0.0.0/FanARGBLight.exe --replacement "pc_app/dist/light/release-$env:VERSION/FanARGBLight.exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FanARGBLight-GitHub-Release-Assets
+          path: |
+            pc_app/dist/light/release-${{ inputs.version }}/FanARGBLight.exe
+            pc_app/dist/light/release-${{ inputs.version }}/FanARGBLight.exe.json
+          if-no-files-found: error
+          compression-level: 0

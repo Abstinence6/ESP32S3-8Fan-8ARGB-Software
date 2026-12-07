@@ -1,0 +1,10 @@
+pyserial>=3.5,<4
+zeroconf>=0.148,<0.155
+esptool==4.9.0
+cryptography>=46,<52
+psutil>=6,<8
+numpy>=1.26,<3; platform_system == "Windows"
+soundcard>=0.4.5,<0.6; platform_system == "Windows"
+pefile==2024.8.26
+# Windows notification-area icon and local IPC; the control UI stays in the browser.
+PySide6-Essentials>=6.11.2,<7; platform_system == "Windows"

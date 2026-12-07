@@ -1,5 +1,7 @@
 # Windows application for ESP32-S3 Fan & ARGB Controller
 
+On the `light` branch, the default PC app and Windows package are [FanARGB Light](light/README.md). The rest of this page describes the legacy `FanARGBControl` desktop app on `main`; those fan, desktop, and updater features do not apply to Light.
+
 ## v8 — full ESP32 configuration via PC
 
 From **ESP32** in the Windows app: read the current controller settings,
@@ -199,9 +201,9 @@ with the hardware. Existing DC-output and thermal protections still apply.
 - Without the GUI running, the ESP does **not** know CPU/GPU temperatures. Automatic mode remains at full speed by design; independent thermistors or coolant probes could later provide autonomous control.
 - The app only reads NWinfo-reported hardware temperatures; it never changes your motherboard's fan configuration.
 
-## Package a Windows EXE
+## Package a legacy Windows EXE (`main` only)
 
-The GitHub Actions `windows-app.yml` workflow packages the app with PyInstaller and uploads the `.exe` as a downloadable workflow artifact. To build locally:
+The following build commands are for the `main` branch. On `light`, the same script and workflow build only the [Light CI package](light/README.md#build-the-windows-ci-package-locally).
 
 ```powershell
 py -3 -m pip install -r requirements.txt pyinstaller

@@ -99,6 +99,32 @@ class LanIdentityTests(unittest.TestCase):
         finally:
             peer.close()
 
+    def test_c6_control_identity_does_not_expand_legacy_ota_targets(self):
+        from pc_app.lan_ota import TARGETS as OTA_TARGETS
+        from pc_app.port_recovery import LanIdentity, decode_last_connection, encode_last_connection
+        for connector in ("CDC", "UART"):
+            target = f"FANARGB-OTA-V1:ESP32C6-LIGHT-{connector}"
+            with self.subTest(connector=connector):
+                self.assertNotIn(target, OTA_TARGETS)
+                peer = ControllerPeer(target=target)
+                original = socket.create_connection
+                try:
+                    with patch("pc_app.lan_control.socket.create_connection",
+                               side_effect=lambda endpoint, timeout: original(("127.0.0.1", peer.port), timeout=timeout)):
+                        port = open_verified_lan("192.168.1.15", threading.Event(), ID, target)
+                    try:
+                        self.assertEqual(port.device_id, ID)
+                        self.assertEqual(port.target, target)
+                        identity = LanIdentity(port.ip, ID, target)
+                        self.assertEqual(decode_last_connection(encode_last_connection(identity=identity)),
+                                         ("lan", identity))
+                        self.assertEqual(peer.commands, [b"VERSION?", b"WIFI CONFIG?"])
+                    finally:
+                        port.close()
+                        port._thread.join(2)
+                finally:
+                    peer.close()
+
     def test_mismatched_identity_target_or_cross_readback_is_rejected(self):
         for kwargs in (dict(identifier="001122334455"), dict(target="FANARGB-OTA-V1:N16R8-PROTO2-DC"),
                        dict(wifi_identifier="001122334455")):

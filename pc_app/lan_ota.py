@@ -4,30 +4,20 @@ from __future__ import annotations
 import hashlib
 import hmac
 import http.client
-import ipaddress
 import json
 from pathlib import Path
 import re
 
 try:
     from .firmware_update import _inspect_application_bytes
+    from .lan_endpoint import address, LEGACY_TARGETS as TARGETS
 except ImportError:
     from firmware_update import _inspect_application_bytes
+    from lan_endpoint import address, LEGACY_TARGETS as TARGETS
 
 PORT = 8765
 MAX_IMAGE = 4 * 1024 * 1024
-TARGETS = ("FANARGB-OTA-V1:N16R8-R2-DC", "FANARGB-OTA-V1:N16R8-R2-LOCKED",
-           "FANARGB-OTA-V1:N16R8-PROTO-DC", "FANARGB-OTA-V1:N16R8-PROTO-LOCKED",
-           "FANARGB-OTA-V1:N16R8-PROTO2-DC", "FANARGB-OTA-V1:N16R8-PROTO2-LOCKED",
-           "FANARGB-OTA-V1:N16R8-LC25-DC", "FANARGB-OTA-V1:N16R8-LC25-LOCKED")
 HEX = re.compile(r"[0-9a-f]{64}\Z")
-
-
-def address(value: str) -> str:
-    ip = ipaddress.IPv4Address(value.strip())
-    if not any(ip in ipaddress.IPv4Network(network) for network in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")):
-        raise ValueError("Потрібна локальна IPv4-адреса ESP32")
-    return str(ip)
 
 
 def key_bytes(value: str) -> bytes:
