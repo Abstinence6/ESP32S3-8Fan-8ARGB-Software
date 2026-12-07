@@ -917,6 +917,27 @@ class LightSerial:
             except OSError as exc:
                 raise self._lost(OSError('USB diagnostic read failed; connect and read again.')) from exc
 
+    def pc_power_pulse(self, action, session):
+        if action not in ('press', 'force'):
+            raise RequestError('Unknown PC power action.')
+        from .gpio import read_pins
+        with self._lock:
+            self._require_session_locked(session)
+            try:
+                caps = self._version()
+                if caps.get('TARGET') != 'ESP32C6_LIGHT' or caps.get('PC_PULSE') != '1':
+                    raise RequestError('Controller firmware does not support PC power pulse.', 409)
+                pins = read_pins(self, True)
+                if pins['pending'] or pins.get('pc_effective', [-1])[0] < 0:
+                    raise RequestError('Configure and activate the PC power GPIO first.', 409)
+                self._write('PC FORCE' if action == 'force' else 'PC PRESS')
+                self._expect('OK PC_PULSE', 'PC power pulse')
+                return {'accepted': True, 'milliseconds': 2000 if action == 'force' else 500}
+            except DeviceRejected as exc:
+                raise RequestError(str(exc), 409) from exc
+            except OSError as exc:
+                raise self._lost(OSError('PC power command failed; do not retry automatically.')) from exc
+
     def gpio(self, action="read", body=None):
         from .gpio import assignment, configuration, identity as gpio_identity, read_pins, save_count, save_map, save_pin, validate
 
@@ -975,7 +996,8 @@ class LightSerial:
                 revision = token_hex(16)
                 self._gpio_offer = (revision, identity, configuration(current))
                 return {**current, "supported": True, "writable": identity is not None, "revision": revision,
-                        "port": self._port, "verification": verification, "counts": counts, "count": count}
+                        "port": self._port, "verification": verification, "counts": counts, "count": count,
+                        "power_pulse": caps.get('PC_PULSE') == '1'}
             except DeviceRejected as exc:
                 raise RequestError(str(exc), 409) from exc
             except OSError as exc:

@@ -51,6 +51,7 @@ POST_FIELDS = {
     "/api/pc-sensors/interval": {"interval_ms"},
     "/api/pc-sensors/retry": set(),
     "/api/diagnostics/console": {"operation"},
+    "/api/pc-power": {"action", "confirm"},
     "/api/argb": {"channel", "kind", "value"},
     "/api/argb/profiles": {"action", "value"},
     "/api/layout": {"revision", "layout"},
@@ -486,6 +487,13 @@ class LightHandler(BaseHTTPRequestHandler):
                     raise RequestError('Supply the current USB connection session.')
                 result = self.light.controller.diagnostic_console(self._read_body()['operation'], sessions[0])
                 self._json(200, result)
+                return
+            if self.path == '/api/pc-power':
+                session = self._check_usb_session(required=True)
+                body = self._read_body()
+                if body['confirm'] is not True:
+                    raise RequestError('Explicit confirmation is required.')
+                self._json(200, self.light.controller.pc_power_pulse(body['action'], session))
                 return
             if self.path not in ("/api/connect", "/api/disconnect", "/api/auto-connect", "/api/releases/windows", "/api/argb/profiles"):
                 self._check_usb_session(required=local or self.path in ('/api/lighting/inputs', '/api/rgb'))

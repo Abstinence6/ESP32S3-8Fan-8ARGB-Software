@@ -590,7 +590,8 @@
             <td class="case-help" data-status>—</td>
           </tr>
         </template>
-        <p id="gpio-pc-help" class="case-help" hidden>PWR_SW лише резервує вихід: він не керує кнопкою живлення. PWR_LED показує рівень входу під час зчитування, а не стан вбудованого LED. Використовуйте ізольований інтерфейс 3,3 В із зовнішнім зміщенням; не під’єднуйте GPIO безпосередньо до материнської плати.</p>
+        <p id="gpio-pc-help" class="case-help" hidden>PWR_SW: низький рівень у спокої, високий імпульс 0,5 с або 2 с. Потрібна опторозв'язка та незалежне апаратне обмеження імпульсу. PWR_LED — лише рівень входу, а не підтверджений стан ПК.</p>
+        <div class="case-actions"><button id="pc-power-press" type="button" disabled>Натиснути кнопку ПК · 0,5 с</button><button id="pc-power-force" type="button" disabled>Примусове натискання · 2 с</button></div><p id="pc-power-status" class="case-help" role="status"></p>
         <p id="gpio-count-help" class="case-help" hidden>Вкажіть фактичну кількість LED (1–170) і збережіть її в потрібному рядку. Зміна зупинить поточний ефект лише цього каналу.</p>
         <form id="gpio-form" class="case-form" hidden>
           <p class="case-help">Оберіть GPIO за схемою вашої плати. Збереження не перемикає активні виходи: для цього потрібен окремий перезапуск.</p>

@@ -2855,6 +2855,9 @@ function renderGpio() {
   const active = pins ? gpioAssignments(pins, 'effective') : [];
   const draft = editable ? gpioMapDraft(pins) : configured;
   byId('gpio-pc-help').hidden = !pins?.pc_configured;
+  const powerReady = !!usbSession() && pins?.power_pulse === true && !pins.pending && pins.pc_effective?.[0] >= 0 && !busy && !snapshot?.firmware?.active;
+  byId('pc-power-press').disabled = !powerReady;
+  byId('pc-power-force').disabled = !powerReady;
   let mapInvalid = false;
   for (const [index, row] of gpioRows.entries()) {
     if (row.role) {
@@ -3121,6 +3124,24 @@ function renderSettings() {
 }
 
 function bindGpio() {
+  for (const action of ['press', 'force']) {
+    byId(`pc-power-${action}`).addEventListener('click', async () => {
+      if (busy || !usbSession()) return;
+      const text = action === 'force' ? 'Подати 2-секундний імпульс? ПК може примусово вимкнутися.' : 'Подати 0,5-секундний імпульс кнопки ПК?';
+      if (!window.confirm(text)) return;
+      busy = true;
+      renderGpio();
+      try {
+        await request('/api/pc-power', {action, confirm: true});
+        setText('pc-power-status', 'Команду прийнято. Стан живлення ПК не підтверджено.');
+      } catch (error) {
+        setText('pc-power-status', messageFor(error));
+      } finally {
+        busy = false;
+        renderGpio();
+      }
+    });
+  }
   byId('lan-gpio-refresh').addEventListener('click', () => {
     if (busy || autoReading || !lanSession()) return;
     gpioReadback = null;

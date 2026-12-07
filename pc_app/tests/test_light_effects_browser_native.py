@@ -94,10 +94,24 @@ class C6EffectsBrowser(unittest.TestCase):
                 select.select_option('sensors')
                 expect(page.locator('#case-reactive-controls')).to_be_visible()
                 self.assertEqual(page.evaluate('document.documentElement.scrollWidth'), 550)
-                page.locator('#case-reactive-refresh').click()
+                with page.expect_response(lambda response: response.url.endswith('/api/lighting/inputs') and
+                                          response.request.post_data_json.get('action') == 'status') as refreshed:
+                    page.locator('#case-reactive-refresh').click()
+                self.assertEqual(refreshed.value.status, 200)
+                expect(page.locator('#case-reactive-bind')).to_be_enabled()
                 page.locator('#case-reactive-slot').select_option('3')
                 page.locator('#case-reactive-source').select_option('temp:nwinfo/cpu')
-                page.locator('#case-reactive-bind').click()
+                with page.expect_response(lambda response: response.url.endswith('/api/lighting/inputs') and
+                                          response.request.post_data_json.get('action') == 'slot') as bound:
+                    page.locator('#case-reactive-bind').click()
+                self.assertEqual(bound.value.status, 200)
+                self.assertEqual(bound.value.json()['result']['slots'][2], 'temp:nwinfo/cpu')
+                # Binding is asynchronous; observe the actual transmitted sample
+                # before asking the ESP to report whether that sample is fresh.
+                deadline = time.monotonic() + 5
+                while 'RVAL 3 553' not in commands and time.monotonic() < deadline:
+                    time.sleep(.02)
+                self.assertIn('RVAL 3 553', commands)
                 page.locator('#case-apply-effect').click()
                 expect(page.locator('#case-effect-note')).to_contain_text('55.3')
                 self.assertIn('RVAL 3 553', commands)

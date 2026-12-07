@@ -61,6 +61,10 @@ POST accepts `{ "revision": "<revision from GET>", "layout": {…editable subset
 
 Legacy draft group: `{channels:[1,2],layout:0,gap:0,reverse:0,mode:2,speed:3,bright:64,direction:0,fade:1200,primary:[20,160,255],secondary:[255,50,140],boot:false}`. `channels` is ordered, unique, 1–8; it can be empty for a draft. `reverse` is a channel-bit mask limited to members. Layout 0–24 (spatial from 11), mode 1–30, speed 1–10, gap 0–64, brightness 0–255, direction 0/1, fade 0–10000 ms; firmware may advertise lower maxima.
 
+## PC power pulse: `POST /api/pc-power`
+
+Body is exactly `{ "action": "press" | "force", "confirm": true }`; a fresh USB session and `PC_PULSE=1` are mandatory. GPIO must already be active in the C6 role table and no map change may be pending. Press outputs HIGH for 500 ms; force outputs HIGH for 2000 ms. Both return an acceptance acknowledgement, not confirmed PC state. Lost acknowledgements are never retried automatically. The external optocoupler circuit must enforce a hardware pulse limit independently of firmware; LAN power control is not exposed.
+
 ## Lighting: `POST /api/lighting`
 
 Body is exactly `{ "action": "…", "value": {…} }`. Success is `{ "ok": true, "result": {…} }`; `result` is action-specific, from fresh device readback except explicitly identified transient acknowledgments. No cooling, temperature-feed, networking enable/credentials, generic SDK forwarding, or arbitrary console input.

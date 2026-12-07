@@ -1447,6 +1447,37 @@ class LightBrowserSmoke(unittest.TestCase):
         expect(visibility).not_to_be_checked()
         self.assertEqual(self.page_errors, [])
 
+    def test_pc_power_buttons_require_confirmation_and_send_scoped_actions(self):
+        defaults = [0, 1, 2, 3, 19, 20, 21, 22]
+        self.gpio_readback = dict(supported=True, writable=True, port='COM7', revision='sample',
+                                  state='VALID', pending=False, allowed=[*defaults, 18, 23],
+                                  configured=defaults, effective=defaults, verification=None,
+                                  count=None, counts=[30] * 8, pc_configured=[18, 23],
+                                  pc_effective=[18, 23], pwr_led_level=None, power_pulse=True)
+        calls = []
+        def power(route):
+            calls.append(route.request.post_data_json)
+            route.fulfill(json={'accepted': True})
+        self.context.route('**/api/pc-power', power)
+        self.open()
+        self.page.get_by_role('button', name='Контролер', exact=True).click()
+        self.page.get_by_role('button', name='GPIO', exact=True).click()
+        press = self.page.locator('#pc-power-press')
+        force = self.page.locator('#pc-power-force')
+        expect(press).to_be_enabled()
+        self.page.once('dialog', lambda dialog: dialog.dismiss())
+        press.click()
+        self.assertEqual(calls, [])
+        self.page.once('dialog', lambda dialog: dialog.accept())
+        press.click()
+        expect(self.page.locator('#pc-power-status')).to_contain_text('не підтверджено')
+        self.page.once('dialog', lambda dialog: dialog.accept())
+        with self.page.expect_response('**/api/pc-power'):
+            force.click()
+        expect(self.page.locator('#pc-power-status')).to_contain_text('не підтверджено')
+        self.assertEqual(calls, [{'action': 'press', 'confirm': True}, {'action': 'force', 'confirm': True}])
+        self.assertEqual(self.page_errors, [])
+
     def test_gpio_table_keeps_configured_power_role_when_sense_is_unknown(self):
         from pc_app.tests.test_light_gpio import PinWire
 
