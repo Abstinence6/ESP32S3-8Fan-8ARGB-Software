@@ -59,7 +59,7 @@ class _NativePowerWindow:
                 if bytes(event_type) not in (b'windows_generic_MSG', b'windows_dispatcher_MSG'):
                     return False, 0
                 msg = ctypes.cast(int(pointer), ctypes.POINTER(wintypes.MSG)).contents
-                if int(msg.hwnd or 0) != hwnd:
+                if int(msg.hWnd or 0) != hwnd:
                     return False, 0
                 return callback(int(msg.message), int(msg.wParam), int(msg.lParam))
 
