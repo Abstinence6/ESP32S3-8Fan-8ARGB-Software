@@ -105,15 +105,19 @@ class GameReceiverTest(unittest.TestCase):
         self.port = self.game.snapshot()['port']
 
     def post(self, payload=None, *, headers=None, path='/gsi'):
-        peer = http.client.HTTPConnection('127.0.0.1', self.port, timeout=2)
-        try:
-            peer.request('POST', path, json.dumps(event() if payload is None else payload),
-                         {'Content-Type': 'application/json', **(headers or {})})
-            response = peer.getresponse()
-            response.read()
-            return response.status
-        finally:
-            peer.close()
+        body = json.dumps(event() if payload is None else payload).encode('utf-8')
+        fields = {'Host': f'127.0.0.1:{self.port}', 'Content-Type': 'application/json',
+                  'Content-Length': str(len(body)), **(headers or {})}
+        request = (f'POST {path} HTTP/1.1\r\n' + ''.join(f'{key}: {value}\r\n' for key, value in fields.items())
+                   + '\r\n').encode('ascii') + body
+        # Invalid headers are rejected before reading the body. Send this small
+        # fixture in one write so a separate body write cannot race that close.
+        with socket.create_connection(('127.0.0.1', self.port), timeout=2) as peer:
+            peer.sendall(request)
+            with http.client.HTTPResponse(peer) as response:
+                response.begin()
+                response.read()
+                return response.status
 
     def test_valid_real_http_frames_are_selected_bounded_and_fresh(self):
         self.assertEqual(self.post(), 204)
