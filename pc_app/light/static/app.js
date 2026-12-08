@@ -910,13 +910,12 @@ function drawCase() {
       else drawCaseObject(map, point, ch - 1, 'argb');
     }
   } else {
-    // Main's PhysicalCaseCanvas sorts individual fan and strip objects by
-    // camera depth. A strip and its fan can sit at different XYZ positions.
+    // Each channel has one visible object: its selected strip or fan.
     const eye = {side: [0, -1, 0], front: [1, 0, 0], top: [0, 0, 1], iso: [1, -1, 1]}[caseView];
     const objects = channels.flatMap((ch) => {
       const i = ch - 1;
-      return (draft.geometry.strips[i] ? ['fan', 'argb'] : ['argb'])
-        .map((part) => ({i, part, depth: dot(caseObject(i, part).entry.xyz, eye)}));
+      const part = 'argb';
+      return {i, part, depth: dot(caseObject(i, part).entry.xyz, eye)};
     });
     objects.sort((a, b) => a.depth - b.depth);
     for (const item of objects) drawCaseObject(map, point, item.i, item.part);
@@ -950,7 +949,7 @@ function renderCase() {
   if (!vinga && caseView === 'vinga') caseView = 'side';
   byId('case-view').querySelector('[value="vinga"]').disabled = !vinga;
   const bar = draft.geometry.strips[i];
-  if (!bar || caseView === 'xy' || caseView === 'vinga') casePart = 'argb';
+  casePart = 'argb';
   const {entry, strip, fixed, label, fan, basis, half} = caseObject(i, casePart);
   const group = draft.groups[caseGroup];
   setText('case-target', group ? draft.group_names[caseGroup] || groupFallback(caseGroup) : zoneTitle(caseChannel));
@@ -972,7 +971,7 @@ function renderCase() {
   byId('case-channel').value = caseChannel;
   byId('case-kind').value = bar ? 'strip' : 'ring';
   byId('case-part').value = casePart;
-  toggleCaseFields(['case-part', 'case-part-label'], !bar || caseView === 'xy');
+  toggleCaseFields(['case-part', 'case-part-label'], true);
   byId('case-length').value = strip?.size[0] ?? '';
   byId('case-mount').value = fan.plane;
   byId('case-air').value = fan.airflow;
