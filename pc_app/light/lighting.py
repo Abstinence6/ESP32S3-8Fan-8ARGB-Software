@@ -9,7 +9,7 @@ from ..native_effects_protocol import MODES, make_fx_set
 from .transport import RequestError, _wire_fields
 
 FX = {"mode", "primary", "secondary", "speed", "brightness", "direction"}
-STRIP = {"count", "reverse", "brightness"}
+STRIP = {"count", "reverse", "brightness", "led_counts"}
 FIELDS = {
     "effect": {"channel", *FX}, "effects": {"channel"},
     "group_get": {"slot"}, "group_set": {"slot", "group", "positions"},
@@ -45,6 +45,14 @@ def _positions(positions):
     return [p + [_int(entry[2], 0, 359)] for p, entry in zip(xy, positions)]
 
 
+def _fan_counts(value):
+    if type(value) is not dict or value.keys() != {"ring", "hub"}:
+        raise ValueError("Expected exactly the fan ring and hub LED counts.")
+    ring, hub = (_int(value[key], 0, 170) for key in ("ring", "hub"))
+    _int(ring + hub, 1, 170)
+    return {"ring": ring, "hub": hub}
+
+
 def validate(action, values):
     if type(action) is not str or action not in FIELDS or not isinstance(values, dict):
         raise RequestError("Unexpected lighting action or fields.")
@@ -76,6 +84,10 @@ def validate(action, values):
                 _int(values["count"], 1, 170)
             if "brightness" in values:
                 _int(values["brightness"], 0, 255)
+            if "led_counts" in values:
+                counts = _fan_counts(values["led_counts"])
+                if "count" in values and sum(counts.values()) != values["count"]:
+                    raise ValueError("Fan ring and hub counts must add up to the channel LED count.")
     except ValueError as exc:
         raise RequestError(str(exc)) from exc
 
@@ -139,14 +151,30 @@ def _group(wire, slot):
         raise OSError("Invalid FXGROUP readback.") from exc
 
 
-def _strip(wire, channel):
+def _fan_geometry(wire, channel, count):
+    f = _read_fields(wire, f"FANLED? {channel}", "FANLED", ("CH", channel))
+    try:
+        if f.keys() != {"CH", "RING", "HUB", "LEDS"}:
+            raise ValueError("Unexpected fan geometry fields.")
+        counts = _fan_counts({key.lower(): _wire_int(f[key], 0, 170) for key in ("RING", "HUB")})
+        if sum(counts.values()) != _wire_int(f["LEDS"], 1, 170) or sum(counts.values()) != count:
+            raise ValueError("Fan geometry does not match channel length.")
+        return counts
+    except (KeyError, ValueError) as exc:
+        raise OSError("Invalid fan geometry readback.") from exc
+
+
+def _strip(wire, channel, *, fan_geometry=False):
     f = _read_fields(wire, f"STRIPCFG? {channel}", "STRIPCFG", ("CH", channel))
     status = _read_fields(wire, "ARGBSTATUS", "ARGBSTATUS")
     try:
-        return dict(channel=channel, count=_wire_int(f["LEDS"], 1, 170), reverse=bool(_wire_int(f["REVERSE"], 0, 1)),
-                    brightness=_wire_int(f["BRIGHT"], 0, 255), budget_ma=_wire_int(status["LIMIT_MA"], 100, 20000))
+        row = dict(channel=channel, count=_wire_int(f["LEDS"], 1, 170), reverse=bool(_wire_int(f["REVERSE"], 0, 1)),
+                   brightness=_wire_int(f["BRIGHT"], 0, 255), budget_ma=_wire_int(status["LIMIT_MA"], 100, 20000))
     except (KeyError, ValueError) as exc:
         raise OSError("Invalid channel configuration readback.") from exc
+    if fan_geometry:
+        row["led_counts"] = _fan_geometry(wire, channel, row["count"])
+    return row
 
 
 def _network(wire):
@@ -262,14 +290,29 @@ def run(wire, action, values):
         marker = f" ON={int(values['enabled'])}" if action == "calibration" else ""
         _send(wire, f"{verb} {channel}{set_value}", f"OK {verb} CH={channel}{marker}")
         return {**values, "acknowledged": True}
+    caps = wire._version()
+    if "led_counts" in values:
+        _need(caps, "FAN_GEOMETRY")
+    fan_geometry = caps.get("FAN_GEOMETRY") == "1"
     _targets(wire, channel)
-    before = _strip(wire, channel)
+    before = _strip(wire, channel, fan_geometry=fan_geometry)
     if action == "channel_get":
         return before
+    if "led_counts" in values and sum(values["led_counts"].values()) != values.get("count", before["count"]):
+        raise RequestError("Fan ring and hub counts must add up to the current channel LED count.", 409)
     # Each setter reads the current budget inside the controller, so no stale
     # host copy can overwrite a budget changed by another transport.
+    # Setters are sequential: a later failure leaves earlier writes applied.
+    # Never retry automatically; the caller must reread after a failed save.
     for key, verb, ack in (("count", "STRIP", "OK STRIP_SAVED"), ("reverse", "REVERSE", "OK STRIP_SAVED"),
                            ("brightness", "BRIGHT", "OK")):
         if key in values and before[key] != values[key]:
             _send(wire, f"{verb} {channel} {int(values[key])}", ack)
-    return _confirm(_strip(wire, channel), values)
+    if "led_counts" in values:
+        # Legacy length changes deliberately reset the partition to all rim LEDs.
+        current_counts = ({"ring": values["count"], "hub": 0} if values.get("count", before["count"]) != before["count"]
+                          else before["led_counts"])
+        if current_counts != values["led_counts"]:
+            counts = values["led_counts"]
+            _send(wire, f"FANLED {channel} {counts['ring']} {counts['hub']}", "OK FANLED")
+    return _confirm(_strip(wire, channel, fan_geometry=fan_geometry), values)

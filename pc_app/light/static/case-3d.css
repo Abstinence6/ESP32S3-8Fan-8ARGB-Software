@@ -42,6 +42,8 @@
 }
 .case-3d-figure {
   width: min(100%, 600px);
+  min-width: 0;
+  max-width: 100%;
 }
 .case-3d-figure > figcaption:empty {
   display: none;
@@ -136,7 +138,7 @@
 }
 @media (max-width: 500px) {
   .case-3d-toolbar .case-view-controls { flex-basis: 100%; }
-  .case-3d-toolbar #case-view { max-width: none; }
+  .case-3d-toolbar #case-view { min-width: 0; max-width: none; }
   .case-3d-nav button { width: 36px; min-height: 36px; }
   .case-3d-viewport .case-3d-tag { min-width: 32px; min-height: 32px; }
 }

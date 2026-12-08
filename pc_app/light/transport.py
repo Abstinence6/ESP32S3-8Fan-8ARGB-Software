@@ -823,9 +823,10 @@ class LightSerial:
         extended = isinstance(action, str) and action in lighting_effects.ACTIONS
         handler = lighting_effects if extended else lighting
         handler.validate(action, values)
+        fan_geometry = action == 'channel_set' and 'led_counts' in values
         with self._lock:
             self._require_connection()
-            if extended and (not session or self._session != session):
+            if (extended or fan_geometry) and (not session or self._session != session):
                 raise RequestError('USB connection session changed; read the controller again.', 409)
             try:
                 return handler.run(self, action, values)

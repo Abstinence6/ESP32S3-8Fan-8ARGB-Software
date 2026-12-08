@@ -42,7 +42,7 @@ let case3DViewer={
   setLights(value){colors=value;},cancelDrag(){},
 };
 ${['defaultCase','rotateXYZ','caseObject','caseFanLedCounts','drawCase','paintCase3D','addPreviewLeds',
-  'drawEffectPreview','groupPixelPosition','previewPlans','restartCasePreview'].map(fn).join('\n\n')}
+  'drawEffectPreview','spatialPreviewIndex','groupPixelPosition','previewPlans','restartCasePreview'].map(fn).join('\n\n')}
 function setup(counts){
   draft=defaultCase();draft.argb_mask=3;caseChannel=1;caseGroup=null;scope='all';
   draft.geometry.fans[0].led_counts={...counts};draft.positions[0][2]=45;
@@ -65,6 +65,47 @@ function verifySelected(expectedIndices){
     assert.equal(fillIndex(circle.attrs.fill),expectedIndices[i]);assert.equal(colorIndex(rgb[i]),expectedIndices[i]);
     near(circle.attrs['fill-opacity'],.65*128/255);
   });
+}
+
+// Physical reference coordinates are independent of both renderer helpers and
+// the app's groupPixelPosition. A channel is wired outer first, then center.
+function expectedFanPoint(counts,angle,reversed,led){
+  const central=led>=counts.ring,quantity=central?counts.hub:counts.ring;
+  const ordinal=led-(central?counts.ring:0),turn=Math.floor(angle*quantity/360);
+  const shifted=(ordinal+turn)%quantity,position=reversed?quantity-1-shifted:shifted;
+  const phase=position*2*Math.PI/quantity,radius=central?24*18/86:24;
+  return [radius*Math.sin(phase),-radius*Math.cos(phase)];
+}
+function expectedSpatialIndex(layout,point,tick=0,direction=0){
+  const [x,y]=point,width=555,height=493,dx=x-width/2,dy=y-height/2;
+  const radius=Math.hypot(width/2,height/2),field=(direction?-1:1)*2*Math.PI*(tick%1024)/1024;
+  const value={
+    11:()=>x/width,
+    12:()=>y/height,
+    15:()=>Math.hypot(dx,dy)/radius,
+    23:()=>Math.hypot(dx-width*.325*Math.cos(field),dy-height*.325*Math.sin(field))/(1.65*radius),
+    24:()=>.5+(dx*Math.cos(field)+dy*Math.sin(field))/(2*radius),
+  }[layout];
+  assert.equal(typeof value,'function',`Missing independent spatial reference ${layout}`);
+  return Math.max(0,Math.min(255,Math.round(value()*255)));
+}
+function configureSpatial(counts,{layout=11,angle=47,groupReverse=false,channelReverse=false,direction=0}={}){
+  run(`setup(${JSON.stringify(counts)});draft.positions[0]=[278,246,${angle}];caseGroup=0;
+    draft.groups[0]={...groupDefaults(),channels:[1],layout:${layout},mode:1,speed:3,bright:128,
+      reverse:${groupReverse?1:0},direction:${direction}};
+    reads.set(1,{count:16,reverse:${channelReverse}});drawEffectPreview();drawCase();`);
+}
+function expectedFanIndices(counts,{layout=11,angle=47,groupReverse=false,channelReverse=false,direction=0,tick=0}={}){
+  const count=counts.ring+counts.hub;
+  return Array.from({length:count},(_,physical)=>{
+    const led=channelReverse?count-1-physical:physical;
+    const [x,y]=expectedFanPoint(counts,angle,groupReverse,led);
+    return expectedSpatialIndex(layout,[278+x,246+y],tick,direction);
+  });
+}
+function planPositions(tick=0){
+  return val(`(()=>{const plan=previewPlans(draft.groups[caseGroup]).get(1);
+    return Array.from({length:plan.count},(_,led)=>plan.position(led,${tick}));})()`);
 }
 
 test('169 outer + 1 center produces 170 matching DTO, 2D, 3D and color positions',()=>{
@@ -120,5 +161,62 @@ test('single-center LED and legacy split migration use the same helper end to en
   run('delete draft.geometry.fans[0].led_counts;draft.geometry.fans[0].led_layout="ring-hub";drawEffectPreview();drawCase()');
   assert.deepEqual(val('sceneDTO.zones[0].ledCounts'),{ring:12,hub:4});
   verifySelected(Array.from({length:16},(_,i)=>i));
+});
+
+test('spatial plans use independent outer/center angles and radii in both previews',()=>{
+  const counts={ring:12,hub:6};
+  for(const layout of [11,12,15])for(const groupReverse of [false,true])for(const channelReverse of [false,true]){
+    // 47 degrees shifts the 12-LED rim by one LED and the 6-LED hub by zero.
+    const options={layout,angle:47,groupReverse,channelReverse};
+    configureSpatial(counts,options);
+    assert.equal(val('previewPlans(draft.groups[0]).get(1).count'),18);
+    assert.deepEqual(planPositions(),expectedFanIndices(counts,{...options,channelReverse:false}).map(index=>[index,256]));
+    verifySelected(expectedFanIndices(counts,options));
+    const circles=val("byId('case-ring').children[1].children");
+    circles.forEach((circle,index)=>near(Math.hypot(circle.attrs.cx-40,circle.attrs.cy-40),
+      index<12?30.5:30.5*18/86));
+  }
+});
+
+test('spatial hub-only and single-center channels never use the outer radius',()=>{
+  for(const counts of [{ring:0,hub:6},{ring:0,hub:1}])for(const layout of [11,12]){
+    const options={layout,angle:359,groupReverse:true,channelReverse:true};
+    configureSpatial(counts,options);
+    assert.deepEqual(planPositions(),expectedFanIndices(counts,{...options,channelReverse:false}).map(index=>[index,256]));
+    verifySelected(expectedFanIndices(counts,options));
+  }
+});
+
+test('moving spatial fields retain partition coordinates and direction across ticks',()=>{
+  const counts={ring:8,hub:4};
+  for(const layout of [23,24])for(const direction of [0,1]){
+    const options={layout,angle:90,groupReverse:true,direction};
+    configureSpatial(counts,options);
+    verifySelected(expectedFanIndices(counts,options));
+    for(const tick of [75,510,1023,1098]){
+      const expected=expectedFanIndices(counts,{...options,tick});
+      assert.deepEqual(planPositions(tick),expected.map(index=>[index,256]));
+      // Production 3D painting translates milliseconds into the same scene tick.
+      run(`paintCase3D(${tick}*40/3,previewPlans(draft.groups[caseGroup]))`);
+      assert.deepEqual(val('colors[1]').map(colorIndex),expected);
+    }
+  }
+});
+
+test('zero hub retains the historical full-ring spatial formula',()=>{
+  const counts={ring:18,hub:0};
+  for(const layout of [11,12,15,23,24])for(const angle of [0,47,359])for(const reversed of [false,true]){
+    const options={layout,angle,groupReverse:reversed,direction:1};
+    configureSpatial(counts,options);
+    for(const tick of [0,511]){
+      const expected=Array.from({length:18},(_,led)=>{
+        const rotated=(led+Math.floor(angle*18/360))%18;
+        const local=reversed?17-rotated:rotated,phase=local*2*Math.PI/18;
+        return [expectedSpatialIndex(layout,[278+24*Math.sin(phase),246-24*Math.cos(phase)],tick,1),256];
+      });
+      assert.deepEqual(planPositions(tick),expected);
+      if(tick===0)verifySelected(expected.map(([index])=>index));
+    }
+  }
 });
 console.log(`\n${passed} exact fan-count preview bridge checks passed. Source: ${dir}`);

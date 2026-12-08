@@ -340,6 +340,7 @@ async function readState() {
       byId('firmware-confirm').checked = false;
     }
     snapshot = next;
+    invalidateStaleChannelReadbacks();
     readError = nonempty(snapshot.error) ? snapshot.error : '';
     setWifiSession(usbSession());
   } catch (error) {
@@ -1955,21 +1956,39 @@ function readLayoutResponse(data) {
   return {revision: data.revision, layout: parseCase(data.layout)};
 }
 
+function fanLedRestoreState() {
+  let changed = fanLedInputDrafts.size > 0, ready = true;
+  for (const ch of channelIds) {
+    if (!channelAvailable(ch)) continue;
+    const fan = draft.geometry.fans[ch - 1], row = channelDevices.get(ch);
+    if (!row && (fan.led_counts || fan.led_layout || fanLedInputDrafts.has(ch))) {
+      changed = true;
+      ready = false;
+    } else if (row?.led_counts) {
+      const counts = caseFanLedCounts(ch);
+      changed ||= counts.ring !== row.led_counts.ring || counts.hub !== row.led_counts.hub;
+    }
+  }
+  return {changed, ready};
+}
+
 function useEspLayout() {
-  if (!espLayout || !usbSession() || busy) return;
+  if (!espLayout || !usbSession() || busy || !fanLedRestoreState().ready) return;
   case3DViewer?.cancelDrag();
   const before = structuredClone(draft);
-  // Fan airflow and LED placement are local appearance settings, not ESP values.
+  // Airflow and PC positions stay local; supported LED splits come from channel readback.
   const layout = structuredClone(espLayout.layout);
   layout.geometry.fans.forEach((fan, i) => {
     const local = before.geometry.fans[i];
     fan.airflow = local.airflow;
     if (local.led_layout === undefined) delete fan.led_layout;
     else fan.led_layout = local.led_layout;
-    if (local.led_counts === undefined) delete fan.led_counts;
-    else fan.led_counts = {...local.led_counts};
+    const counts = stripPreviewReadback(i + 1)?.led_counts ?? local.led_counts;
+    if (counts === undefined) delete fan.led_counts;
+    else { fan.led_counts = {...counts}; delete fan.led_layout; }
   });
   if (before.geometry.components) layout.geometry.components = structuredClone(before.geometry.components);
+  fanLedInputDrafts.clear();
   layoutReadyRevision = espLayout.revision;
   layoutNote = '';
   editCase(() => {
@@ -2170,13 +2189,14 @@ function renderChannelSetupReadback() {
     row.power.disabled = busy || !online || !!streamed || (lanSession() && !live.on && !live.color) || typeof live.on !== 'boolean';
     row.power.textContent = live?.on === true ? 'Вимкнути' : 'Увімкнути';
     const brightnessText = online && isByte(live.brightness) ? `${brightnessPercent(live.brightness)}%` : '';
-    row.output.title = brightnessText ? `Яскравість ESP: ${brightnessText}` : '';
     const mode = live?.on === false ? effectLabels.off : live?.on === true ?
       (Object.hasOwn(effectLabels, live.effect) ? effectLabels[live.effect] : 'Увімкнено') : 'Режим невідомий';
     const channelError = readbacks.get(`channel:${row.channel}`)?.error;
-    row.output.textContent = channelError || (online ? [mode, edits.length ? 'Є зміни' : ''].filter(Boolean).join(' · ') :
-      live?.available === false ? 'Недоступний' : '—');
-    row.output.dataset.tone = channelError ? 'error' : edits.length ? 'warning' : live?.on ? 'success' : 'muted';
+    row.output.title = [brightnessText && `Яскравість ESP: ${brightnessText}`,
+      channelError && `Налаштування: ${channelError}`].filter(Boolean).join('\n');
+    row.output.textContent = online ? [mode, edits.length ? 'Є зміни' : ''].filter(Boolean).join(' · ') :
+      channelError || (live?.available === false ? 'Недоступний' : '—');
+    row.output.dataset.tone = !online && channelError ? 'error' : edits.length ? 'warning' : live?.on ? 'success' : 'muted';
     if (online) available += 1;
   }
   const dirtyRows = channelRows.filter((row) => !row.save.hidden);
@@ -2194,12 +2214,20 @@ function wifiStatusText(status) {
 
 function validateChannelReadback(row, channel) {
   requireReadback(row.channel === channel && tuple([row.count], 1, 1, 170) && typeof row.reverse === 'boolean' &&
-    isByte(row.brightness) && tuple([row.budget_ma], 1, 100, 20000));
+    isByte(row.brightness) && tuple([row.budget_ma], 1, 100, 20000) &&
+    (row.led_counts === undefined || validFanLedCounts(row.led_counts) && row.led_counts.ring + row.led_counts.hub === row.count));
 }
 
 function invalidateChannelReadback(channel) {
   channelDevices.delete(channel);
   readbacks.delete(`channel:${channel}`);
+}
+
+function invalidateStaleChannelReadbacks() {
+  for (const row of liveChannels()) {
+    const cached = channelDevices.get(row.channel);
+    if (cached && Number.isInteger(row.count) && row.count !== cached.count) invalidateChannelReadback(row.channel);
+  }
 }
 
 function saveChannelRows(rows) {
@@ -2431,7 +2459,18 @@ function groupPixelPosition(group, member, led, tick) {
   const local = reverse ? count - rotated - 1 : rotated;
   const p = offset + local;
   if (layout >= 11) {
-    const a = local * tau / count, field = (direction ? -tau : tau) * (tick % 1024) / 1024;
+    const field = (direction ? -tau : tau) * (tick % 1024) / 1024;
+    // FAN_GEOMETRY uses a separate rotation/reversal inside each physical ring.
+    // Keeping the old path for hub=0 preserves existing scene phases exactly.
+    if (member.ledCounts?.hub > 0) {
+      const {ring, hub} = member.ledCounts, central = led >= ring;
+      const length = central ? hub : ring, first = central ? ring : 0;
+      const shifted = (led - first + Math.floor(angle * length / 360)) % length;
+      const index = reverse ? length - shifted - 1 : shifted;
+      const point = window.LightCase3D.fanLedPoint(first + index, count, 'ring-hub', 0, member.ledCounts);
+      return [spatialPreviewIndex(layout, x + point.x * 24 / .86, y - point.y * 24 / .86, field), 256];
+    }
+    const a = local * tau / count;
     return [spatialPreviewIndex(layout, x + 24 * Math.sin(a), y - 24 * Math.cos(a), field), 256];
   }
   if (layout >= 8) {
@@ -2453,8 +2492,13 @@ function groupPixelPosition(group, member, led, tick) {
 
 function stripPreviewReadback(ch) {
   if (!deviceSession() || !channelAvailable(ch)) return null;
-  const count = liveChannels().find((row) => row.channel === ch)?.count ?? channelDevices.get(ch)?.count;
-  return Number.isInteger(count) && count > 0 ? {count, reverse: channelDevices.get(ch)?.reverse === true} : null;
+  const row = channelDevices.get(ch);
+  const count = row?.count ?? liveChannels().find((entry) => entry.channel === ch)?.count;
+  if (!Number.isInteger(count) || count <= 0) return null;
+  const result = {count, reverse: row?.reverse === true};
+  if (validFanLedCounts(row?.led_counts) && row.led_counts.ring + row.led_counts.hub === count)
+    result.led_counts = {...row.led_counts};
+  return result;
 }
 
 let previewReadbackKey;
@@ -2471,8 +2515,9 @@ function refreshPreviewReadback() {
 const illustrationCount = 24;
 function caseFanLedCounts(ch) {
   const fan = draft.geometry.fans[ch - 1];
-  return window.LightCase3D.fanLedCounts(stripPreviewReadback(ch)?.count ?? illustrationCount,
-    fan.led_layout ?? 'ring', fan.led_counts);
+  const reported = stripPreviewReadback(ch);
+  return window.LightCase3D.fanLedCounts(reported?.count ?? illustrationCount,
+    fan.led_layout ?? 'ring', fan.led_counts ?? reported?.led_counts);
 }
 const fanLedLayout = ({ring, hub}) => hub === 0 ? 'ring' : ring === 0 ? 'hub' : 'ring-hub';
 const previewLength = (ch) => {
@@ -2522,7 +2567,8 @@ function previewPlans(group) {
     let offset = 0;
     group.channels.forEach((ch, index) => {
       const count = counts[index];
-      const member = {index, count, offset, total, longest, xyz: draft.positions[ch - 1], reverse: !!(group.reverse & 1 << (ch - 1))};
+      const member = {index, count, offset, total, longest, xyz: draft.positions[ch - 1],
+        ledCounts: draft.geometry.strips[ch - 1] ? undefined : caseFanLedCounts(ch), reverse: !!(group.reverse & 1 << (ch - 1))};
       plans.set(ch, {scene: group, count, position: (i, tick) => groupPixelPosition(group, member, i, tick)});
       offset += count + group.gap;
     });
@@ -2623,10 +2669,22 @@ function fanLedInputState(ch) {
   return {values, counts, total: empty || !numbers ? null : total, error};
 }
 
+function fanLedWriteState(ch) {
+  const strip = !!draft.geometry.strips[ch - 1], reported = stripPreviewReadback(ch);
+  const confirmed = reported?.count, geometry = reported?.led_counts;
+  const state = strip ? {values: {ring: confirmed ?? '', hub: 0}, counts: {ring: confirmed, hub: 0},
+    total: confirmed ?? null, error: ''} : fanLedInputState(ch);
+  const loaded = channelDevices.has(ch), supported = !!geometry, countChanged = state.total !== confirmed;
+  const geometryChanged = supported && (geometry.ring !== state.counts.ring || geometry.hub !== state.counts.hub);
+  const needsFirmware = !strip && state.counts.hub > 0 && loaded && Number.isInteger(confirmed) && !supported;
+  return {...state, strip, confirmed, geometry, loaded, supported, countChanged, geometryChanged, needsFirmware,
+    changed: countChanged || geometryChanged || needsFirmware};
+}
+
 function renderFanLedControls() {
-  const ch = caseChannel, strip = !!draft.geometry.strips[ch - 1];
-  byId('case-fan-leds').hidden = strip;
-  const state = fanLedInputState(ch);
+  const ch = caseChannel, state = fanLedWriteState(ch), {strip} = state;
+  byId('case-fan-leds').hidden = strip && !state.geometryChanged;
+  byId('case-fan-led-inputs').hidden = strip;
   for (const part of ['ring', 'hub']) {
     const input = byId(`case-led-${part}`);
     if (input.value !== String(state.values[part])) input.value = state.values[part];
@@ -2636,15 +2694,18 @@ function renderFanLedControls() {
   }
   setText('case-led-total', `Разом: ${state.total === null ? '—' : state.total} LED`);
   setUiStatus('case-led-error', state.error, 'error');
-  const confirmed = stripPreviewReadback(ch)?.count;
-  const changed = state.total !== confirmed;
-  setUiStatus('case-led-esp', Number.isInteger(confirmed) && changed ? `ESP: ${confirmed} LED` : '', 'muted');
+  const reported = state.needsFirmware ? 'Оновіть прошивку ESP' :
+    Number.isInteger(state.confirmed) && state.countChanged ? `ESP: ${state.confirmed} LED` :
+    state.geometryChanged ? `ESP: ${state.geometry.ring} + ${state.geometry.hub}` : '';
+  setUiStatus('case-led-esp', reported, state.needsFirmware ? 'warning' : 'muted');
   const button = byId('case-led-save');
-  button.hidden = strip || !changed || !(draft.geometry.fans[ch - 1].led_counts || fanLedInputDrafts.has(ch));
-  button.disabled = busy || !!state.error || !deviceSession() || !channelAvailable(ch) || !Number.isInteger(confirmed) || !changed;
+  button.hidden = !state.changed || !(strip || draft.geometry.fans[ch - 1].led_counts || fanLedInputDrafts.has(ch));
+  button.disabled = busy || !!state.error || state.needsFirmware || !state.loaded || !deviceSession() || !channelAvailable(ch) ||
+    !Number.isInteger(state.confirmed) || !state.changed;
   button.title = state.error || (busy ? 'Дочекайтеся завершення дії' : !deviceSession() ? 'Підключіть контролер' :
-    !channelAvailable(ch) ? 'Канал недоступний' : !Number.isInteger(confirmed) ? 'Зчитування кількості LED…' :
-    `Записати ${state.total} LED у канал ARGB ${padId(ch)}`);
+    !channelAvailable(ch) ? 'Канал недоступний' : !state.loaded || !Number.isInteger(state.confirmed) ? 'Зчитування кількості LED…' :
+    state.needsFirmware ? 'Для збереження центру та кола потрібна прошивка з FAN_GEOMETRY' :
+    `Зберегти ${state.total} LED у каналі ARGB ${padId(ch)}`);
 }
 
 function commitFanLedCounts(ch) {
@@ -2664,25 +2725,31 @@ function commitFanLedCounts(ch) {
 function saveFanLedCount() {
   const channel = caseChannel;
   commitFanLedCounts(channel);
-  const state = fanLedInputState(channel), count = state.total;
-  const available = () => channelAvailable(channel) && !draft.geometry.strips[channel - 1];
-  const confirmed = stripPreviewReadback(channel)?.count;
-  if (busy || state.error || !deviceSession() || !available() || !Number.isInteger(confirmed) || count === confirmed) return;
-  if (!window.confirm(`Зберегти ${count} LED для ARGB ${padId(channel)}? Зміна кількості LED вимкне вихід і вилучить його з активної групи.`)) return;
+  const state = fanLedWriteState(channel), count = state.total;
+  const available = () => channelAvailable(channel) && !!draft.geometry.strips[channel - 1] === state.strip;
+  if (busy || state.error || state.needsFirmware || !state.loaded || !deviceSession() || !available() ||
+      !Number.isInteger(state.confirmed) || !state.changed) return;
+  const detail = state.countChanged ? ' Зміна кількості LED вимкне вихід і вилучить його з активної групи.' : '';
+  if (!window.confirm(`Зберегти ${count} LED для ARGB ${padId(channel)}?${detail}`)) return;
+  const values = {channel, count};
+  if (state.supported) values.led_counts = {...state.counts};
   workspaceAction(available, async () => {
-    gpioReadback = null;
-    gpioFeedback = '';
-    readbacks.delete('gpio');
+    if (state.countChanged) {
+      gpioReadback = null;
+      gpioFeedback = '';
+      readbacks.delete('gpio');
+    }
     lightingDiagnostics = null;
     readbacks.delete('diagnostics');
     invalidateChannelReadback(channel);
-    return requestLighting('channel_set', {channel, count});
+    return requestLighting('channel_set', values);
   }, (result) => {
     validateChannelReadback(result, channel);
-    requireReadback(result.count === count);
+    requireReadback(result.count === count && (!values.led_counts ||
+      result.led_counts?.ring === values.led_counts.ring && result.led_counts?.hub === values.led_counts.hub));
     channelDevices.set(channel, result);
     readbacks.set(`channel:${channel}`, {});
-    // A count-only save must leave unrelated channel edits intact.
+    // Saving count and topology must leave unrelated channel edits intact.
     const pending = channelDrafts.get(channel);
     if (pending?.count === count) {
       delete pending.count;
@@ -2696,6 +2763,7 @@ function renderCaseReadback() {
   renderFanLedControls();
   const port = usbSession() ? snapshot.port : null;
   const hasEdits = !!espLayout && Object.keys(layoutEdits(espLayout.layout, draft)).length > 0;
+  const ledRestore = fanLedRestoreState();
   const layoutError = port ? readbacks.get('layout')?.error : null;
   const layoutMessage = caseStoreNote || (layoutError ? `Не вдалося зчитати: ${layoutError}` :
     hasEdits ? (port ? 'Є зміни' : 'Потрібен USB') : port ? layoutNote ||
@@ -2703,8 +2771,9 @@ function renderCaseReadback() {
   setUiStatus('case-source', layoutMessage, caseStoreNote || layoutError ? 'error' : hasEdits ? 'warning' :
     ['Збережено', 'Відновлено'].includes(layoutNote) ? 'success' : layoutNote ? 'warning' : 'muted',
     hasEdits && port && layoutReadyRevision !== espLayout.revision ? 'Зчитайте макет перед збереженням' : '');
-  byId('case-use-esp').hidden = !port || !hasEdits;
-  byId('case-use-esp').disabled = busy;
+  byId('case-use-esp').hidden = !port || !espLayout || !(hasEdits || ledRestore.changed);
+  byId('case-use-esp').disabled = busy || !ledRestore.ready;
+  byId('case-use-esp').title = !ledRestore.ready ? 'Зчитування кількості LED…' : 'Відновити макет і кількість LED з ESP';
   byId('case-save-esp').disabled = busy || !port || !hasEdits || espLayout.revision !== layoutReadyRevision;
   byId('case-previous').disabled = busy || !(priorImport ?? priorCase);
   byId('case-save-esp').title = busy ? 'Дочекайтеся завершення дії' : !port ? 'Для збереження макета підключіть USB' :
@@ -3580,7 +3649,7 @@ function renderWifi() {
     session?.error ? 'error' : wifi?.connected ? 'success' : 'muted',
     wifi?.enabled && !session?.error ? [wifi.ssid, wifi.ip].filter(Boolean).join(' · ') : '');
   const visibleNetwork = networkStatus && (session || lanSession()) ? networkStatus : wifi;
-  const networkError = session?.error || readbacks.get('network')?.error;
+  const networkError = readbacks.get('network')?.error || (visibleNetwork && session?.legacy ? '' : session?.error);
   setUiStatus('lighting-network-status', networkError || (visibleNetwork ? wifiStatusText(visibleNetwork) : unavailable),
     networkError ? 'error' : visibleNetwork?.connected ? 'success' : 'muted');
   byId('wifi-form').hidden = !wifi;
@@ -3964,8 +4033,9 @@ function selectedReadbacks() {
 
   if (lighting('control')) {
     if (!lanSession()) keys.push('layout');
-    if (!draft.geometry.strips[caseChannel - 1] && channelAvailable(caseChannel)) keys.push(`channel:${caseChannel}`);
+    if (channelAvailable(caseChannel)) keys.push(`channel:${caseChannel}`);
     if (caseGroup !== null) keys.push(`group:${caseGroup + 1}`);
+    keys.push(...channelIds.filter((ch) => ch !== caseChannel && channelAvailable(ch)).map((ch) => `channel:${ch}`));
   }
   if (lighting('channels')) {
     const available = channelIds.filter(channelAvailable);

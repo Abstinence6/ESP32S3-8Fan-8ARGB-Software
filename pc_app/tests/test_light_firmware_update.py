@@ -616,7 +616,9 @@ class FirmwareHttpTest(unittest.TestCase):
             page.on('request', lambda req: posts.append(req) if req.method == 'POST' else None)
             response = page.goto(self.server.origin)
             self.assertIn("default-src 'self'", response.headers['content-security-policy'])
-            expect(page.locator('#settings-wifi-state')).to_contain_text('Не вдалося оновити стан Wi-Fi')
+            # This USB/OTA fixture deliberately does not advertise NETCFG.
+            expect(page.locator('#settings-wifi-state')).to_have_text(
+                'USB network configuration requires ESP32-C6 Light with NETCFG=1.')
             page.get_by_role('button', name='Налаштування', exact=True).click()
             with page.expect_response('**/api/wifi/read'):
                 page.get_by_role('button', name='Wi-Fi / LAN', exact=True).click()

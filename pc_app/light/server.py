@@ -535,7 +535,9 @@ class LightHandler(BaseHTTPRequestHandler):
                 action = body['action']
                 if action in LIGHTING_WRITES:
                     self.light.stop_rgb()
-                options = {'session': self.headers.get('X-Light-USB-Session')} if isinstance(action, str) and action in ACTIONS else {}
+                session_bound = isinstance(action, str) and (action in ACTIONS or action == 'channel_set' and
+                    isinstance(body['value'], dict) and 'led_counts' in body['value'])
+                options = {'session': self.headers.get('X-Light-USB-Session')} if session_bound else {}
                 result = self.light.controller.lighting(action, body['value'], **options)
                 self._json(200, {"ok": True, "result": result})
                 return

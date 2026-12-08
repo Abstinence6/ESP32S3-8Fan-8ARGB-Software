@@ -72,7 +72,7 @@ class LightBrowserSmoke(unittest.TestCase):
         for viewport in ({'width': 360, 'height': 780}, {'width': 1440, 'height': 900}):
             self.page.set_viewport_size(viewport)
             expect(canvas).to_be_visible()
-            self.assertTrue(self.page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
+            self.assert_page_fits()
         self.assertEqual(self.posts, [])
         self.assertEqual(self.page_errors, [])
 
@@ -151,6 +151,16 @@ class LightBrowserSmoke(unittest.TestCase):
     def respond_to_wifi(self, route):
         route.fulfill(json=self.wifi)
 
+    def assert_page_fits(self):
+        size = self.page.evaluate('({page: document.documentElement.scrollWidth, viewport: innerWidth})')
+        if size['page'] > size['viewport']:
+            overflow = self.page.evaluate('''() => [...document.querySelectorAll('body *')]
+                .filter(node => node.getClientRects().length && node.getBoundingClientRect().right > innerWidth)
+                .slice(0, 25).map(node => ({tag: node.tagName, id: node.id, classes: node.getAttribute('class'),
+                    width: node.getBoundingClientRect().width, right: node.getBoundingClientRect().right,
+                    minWidth: getComputedStyle(node).minWidth, overflowX: getComputedStyle(node).overflowX}))''')
+            self.fail(f'Page overflow: {size}; elements: {json.dumps(overflow, ensure_ascii=False)}')
+
     def open_geometry(self):
         details = self.page.locator('#case-zone-inspector .placement-details')
         if details.get_attribute('open') is None:
@@ -193,7 +203,7 @@ class LightBrowserSmoke(unittest.TestCase):
                     expect(tabs.and_(self.page.locator('[aria-pressed=true]'))).to_have_count(1)
                     expect(tab).to_have_attribute('aria-pressed', 'true')
                     expect(panes).to_have_attribute('id', tab.get_attribute('aria-controls'))
-                    self.assertTrue(self.page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
+                    self.assert_page_fits()
                 self.page.get_by_role('button', name='Графіки', exact=True).click()
                 expect(self.page.locator('#sensor-graph-value')).to_have_text('42,5 °C')
                 sensors.click()
@@ -216,7 +226,7 @@ class LightBrowserSmoke(unittest.TestCase):
         expect(controller).to_have_attribute('aria-pressed', 'true')
         expect(network).to_have_attribute('aria-pressed', 'false')
         expect(sidebar.locator('[aria-pressed=true]')).to_have_count(1)
-        expect(tabs.nth(1)).to_be_focused()
+        expect(self.page.locator('#settings-wifi')).to_be_focused()
         expect(panes).to_have_attribute('id', 'settings-network')
         expect(self.page.locator('.switcher')).to_have_count(0)
         self.assertEqual(writes, [])
@@ -248,7 +258,7 @@ class LightBrowserSmoke(unittest.TestCase):
                         self.assertLessEqual(nav_box['x'] + nav_box['width'], panel_box['x'])
                     else:
                         self.assertLessEqual(nav_box['y'] + nav_box['height'], panel_box['y'])
-                    self.assertTrue(self.page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
+                    self.assert_page_fits()
                     if panel.get_attribute('id') == 'lighting-control':
                         drawing = self.page.locator('#case-3d').bounding_box()
                         self.assertGreaterEqual(drawing['width'], min(280, panel_box['width'] - 48))
@@ -455,14 +465,14 @@ class LightBrowserSmoke(unittest.TestCase):
         self.page.get_by_role("button", name="+ Група", exact=True).click()
         expect(self.page.get_by_label("Шаблон групи", exact=True)).to_have_count(0)
         self.page.get_by_label("Схема · LED", exact=True).select_option("11")
-        self.page.get_by_label("Ефект групи", exact=True).select_option("7")
+        self.page.get_by_role("combobox", name="Ефект групи", exact=True).select_option("7")
         expect(self.page.get_by_label("Схема · LED", exact=True)).to_have_value("11")
-        expect(self.page.get_by_label("Ефект групи", exact=True)).to_have_value("7")
+        expect(self.page.get_by_role("combobox", name="Ефект групи", exact=True)).to_have_value("7")
         self.page.get_by_label("Назва групи").fill("Контур")
         self.page.get_by_label("Назва групи").press("Tab")
         for channel in ("1", "3"):
             self.page.get_by_label("Канал для групи").select_option(channel)
-            self.page.get_by_role("button", name="+ Додати", exact=True).click()
+            self.page.locator('#case-add-member').click()
         self.page.get_by_role("button", name="Посунути ARGB 03 вгору").click()
         expect(self.page.locator("#case-order li").first).to_contain_text("ARGB 03")
         self.page.reload()
@@ -492,7 +502,7 @@ class LightBrowserSmoke(unittest.TestCase):
         panel = self.page.locator('#case-group-panel')
         self.page.locator('#case-group-name').fill('Контур')
         self.page.locator('#case-group-name').press('Tab')
-        self.page.get_by_role('button', name='Додати до групи', exact=True).click()
+        self.page.get_by_role('button', name='+ Додати перший канал', exact=True).click()
         self.page.get_by_label('Канал для групи').select_option('3')
         self.page.get_by_role('button', name='+ Додати', exact=True).click()
         order = self.page.locator('#case-order li')
@@ -977,7 +987,8 @@ class LightBrowserSmoke(unittest.TestCase):
         self.page.get_by_label("Порт або IP").select_option("COM7")
         self.assertEqual(self.posts, [])
         connect.click()
-        expect(self.page.get_by_text("Підключено", exact=True)).to_be_visible()
+        expect(self.page.locator('#status')).to_have_text('Підключено')
+        expect(self.page.locator('#status')).to_be_visible()
         expect(self.page.get_by_text("COM7 · USB", exact=True)).to_be_visible()
         self.page.get_by_role("button", name="Відключити", exact=True).click()
         expect(self.page.get_by_text("Не підключено", exact=True)).to_be_visible()
@@ -991,7 +1002,8 @@ class LightBrowserSmoke(unittest.TestCase):
             status=409, json={'error': 'Контролер не підтвердив зміну.'})
         self.open()
         self.page.get_by_role('button', name='Датчики', exact=True).click()
-        expect(self.page.get_by_text(self.state['sensor_error'], exact=True)).to_be_visible()
+        expect(self.page.locator('#sensor-error')).to_have_text(self.state['sensor_error'])
+        expect(self.page.locator('#sensor-error')).to_be_visible()
         self.page.get_by_role('button', name='Канали ARGB', exact=True).click()
         self.assertEqual(self.posts, [])
         power = self.page.get_by_role('button', name='ARGB 01 · Живлення виходу')
@@ -1003,7 +1015,8 @@ class LightBrowserSmoke(unittest.TestCase):
     def test_live_readback_keeps_zero_distinct_from_unknown_and_fits_mobile(self):
         self.open()
         expect(self.page.locator("html")).to_have_attribute("lang", "uk")
-        expect(self.page.get_by_text("Підключено", exact=True)).to_be_visible()
+        expect(self.page.locator('#status')).to_have_text('Підключено')
+        expect(self.page.locator('#status')).to_be_visible()
         self.page.get_by_role("button", name="Датчики", exact=True).click()
         expect(self.page.get_by_text("CPU · Package", exact=True)).to_be_visible()
         expect(self.page.get_by_text("42,5 °C", exact=True)).to_be_visible()
@@ -1015,7 +1028,7 @@ class LightBrowserSmoke(unittest.TestCase):
         for width in (320, 360, 833, 1024, 1280):
             with self.subTest(width=width):
                 self.page.set_viewport_size({"width": width, "height": 900})
-                self.assertTrue(self.page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+                self.assert_page_fits()
         expect(self.page.get_by_text("Вентилятори", exact=True)).to_have_count(0)
         self.assertEqual(self.posts, [])
         self.assertEqual(self.unexpected, [])
@@ -1152,7 +1165,7 @@ class LightBrowserSmoke(unittest.TestCase):
         self.page.get_by_role('button', name='Windows', exact=True).click()
         expect(self.page.locator('#windows-host-logon')).to_have_text('Увімкнено')
         expect(self.page.locator('#windows-host-helper')).to_have_text('Встановлено')
-        self.assertTrue(self.page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
+        self.assert_page_fits()
         test = self.page.get_by_role('button', name='Перевірити запуск')
         self.page.once('dialog', lambda dialog: dialog.dismiss())
         test.click()
@@ -1212,7 +1225,7 @@ class LightBrowserSmoke(unittest.TestCase):
         evidence = os.environ.get('LIGHT_RGB_SCREENSHOTS')
         for width in (360, 1440):
             self.page.set_viewport_size({'width': width, 'height': 900})
-            self.assertTrue(self.page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
+            self.assert_page_fits()
             if evidence:
                 self.page.locator('#case-effect-panel').screenshot(path=f'{evidence}/studio-{width}.png')
         self.assertEqual((writes, wire.frames), ([], []))
@@ -1232,7 +1245,7 @@ class LightBrowserSmoke(unittest.TestCase):
         expect(self.page.locator('#rgb-sdk-address')).to_have_text(re.compile(r'127\.0\.0\.1:\d+/TCP'))
         for width in (360, 1440):
             self.page.set_viewport_size({'width': width, 'height': 900})
-            self.assertTrue(self.page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
+            self.assert_page_fits()
             if evidence:
                 self.page.locator('#lighting-network .network-grid').screenshot(path=f'{evidence}/openrgb-{width}.png')
         self.page.locator('#rgb-stop').click()
@@ -1274,7 +1287,7 @@ class LightBrowserSmoke(unittest.TestCase):
         expect(self.page.get_by_role('application', name='Тривимірний корпус')).to_be_visible()
         for viewport in ({'width': 1440, 'height': 1000}, {'width': 390, 'height': 844}):
             self.page.set_viewport_size(viewport)
-            self.assertTrue(self.page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
+            self.assert_page_fits()
         self.page.get_by_label('Ракурс корпусу').select_option('right')
         expect(self.page.locator('#case-view')).to_have_value('right')
         self.assertEqual(self.page_errors, [])
@@ -1495,7 +1508,7 @@ class LightBrowserSmoke(unittest.TestCase):
         expect(select).to_have_value('500')
         self.assertEqual(json.loads(path.read_text(encoding='utf-8')), {'sensorPollIntervalMs': 500})
         self.page.set_viewport_size({'width': 390, 'height': 844})
-        self.assertTrue(self.page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
+        self.assert_page_fits()
         self.assertTrue(select.evaluate('select => select.labels[0].getBoundingClientRect().bottom <= select.getBoundingClientRect().top'))
         self.assertTrue(select.evaluate('''select => {
             const style = getComputedStyle(select);
@@ -1550,7 +1563,7 @@ class LightBrowserSmoke(unittest.TestCase):
         expect(table.get_by_label('ARGB 03 · Кількість LED')).to_be_disabled()
         for width in (320, 360, 833, 1280, 1440, 1920):
             self.page.set_viewport_size({'width': width, 'height': 780})
-            self.assertTrue(self.page.evaluate('document.documentElement.scrollWidth <= innerWidth'), width)
+            self.assert_page_fits()
             if width in (320, 1920):
                 scroller = self.page.get_by_role('region', name='Канали ARGB', exact=True).filter(has=table).last
                 self.assertTrue(scroller.evaluate('(node, narrow) => (node.scrollWidth > node.clientWidth) === narrow', width == 320))
@@ -1630,11 +1643,13 @@ class LightBrowserSmoke(unittest.TestCase):
         self.assertEqual(calls, [])
         self.page.once('dialog', lambda dialog: dialog.accept())
         press.click()
-        expect(self.page.locator('#pc-power-status')).to_contain_text('не підтверджено')
+        expect(self.page.locator('#pc-power-status')).to_have_text('Імпульс надіслано')
+        expect(self.page.locator('#pc-power-status')).to_have_attribute('title', 'Стан живлення ПК не підтверджено.')
         self.page.once('dialog', lambda dialog: dialog.accept())
         with self.page.expect_response('**/api/pc-power'):
             force.click()
-        expect(self.page.locator('#pc-power-status')).to_contain_text('не підтверджено')
+        expect(self.page.locator('#pc-power-status')).to_have_text('Імпульс надіслано')
+        expect(self.page.locator('#pc-power-status')).to_have_attribute('title', 'Стан живлення ПК не підтверджено.')
         self.assertEqual(calls, [{'action': 'press', 'confirm': True}, {'action': 'force', 'confirm': True}])
         self.assertEqual(self.page_errors, [])
 
@@ -1746,7 +1761,7 @@ class LightBrowserSmoke(unittest.TestCase):
         for width in (320, 360, 833, 1280):
             with self.subTest(width=width):
                 self.page.set_viewport_size({'width': width, 'height': 780})
-                self.assertTrue(self.page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
+                self.assert_page_fits()
                 self.assertTrue(table.evaluate('(node) => node.scrollWidth <= node.clientWidth'))
                 if width in (320, 1280):
                     self.assertTrue(table.evaluate('(node, narrow) => (node.parentElement.scrollWidth > node.parentElement.clientWidth) === narrow', width == 320))
@@ -2034,7 +2049,7 @@ class LightBrowserSmoke(unittest.TestCase):
         add_group.click()
         expect(self.page.get_by_label("Назва групи")).to_have_value("Група 03")
         self.page.get_by_label("Схема · LED", exact=True).select_option("11")
-        self.page.get_by_role("button", name="+ Додати", exact=True).click()
+        self.page.get_by_role("button", name="+ Додати перший канал", exact=True).click()
         self.page.locator('#case-group-boot').check()
         self.assertFalse(any(cmd.startswith("FXGROUP ") for cmd in wire.commands))
         self.page.locator('#case-group-apply').click()

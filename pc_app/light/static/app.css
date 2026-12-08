@@ -161,7 +161,7 @@ h4 { margin: 0; }
 .workspace-tabs button[aria-pressed='true'] { color: var(--accent); border-bottom-color: var(--accent); }
 .case-workspace { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(330px, 1fr); gap: 12px; }
 .case-column { display: grid; gap: 12px; align-content: start; min-width: 0; }
-.case-panel { padding: 13px; display: grid; gap: 8px; align-content: start; }
+.case-panel { padding: 13px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; align-content: start; }
 .case-targets { display: flex; justify-content: space-between; flex-wrap: wrap; align-items: center; gap: 9px; margin-block: 16px; }
 .effect-target { background: var(--inset); border-radius: 5px; overflow-wrap: anywhere; }
 .effect-target { display: flex; flex-wrap: wrap; gap: 5px; justify-content: space-between; align-items: center; padding: 7px 10px; border: 1px solid var(--border); border-inline-start: 3px solid var(--accent); }
@@ -195,10 +195,10 @@ input[type=checkbox], input[type=radio] { accent-color: var(--accent); }
 .case-actions > select { flex: 1 1 7rem; width: auto; }
 #settings-console .case-actions a { padding: .4rem .25rem; }
 .case-meta > button { flex: 0 1 auto; }
-.case-footer-actions { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 10px; }
-.case-footer-actions > .case-actions { flex: 0 0 auto; flex-wrap: nowrap; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
+.case-footer-actions { display: flex; flex-wrap: nowrap; justify-content: space-between; align-items: center; gap: 8px 10px; min-width: 0; max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; }
+.case-footer-actions > .case-actions { flex: 0 0 auto; flex-wrap: nowrap; align-items: center; gap: 4px; }
 .case-footer-actions button { white-space: nowrap; font-size: 12px; padding-inline: 6px; }
-.case-footer-actions > .case-save-actions { margin-inline-start: auto; flex-wrap: wrap; justify-content: flex-end; }
+.case-footer-actions > .case-save-actions { margin-inline-start: auto; justify-content: flex-end; }
 .case-panel #case-title #case-source { flex: 0 1 auto; max-width: 65%; margin: 0 0 0 auto; font-size: 11px; padding: 3px 5px; line-height: 1.35; font-weight: 400; }
 @media (max-width: 560px) {
   .case-footer-actions { gap: 8px; }

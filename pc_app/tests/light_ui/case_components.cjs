@@ -48,6 +48,9 @@ ${between('const vingaMounts =', '// Exploded v38')}
 ${['const defaultEffectXY =', 'const axes =', 'const channelIds =', 'const dot =', 'const cap =', 'const tuple =',
   'const storageKey =', 'const caseComponentKeys =', 'const caseGridSteps =', 'const caseChannelShown =',
   'const groupDefaults =', 'const groupRanges =', 'const same =', 'const isByte ='].map(declaration).join('\n')}
+const fanLedInputDrafts=new Map();
+const stripPreviewReadback=()=>null;
+const fanLedRestoreState=()=>({changed:false,ready:true});
 let draft, priorCase, priorImport, drag, case3DDrag, caseChannel, caseGroup, casePcId, casePart;
 let caseNote, caseStoreNote, caseSnap, caseGridStep, case3DViewer, caseAppearance;
 let controls, stored, writes, renders, saveCalls, effects, selections, selectionReads;
@@ -90,7 +93,7 @@ function reset() {
   caseNote='';caseStoreNote='';caseSnap=true;caseGridStep=10;case3DViewer=null;caseAppearance='atx';
   controls={};stored=new Map();writes=[];renders=saveCalls=selectionReads=0;selections=[];
   effects={channel:1,color:'#123456',brightness:73,boot:true};
-  espLayout=null;layoutNote='';layoutReadyRevision=null;busy=false;online=true;readbacks=new Map();pending=null;requests=[];
+  espLayout=null;layoutNote='';layoutReadyRevision=null;busy=false;online=true;readbacks=new Map();pending=null;requests=[];fanLedInputDrafts.clear();
   bindPcControls();
 }
 reset();
