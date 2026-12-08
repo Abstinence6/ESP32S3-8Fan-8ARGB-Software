@@ -7,8 +7,13 @@
   <title>Light — ARGB і датчики</title>
   <link rel="stylesheet" href="/app.css">
   <link rel="stylesheet" href="/case-3d.css">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" href="/fanargb-light.png" sizes="256x256">
   <script src="/case-3d.js" defer></script>
+  <script src="/spatial3d.js" defer></script>
   <script src="/app.js" defer></script>
+  <script src="/games.js" defer></script>
+  <script src="/presence.js" defer></script>
 </head>
 <body>
   <svg class="icon-definitions" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -352,6 +357,13 @@
                   </div>
                   <label for="case-air" id="case-air-label">Потік</label><select id="case-air"><option value="in">Вдув</option><option value="out">Видув</option></select>
                   <p class="case-help" id="case-placement-note"></p>
+                  <div class="case-spatial-sync">
+                    <strong>Фізична геометрія XYZ у контролері</strong>
+                    <p class="case-help">Групи XYZ використовують глибину, ширину й висоту цього макета. Записується спільний для всіх XYZ-груп розмір корпусу та геометрія вибраної зони; при застосуванні групи перевіряються всі її учасники.</p>
+                    <div class="case-actions"><button id="case-spatial-read" type="button" disabled>Зчитати XYZ</button><button id="case-spatial-write" type="button" disabled>Записати XYZ зони</button></div>
+                    <p id="case-spatial-status" class="case-help" role="status"></p>
+                    <div id="case-spatial-readback" hidden><strong>Підтверджені координати</strong><pre id="case-spatial-values"></pre></div>
+                  </div>
                 </div>
               </details>
             </section>
@@ -373,13 +385,18 @@
                 </div>
                 <div id="case-reactive-controls" class="case-axes case-input-grid" hidden>
                   <label>Слот NWinfo <select id="case-reactive-slot"></select></label>
-                  <label>Відображення <select id="case-reactive-style"><option value="1">Колір</option><option value="2">Шкала</option><option value="3">Яскравість</option><option value="4">Швидкість</option></select></label>
-                  <label>Мінімум × 10 <input id="case-reactive-low" type="number" min="0" max="9999999" value="0" disabled required></label>
-                  <label>Максимум × 10 <input id="case-reactive-high" type="number" min="1" max="10000000" value="1000" disabled required></label>
-                  <label>Візерунок <select id="case-reactive-pattern"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></label>
+                  <label data-reactive-general>Відображення <select id="case-reactive-style"><option value="1">Колір</option><option value="2">Шкала</option><option value="3">Яскравість</option><option value="4">Швидкість</option></select></label>
+                  <label data-reactive-general>Мінімум × 10 <input id="case-reactive-low" type="number" min="0" max="9999999" value="0" disabled required></label>
+                  <label data-reactive-general>Максимум × 10 <input id="case-reactive-high" type="number" min="1" max="10000000" value="1000" disabled required></label>
+                  <label data-reactive-general>Візерунок <select id="case-reactive-pattern"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></label>
                   <label>Датчик слота <select id="case-reactive-source"><option value="">Не призначено</option></select></label>
                   <button id="case-reactive-refresh" type="button">Зчитати джерела</button>
                   <button id="case-reactive-bind" type="button">Призначити датчик</button>
+                </div>
+                <div id="case-temperature-controls" class="case-axes case-input-grid" hidden>
+                  <label>Холодний колір при, °C <input id="case-temperature-low" type="number" min="0" max="999.9" step="0.1" value="30" disabled required></label>
+                  <label>Гарячий колір при, °C <input id="case-temperature-high" type="number" min="0.1" max="1000" step="0.1" value="85" disabled required></label>
+                  <p class="case-help">Оберіть свіжий датчик у °C та призначте його слоту. Колір плавно змінюється між основним і додатковим; застарілі показники не продовжують керування.</p>
                 </div>
                 <div id="case-audio-controls" class="case-axes case-input-grid" hidden>
                   <label>Відображення <select id="case-audio-style"><option value="1">VU</option><option value="2">Спектр</option><option value="3">Бас</option><option value="4">Хвиля</option></select></label>
@@ -457,6 +474,7 @@
       <section id="lighting-network" class="panel case-panel" aria-labelledby="lighting-network-title" hidden>
         <h3 id="lighting-network-title">OpenRGB / мережа</h3>
         <div class="network-grid">
+          <section id="light-game-integration" class="case-panel panel"></section>
           <section class="case-panel panel">
             <h4>OpenRGB SDK → USB</h4>
             <p id="rgb-owner" class="case-readback" role="status"></p>
@@ -675,6 +693,7 @@
         </form>
 
         <p id="gpio-feedback" role="status"></p>
+        <section id="light-presence" class="settings-card" aria-label="Політика присутності ПК та сполучення LAN"></section>
       </section>
       <section id="settings-console" class="case-panel settings-page console-settings" aria-labelledby="settings-console-title" hidden>
         <div class="settings-card-head console-heading">
@@ -683,7 +702,7 @@
         </div>
         <div class="console-terminal">
           <div class="console-toolbar">
-            <span class="console-caption">USB Terminal</span>
+            <span class="console-caption">Консоль контролера</span>
             <div class="console-tools">
               <label class="console-autoscroll"><input id="console-autoscroll" type="checkbox" checked> Автопрокрутка</label>
               <button id="console-copy" type="button" disabled>Копіювати</button>

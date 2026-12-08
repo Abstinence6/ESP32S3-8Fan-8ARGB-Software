@@ -1,4 +1,4 @@
-"""One Light host RGB source at a time; only the HTTP service thread drives USB."""
+"""One Light host RGB source at a time; the HTTP owner drives USB or paired LAN."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -57,6 +57,9 @@ class RgbOwner:
         self.native_port = native_port
         self.owner = 'e131' if bridge else None  # Preserve --openrgb's opt-in behavior.
         self.sdk = None
+        self.game = None
+        self._controller = None
+        self._bridge_session = None
         self.studio = None
         self.session = None
         self.counts = ()
@@ -69,10 +72,20 @@ class RgbOwner:
         return dict(owner=owner, error=self.error, sdk_allowed=self.native_port is not None,
                     sdk_address=self.sdk.address if owner == 'sdk' and self.sdk else None,
                     e131_address=self.bridge.address if self.bridge else None,
-                    channels=list(self.studio.channels(self.counts)) if owner == 'studio' and self.studio else [])
+                    channels=(list(self.studio.channels(self.counts)) if owner == 'studio' and self.studio else
+                              list(self.game.snapshot()['channels']) if owner == 'game' and self.game else []))
 
     def stop(self, *, keep_e131=False, error=None):
+        if self.game is not None:
+            self.game.stop()
+        controller, self._controller = self._controller, None
+        if controller is not None and hasattr(controller, 'release_rgb_stream'):
+            try:
+                controller.release_rgb_stream()
+            except RequestError as exc:
+                error = error or str(exc)
         self.owner = 'e131' if keep_e131 and self.owner == 'e131' else None
+        self._bridge_session = None
         self.session, self.studio, self.counts, self.error = None, None, (), error
         if self.sdk:
             self.sdk.stop()
@@ -90,6 +103,31 @@ class RgbOwner:
                     self.owner = None
                 self.error = 'Local OpenRGB E1.31 listener stopped.'
 
+    @staticmethod
+    def validate_game(channels, brightness):
+        if (not isinstance(channels, list) or not 1 <= len(channels) <= 8
+                or any(not _integer(ch, 1, 8) for ch in channels)
+                or len(set(channels)) != len(channels) or not _integer(brightness, 0, 255)):
+            raise RequestError('Choose distinct available game channels and brightness from 0 to 255.')
+
+    def start_game(self, controller, channels, brightness):
+        self.validate_game(channels, brightness)
+        if self.game is None:
+            raise RequestError('Game integration is unavailable.', 409)
+        session, counts = controller.usb_rgb_layout()
+        if any(not counts[ch - 1] for ch in channels):
+            raise RequestError('Configure LEDs on every selected game channel first.', 409)
+        self.stop()
+        try:
+            self.game.configure(True, channels, brightness)
+        except ValueError as exc:
+            raise RequestError('Invalid game lighting settings.') from exc
+        except OSError as exc:
+            raise RequestError('Could not open the local game event receiver.', 409) from exc
+        self.owner, self.session, self.counts, self._controller = 'game', session, counts, controller
+        self.started = self.next_tick = time.monotonic()
+        return self.snapshot(session)
+
     def select(self, controller, action, source, config):
         if (action not in ('start', 'stop') or not isinstance(config, dict) or
                 not (source in ('sdk', 'e131', 'studio') or (action == 'stop' and source is None)) or
@@ -106,18 +144,19 @@ class RgbOwner:
         studio = Studio.parse(config) if source == 'studio' else None
         session, counts = controller.usb_rgb_layout()
         if not any(counts) or (studio and studio.targets and any(not counts[ch - 1] for ch in studio.targets)):
-            raise RequestError('No USB LEDs configured for this RGB target.', 409)
+            raise RequestError('No LEDs configured for this RGB target.', 409)
         self.stop()
         if source == 'sdk':
             assert self.native_port is not None
             sdk = OpenRGBNativeServer(port=self.native_port, name='FanARGB Light',
-                                      serial='FanARGB-Light', location='USB via FanARGB Light')
+                                      serial='FanARGB-Light', location=('LAN' if getattr(controller, 'is_lan', False) else 'USB') + ' via FanARGB Light')
             try:
                 sdk.start(counts)
             except OSError as exc:
                 raise RequestError(f'Could not bind OpenRGB SDK 127.0.0.1:{self.native_port}/TCP.', 409) from exc
             self.sdk = sdk
         self.owner, self.session, self.counts, self.studio = source, session, counts, studio
+        self._controller = controller
         self.started = self.next_tick = time.monotonic()
         return self.snapshot(session)
 
@@ -127,9 +166,13 @@ class RgbOwner:
             return
         self.next_tick = now + RGB_POLL_SECONDS
         session = controller.usb_rgb_session()
-        if self.owner in ('sdk', 'studio') and session != self.session:
-            self.stop(error='USB connection changed; restart the RGB source.')
+        if self.owner in ('sdk', 'studio', 'game') and session != self.session:
+            self.stop(error='Controller connection changed; restart the RGB source.')
         if self.owner == 'e131' and session and self.bridge:
+            if self._bridge_session is not None and session != self._bridge_session:
+                self._drain_udp()
+            self._bridge_session = session
+            self._controller = controller
             try:
                 self.bridge.poll(controller)
             except OSError:
@@ -139,7 +182,8 @@ class RgbOwner:
             return
         self._drain_udp()
         frames = (self.sdk.read_latest() if self.sdk else
-                  self.studio.frames(self.counts, now - self.started) if self.studio else {})
+                  self.studio.frames(self.counts, now - self.started) if self.studio else
+                  self.game.frames(self.counts, now) if self.owner == 'game' and self.game else {})
         if frames:
             try:
                 controller.stream_rgb(frames, session=self.session, layout=self.counts)

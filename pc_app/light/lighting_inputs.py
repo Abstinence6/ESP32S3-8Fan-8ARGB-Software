@@ -1,4 +1,4 @@
-"""Own Light's explicitly enabled inputs for one USB session; no PCM on the wire."""
+"""Own explicitly enabled inputs for one USB or paired LAN session; no PCM on the wire."""
 from __future__ import annotations
 
 import math

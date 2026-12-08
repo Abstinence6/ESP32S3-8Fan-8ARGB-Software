@@ -7,13 +7,14 @@ from ..native_effects_protocol import make_fx_set
 from ..reactive_argb import MAX_TENTHS, ReactiveScene, make_set, parse_readback
 from .lighting import FX, _colors, _confirm, _int, _need, _read_fields, _rgb, _send, _targets, _wire_int
 from .transport import RequestError
+from . import spatial3d
 
 REACTIVE = {'source', 'fallback', 'style', 'low', 'high', 'pattern', 'primary', 'secondary',
             'speed', 'brightness', 'direction'}
 AUDIO = {'style', 'gain', 'brightness', 'primary', 'secondary'}
 FAMILIES = {'effect': ('FX', 'FXSAVE', FX), 'reactive': ('RFX', 'RFX', REACTIVE),
             'audio': ('AUDIOCFG', 'AUDIO', AUDIO)}
-ACTIONS = {'budget_get', 'budget_set'} | {
+ACTIONS = spatial3d.ACTIONS | {'budget_get', 'budget_set'} | {
     f'{family}_{op}' for family in FAMILIES for op in ('get', 'set', 'save')
     if (family, op) != ('effect', 'set')  # existing effect action handles apply
 }
@@ -35,6 +36,8 @@ def _scene_command(family, channel, scene):
 
 
 def validate(action, values):
+    if action in spatial3d.ACTIONS:
+        return spatial3d.validate(action, values)
     family, op = action.split('_')
     keys = ({'budget_ma'} if op == 'set' else set()) if family == 'budget' else (
         {'channel'} | {'set': {'scene'}, 'save': {'boot', 'expected'}, 'get': set()}[op])
@@ -110,6 +113,8 @@ def c6_capability(wire, key):
 
 
 def run(wire, action, values, *, lan=False):
+    if action in spatial3d.ACTIONS:
+        return spatial3d.run(wire, action, values, lan=lan)
     family, op = action.split('_')
     if family == 'budget':
         c6_capability(wire, 'RGBBUDGET')

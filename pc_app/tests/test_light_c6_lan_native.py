@@ -75,6 +75,8 @@ class NativeC6LanBrowser(unittest.TestCase):
                         sacn_probe.bind(('127.0.0.1', 0))
                         ddp, sacn = [s.getsockname()[1] for s in (ddp_probe, sacn_probe)]
                     driver = Path(folder) / connector
+                    auth = 'src/Light/C6LanAuth.cpp'
+                    auth_sources = [auth] if (root / auth).is_file() else []
                     subprocess.run([
                         os.environ.get('CXX', 'g++'), '-std=c++17', '-Wall', '-Wextra', '-Werror',
                         '-DFANARGB_LIGHT_C6=1', f'-DARDUINO_USB_CDC_ON_BOOT={cdc}', '-DFANARGB_TEST_C6_LOOPBACK=1',
@@ -83,8 +85,8 @@ class NativeC6LanBrowser(unittest.TestCase):
                         f'-DFANARGB_TEST_C6_DDP_PORT={ddp}', f'-DFANARGB_TEST_C6_SACN_PORT={sacn}',
                         '-Iinclude', '-Isrc/Light', '-Itest/native/mock',
                         'test/native/light_c6_lan_driver.cpp', 'test/native/mock/Arduino.cpp', 'src/ArgbController.cpp',
-                        'src/Light/C6Lan.cpp', 'src/Light/C6LanService.cpp', 'src/Light/C6PinConfig.cpp',
-                        'src/Light/C6Ota.cpp', 'src/Light/C6DirectRgb.cpp', '-o', driver,
+                        'src/Light/C6Lan.cpp', 'src/Light/C6LanService.cpp', 'src/Light/C6Network.cpp', 'src/Light/C6PinConfig.cpp',
+                        'src/Light/C6Ota.cpp', 'src/Light/C6DirectRgb.cpp', *auth_sources, '-o', driver,
                     ], cwd=root, check=True, timeout=45)
                     process = stack.enter_context(subprocess.Popen([driver], cwd=folder, stdout=subprocess.PIPE))
                     def stop():
@@ -240,11 +242,12 @@ class NativeC6LanBrowser(unittest.TestCase):
                         self.assertEqual(api('gpio', 'count', {'channel': 1, 'count': 18,
                                                               'revision': expired, 'confirm': True})[0], 409)
                     self.assertNotIn('STRIP 1 18', wire)
-                    self.assertEqual(api('gpio', 'map', {'pins': [18, 19] + [-1] * 6})[0], 409)
+                    self.assertEqual(api('gpio', 'map', {'pins': [18, 19] + [-1] * 6,
+                                                       'revision': expired, 'confirm': True})[0], 409)
                     self.assertEqual(api('lighting', 'budget_set', {'budget_ma': 400})[0], 409)
                     self.assertEqual(api('lighting', 'audio_get', {'channel': 1})[0], 409)
                     page.locator('[data-controller="settings-firmware"]').click()
-                    expect(page.locator('#settings-firmware-port')).to_have_text('Підключіть USB')
+                    expect(page.locator('#settings-firmware-port')).to_have_text('Підключіть USB або сполучене LAN')
                     self.assertFalse(any(cmd.startswith(('PINCFG SET', 'PINCFG REBOOT', 'OTA', 'MQTT', 'WIFI SET')) for cmd in wire))
                     page.get_by_role('button', name='Підсвітка', exact=True).click()
                     connections[-1].shutdown(socket.SHUT_RDWR)

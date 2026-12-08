@@ -35,11 +35,12 @@ let lastDeviceSession = null;
 const usbSession = (state = snapshot) => state?.connected && !state.firmware?.active ? state.session ?? null : null;
 const lanSession = (state = snapshot) => state?.lan?.advanced && !state.firmware?.active ? state.lan.session ?? null : null;
 const deviceSession = (state = snapshot) => usbSession(state) ?? lanSession(state);
+const managedSession = (state = snapshot) => usbSession(state) ?? (state?.lan?.authenticated ? lanSession(state) : null);
 const devicePort = () => lanSession() ? snapshot.lan.identity.ip : snapshot?.port;
 const liveChannels = () => lanSession() ? snapshot.lan.channels : snapshot?.channels ?? [];
 const hostRequest = (path) => path === '/api/pc-sensors' || path.startsWith('/api/pc-sensors/') || path.startsWith('/api/lan/') ||
   ['/api/state', '/api/connect', '/api/disconnect', '/api/auto-connect', '/api/releases/windows',
-    '/api/windows-host', '/api/sensor-history'].includes(path);
+    '/api/windows-host', '/api/sensor-history', '/api/games/config'].includes(path);
 
 function setText(id, text) {
   const node = byId(id);
@@ -129,13 +130,13 @@ function renderPorts() {
 }
 
 function controllerAddressKnown() {
-  return snapshot?.connected === true && nonempty(snapshot.port);
+  return !!managedSession() && nonempty(devicePort());
 }
 
 function channelAvailable(channel) {
   return (controllerAddressKnown() || !!lanSession()) &&
     liveChannels().some((entry) => entry.channel === channel && entry.available === true &&
-      (!lanSession() || entry.effect !== 'external'));
+      (!lanSession() || entry.effect !== 'external' || snapshot.lan.stream_channels?.includes(channel)));
 }
 
 function renderChannelAvailability() {
@@ -251,7 +252,7 @@ function render() {
   const lan = snapshot?.lan;
   const state = snapshot?.connected === true || lan?.session ? 'connected' : snapshot?.connected === false ? 'disconnected' : 'unknown';
   byId('status').dataset.state = state;
-  setText('status', snapshot?.firmware?.active ? 'Оновлення USB' :
+  setText('status', snapshot?.firmware?.active ? 'Оновлення прошивки' :
     lan?.session ? 'Підключено через LAN' :
     {connected: 'Підключено', disconnected: 'Не підключено', unknown: 'Стан невідомий'}[state]);
   setText('connection-note', lan?.session ? `${lan.identity.ip} · LAN` :
@@ -270,6 +271,7 @@ function render() {
   refreshPreviewReadback();
   renderProfileBank();
   renderSettings();
+  window.dispatchEvent(new CustomEvent('light-state', {detail: snapshot}));
 }
 
 function parseState(data) {
@@ -288,8 +290,8 @@ function parseState(data) {
 async function request(path, body) {
   const headers = body === undefined ? {Accept: 'application/json'} :
     {Accept: 'application/json', 'Content-Type': 'application/json'};
-  const session = usbSession();
-  if (!hostRequest(path) && session) headers['X-Light-USB-Session'] = session;
+  const session = managedSession();
+  if (!hostRequest(path) && session) headers[usbSession() ? 'X-Light-USB-Session' : 'X-Light-LAN-Session'] = session;
   const response = await fetch(path, {
     method: body === undefined ? 'GET' : 'POST',
     mode: 'same-origin',
@@ -349,7 +351,7 @@ async function readState() {
     snapshot = next;
     invalidateStaleChannelReadbacks();
     readError = nonempty(snapshot.error) ? snapshot.error : '';
-    setWifiSession(usbSession());
+    setWifiSession(managedSession());
   } catch (error) {
     snapshot = null;
     readError = messageFor(error);
@@ -370,14 +372,14 @@ function refresh() {
 
 async function runAction(path, payload, stillAvailable, accept = () => {}) {
   if (busy || !stillAvailable()) return;
-  const session = usbSession();
+  const session = managedSession();
   busy = true;
   actionError = '';
   if (path === '/api/disconnect') setWifiSession(null);
   render();
   try {
     await drainReads();
-    if (!stillAvailable() || (!hostRequest(path) && usbSession() !== session)) {
+    if (!stillAvailable() || (!hostRequest(path) && managedSession() !== session)) {
       throw new Error('Ціль дії більше недоступна.');
     }
     accept(await request(path, payload), session);
@@ -542,7 +544,7 @@ function renderLan() {
 }
 
 function renderReceivers() {
-  const session = usbSession();
+  const session = managedSession();
   byId('lan-usb-setup').hidden = !snapshot?.lan || !session;
   byId('lan-usb-required').hidden = Boolean(session);
   if (!session) return;
@@ -576,7 +578,7 @@ function validateReceivers(data) {
 }
 
 for (const receiver of ['lan', 'rgb']) byId(`receiver-${receiver}`).addEventListener('click', () => {
-  const session = usbSession();
+  const session = managedSession();
   if (!session || busy || !receiverReadback?.supported) return;
   const enabled = !(receiverReadback[receiver].enabled || receiverReadback[receiver].stored);
   if (!window.confirm(enabled ? (receiverReadback.persistent ?
@@ -585,7 +587,7 @@ for (const receiver of ['lan', 'rgb']) byId(`receiver-${receiver}`).addEventList
     'Вимкнути приймач ESP32 та завершити його активні з’єднання?')) return;
   receiverReadback = null;
   readbacks.delete('receivers');
-  runAction('/api/receivers/set', {receiver, enabled, confirm: true}, () => usbSession() === session, (data) => {
+  runAction('/api/receivers/set', {receiver, enabled, confirm: true}, () => managedSession() === session, (data) => {
     validateReceivers(data);
     requireReadback(data[receiver]?.enabled === enabled);
     receiverReadback = data;
@@ -1529,14 +1531,16 @@ function bindCaseEditor() {
 const groupLayoutLabels = ['Послідовно', 'Паралельно', 'Зсув фази', 'По кільцях', 'Парні / непарні', 'Назустріч', 'Від центру', 'До центру',
   'Група · рівні кроки', 'Група · чергування кілець', 'Група · від центру', 'Простір · горизонталь', 'Простір · вертикаль', 'Простір · діагональ ↘',
   'Простір · діагональ ↙', 'Простір · радіальна хвиля', 'Простір · обертання', 'Простір · ромб', 'Простір · 2D сітка', 'Простір · спіраль',
-  'Простір · хрест', 'Простір · хвиля з кута', 'Простір · шахове поле', 'Простір · орбіта', 'Простір · обертальна площина'];
+  'Простір · хрест', 'Простір · хвиля з кута', 'Простір · шахове поле', 'Простір · орбіта', 'Простір · обертальна площина',
+  'XYZ · глибина', 'XYZ · ширина', 'XYZ · висота', 'XYZ · діагональ', 'XYZ · радіальна хвиля',
+  'XYZ · об’ємна сітка', 'XYZ · обертальна площина', 'XYZ · рухоме джерело'];
 // Legacy case_layout.py GROUP_PRESETS: preserve wire layout and mode IDs.
 const nativeModes = ['Gradient', 'Wave', 'Breathe', 'Chase', 'Comet', 'Scanner', 'Rainbow drift', 'Plasma', 'Fire', 'Sparkle', 'Rain', 'Gradient flow',
   'Ripple', 'Starfield', 'Color wipe', 'Lava', 'Aurora', 'Noise', 'Dual comet', 'Collision', 'Pulse train', 'Color bands', 'Theater chase', 'Twinkle fade',
   'Fireflies', 'Meteor shower', 'Ocean', 'Neon trail', 'Color shift', 'Interference'];
 const rgbArray = (hex) => hex.slice(1).match(/../g).map((byte) => parseInt(byte, 16));
 const rgbHex = (rgb) => '#' + rgb.map((byte) => byte.toString(16).padStart(2, '0')).join('');
-const groupRanges = {layout: [0, 24], mode: [1, 30], speed: [1, 10], bright: [0, 255], gap: [0, 64], fade: [0, 10000], direction: [0, 1]};
+const groupRanges = {layout: [0, 32], mode: [1, 30], speed: [1, 10], bright: [0, 255], gap: [0, 64], fade: [0, 10000], direction: [0, 1]};
 const groupFallback = (i) => `Група ${padId(i + 1)}`;
 const caseChannelShown = (ch) => !!(draft.argb_mask & 1 << (ch - 1));
 const groupDefaults = () => ({channels: [], layout: 0, gap: 0, reverse: 0, mode: 2, speed: 3, bright: 64, direction: 0,
@@ -1723,13 +1727,12 @@ const localEffects = {
   'preset:Off': ['Off'], static: ['Статичний', '#70c9ff', 153],
 };
 const effectDrafts = new Map();
-const unavailableEffects = [['temperature', 'За температурою']];
 const studioPresetKey = 'fanargb-light-studio-v1';
 const nativeKeys = ['primary', 'secondary', 'speed', 'bright', 'direction'];
 const nativeValues = () => nativeKeys.map((key) => key === 'bright' ? readBrightness('case-native-bright') : byId(`case-native-${key}`).value);
 const inputDrafts = new Map();
 const inputDraftIds = ['case-reactive-slot', 'case-reactive-style', 'case-reactive-low', 'case-reactive-high',
-  'case-reactive-pattern', 'case-audio-style', 'case-audio-gain'];
+  'case-reactive-pattern', 'case-audio-style', 'case-audio-gain', 'case-temperature-low', 'case-temperature-high'];
 const sceneReadbacks = new Map();
 let inputReadback = null;
 let espLayout = null;
@@ -1742,6 +1745,7 @@ const channelRows = [];
 const channelDevices = new Map();
 const channelDrafts = new Map();
 let confirmedGroup = null;
+let confirmedSpatial = null;
 
 function comparable(value) {
   if (Array.isArray(value)) return value.map(comparable);
@@ -1792,7 +1796,7 @@ function requestArgb(value) {
   return session ? request('/api/lan/argb', {session, ...value}) : request('/api/argb', value);
 }
 
-const sceneFamily = (effect) => effect === 'sensors' ? 'reactive' : effect === 'audio' ? 'audio' :
+const sceneFamily = (effect) => ['sensors', 'temperature'].includes(effect) ? 'reactive' : effect === 'audio' ? 'audio' :
   effect.startsWith('native:') ? 'effect' : null;
 
 function sceneDraft(effect) {
@@ -1801,6 +1805,9 @@ function sceneDraft(effect) {
   const number = (key) => Number(byId(`case-${key}`).value);
   if (effect === 'audio') return {...scene, style: number('audio-style'), gain: number('audio-gain')};
   const motion = {speed: Number(speed), direction: Number(direction)};
+  if (effect === 'temperature') return {...scene, ...motion, source: number('reactive-slot') + 24,
+    fallback: 0, style: 1, pattern: 1, low: Math.round(number('temperature-low') * 10),
+    high: Math.round(number('temperature-high') * 10)};
   if (effect !== 'sensors') return {...scene, ...motion, mode: Number(effect.split(':')[1])};
   return {...scene, ...motion, source: number('reactive-slot') + 24, fallback: 0, style: number('reactive-style'),
     low: number('reactive-low'), high: number('reactive-high'), pattern: number('reactive-pattern')};
@@ -1830,6 +1837,12 @@ function setSceneReadback(family, channel, row, load = false) {
     if (family === 'reactive') {
       set('reactive-slot', scene.source >= 25 && scene.source <= 32 ? scene.source - 24 : 1);
       for (const key of ['style', 'low', 'high', 'pattern']) set(`reactive-${key}`, scene[key]);
+      if (byId('case-effect').value === 'temperature') {
+        if (scene.source >= 25 && scene.source <= 32 && scene.style === 1 && scene.pattern === 1 && scene.high <= 10000) {
+          set('temperature-low', scene.low / 10);
+          set('temperature-high', scene.high / 10);
+        } else set('effect', 'sensors');
+      }
       showSensorChoices();
     }
     if (family === 'audio') for (const key of ['style', 'gain']) set(`audio-${key}`, scene[key]);
@@ -1852,15 +1865,22 @@ function sceneStorage(op) {
 function showSensorChoices() {
   const slot = Number(byId('case-reactive-slot').value);
   const mapped = inputReadback?.slots[slot - 1] ?? '';
-  const choices = (inputReadback?.sensors ?? []).map((row) => [row.id, `${row.name} (${row.unit})`]);
+  const choices = (inputReadback?.sensors ?? [])
+    .filter((row) => byId('case-effect').value !== 'temperature' || row.unit === '°C')
+    .map((row) => [row.id, `${row.name} (${row.unit})`]);
   const entries = [['', 'Не призначено'], ...choices];
   if (mapped && !choices.some(([id]) => id === mapped)) entries.push([mapped, 'Призначене джерело недоступне']);
   setOptions('case-reactive-source', entries);
   byId('case-reactive-source').value = mapped;
 }
 
+function temperatureSourceReady() {
+  const source = inputReadback?.slots[Number(byId('case-reactive-slot').value) - 1];
+  return !!source && inputReadback.sensors.some((row) => row.id === source && row.unit === '°C' && Number.isFinite(row.value));
+}
+
 function inputAction(action, value) {
-  workspaceAction(() => !!usbSession(), async () => {
+  workspaceAction(() => !!managedSession(), async () => {
     const data = await request('/api/lighting/inputs', {action, value});
     requireReadback(data?.ok === true && Array.isArray(data.result?.slots) && Array.isArray(data.result?.sensors));
     return data.result;
@@ -1919,7 +1939,7 @@ function renderRgb(studio, online) {
   if (modes?.length && mode.options.length === 0) setOptions('case-studio-mode', modes.map((name) => [name, name]));
   const owner = rgb?.owner;
   const restarting = ['preparing', 'staged', 'restarting'].includes(snapshot?.updates?.windows?.restart);
-  const canStream = !busy && !restarting && Boolean(usbSession());
+  const canStream = !busy && !restarting && Boolean(managedSession());
   const targets = studioScope('all').checked ? studioTargets().length > 0 : online;
   for (const id of ['controls', 'actions', 'status']) byId(`case-studio-${id}`).hidden = !studio;
   for (const key of ['brightness', 'speed']) byId(`case-studio-${key}`).disabled = !studio;
@@ -1982,7 +2002,7 @@ function fanLedRestoreState() {
 }
 
 function useEspLayout() {
-  if (!espLayout || !usbSession() || busy || !fanLedRestoreState().ready) return;
+  if (!espLayout || !managedSession() || busy || !fanLedRestoreState().ready) return;
   case3DViewer?.cancelDrag();
   const before = structuredClone(draft);
   // Airflow and PC positions stay local; supported LED splits come from channel readback.
@@ -2012,8 +2032,8 @@ function saveEspLayout() {
   const before = structuredClone(draft);
   const baseline = espLayout;
   const changes = baseline && layoutEdits(baseline.layout, before);
-  if (!usbSession() || !changes || baseline.revision !== layoutReadyRevision || !Object.keys(changes).length) return;
-  workspaceAction(() => Boolean(usbSession()), async () => {
+  if (!managedSession() || !changes || baseline.revision !== layoutReadyRevision || !Object.keys(changes).length) return;
+  workspaceAction(() => Boolean(managedSession()), async () => {
     espLayout = null; // A conflict or timeout needs a fresh GET before another save.
     readbacks.delete('layout');
     layoutNote = '';
@@ -2042,11 +2062,51 @@ function overlayAction(isCalibration) {
 
 const activeCalibration = () => calibration && calibration.port === devicePort() && calibration.channel === caseChannel && calibration.until > Date.now();
 
-function groupMatches(value, group, positions) {
+function spatialDraft(channels) {
+  return {box: [...draft.geometry.dimensions], channels: channels.map(ch => window.LightSpatial3D.fromObject(ch, caseObject(ch - 1)))};
+}
+
+function confirmSpatial(value, expected = null) {
+  requireReadback(window.LightSpatial3D.validReadback(value) && (!expected || window.LightSpatial3D.matches(value, expected)),
+    'ESP32 не підтвердив фізичну геометрію XYZ. Зчитайте її повторно.');
+  confirmedSpatial = {session: deviceSession(), value};
+}
+
+function spatialTask(write) {
+  const channel = caseChannel, session = deviceSession();
+  const expected = write ? spatialDraft([channel]) : null;
+  workspaceAction(() => !!deviceSession() && deviceSession() === session && (!write || channelAvailable(channel)),
+    () => requestLighting(write ? 'spatial_set' : 'spatial_read', expected || {}), value => confirmSpatial(value, expected));
+}
+
+function renderSpatialGeometry() {
+  const session = deviceSession(), readback = session && confirmedSpatial?.session === session ? confirmedSpatial.value : null;
+  const managed = !!session && (!lanSession() || snapshot.lan?.authenticated === true);
+  byId('case-spatial-read').disabled = busy || !session;
+  byId('case-spatial-write').disabled = busy || !managed || !channelAvailable(caseChannel);
+  const expected = spatialDraft([caseChannel]);
+  const matching = !!readback && window.LightSpatial3D.matches(readback, expected);
+  byId('case-spatial-status').textContent = !session ? 'Підключіть контролер, щоб зчитати XYZ.' : !readback ?
+    'Геометрію XYZ ще не зчитано. Зміни макета залишаються локальними до явного запису.' : matching ?
+    'XYZ зони підтверджено контролером.' : 'XYZ відрізняється від макета. Запишіть геометрію зони або застосуйте XYZ-групу.';
+  byId('case-spatial-readback').hidden = !readback;
+  if (readback) {
+    const row = readback.channels[caseChannel - 1];
+    byId('case-spatial-values').textContent = `Корпус: ${readback.box.join(' × ')} мм\nARGB ${padId(caseChannel)}: ${row.kind}\n` +
+      `Центр: ${row.center.join(', ')} мм\nU: ${row.u.join(', ')}\nV: ${row.v.join(', ')}\nРозмір: ${row.size} мм`;
+  }
+}
+
+function groupSettingsMatch(value, group, positions) {
   if (!value?.group || !Array.isArray(value.positions) || value.positions.length !== 8) return false;
   const {fade: _fade, boot: _boot, ...wanted} = group;
   return Object.keys(wanted).every((key) => same(wanted[key], value.group[key])) && value.positions.every((p, i) =>
-    p?.[2] === positions[i][2] && (group.layout < 11 || same(p, positions[i])));
+    p?.[2] === positions[i][2] && (group.layout < 11 || group.layout >= 25 || same(p, positions[i])));
+}
+
+function groupMatches(value, group, positions, expectedSpatial = null) {
+  return groupSettingsMatch(value, group, positions) && (group.layout < 25 ||
+    window.LightSpatial3D.matches(value.spatial3d, expectedSpatial || spatialDraft(group.channels)));
 }
 
 function validateGroupReadback(value, slot) {
@@ -2054,13 +2114,15 @@ function validateGroupReadback(value, slot) {
   requireReadback(value.slot === slot && validCaseGroup(read) && isByte(value.active_mask) &&
     Array.isArray(value.positions) && value.positions.length === 8 && value.positions.every((p) =>
       Array.isArray(p) && p.length === 3 && tuple([p[2]], 1, 0, 359) &&
-      (read.layout < 11 ? p[0] === null && p[1] === null : tuple([p[0]], 1, 40, 515) && tuple([p[1]], 1, 40, 453))));
+      (read.layout < 11 ? p[0] === null && p[1] === null : tuple([p[0]], 1, read.layout >= 25 ? 0 : 40, 515) && tuple([p[1]], 1, read.layout >= 25 ? 0 : 40, 453))) &&
+    (read.layout < 25 || window.LightSpatial3D.validReadback(value.spatial3d)));
   return read;
 }
 
 function confirmGroupReadback(value) {
   const {slot} = value;
   confirmedGroup = {slot, value};
+  if (value.spatial3d) confirmSpatial(value.spatial3d);
   caseGroupNote = '';
 }
 
@@ -2069,32 +2131,41 @@ function useEspGroup() {
   const {group, positions} = confirmedGroup.value;
   editCase(() => {
     draft.groups[caseGroup] = {...group, fade: draft.groups[caseGroup].fade};
-    draft.positions = positions.map(([x, y, angle], i) => [x ?? draft.positions[i][0], y ?? draft.positions[i][1], angle]);
+    draft.positions = positions.map(([x, y, angle], i) => [group.layout >= 25 ? draft.positions[i][0] : x ?? draft.positions[i][0],
+      group.layout >= 25 ? draft.positions[i][1] : y ?? draft.positions[i][1], angle]);
   });
 }
 
 function groupTask(action) {
   if (caseGroup === null) return;
-  const slot = caseGroup + 1, port = devicePort();
+  const slot = caseGroup + 1, port = devicePort(), session = deviceSession();
   const group = structuredClone(draft.groups[slot - 1]);
   const positions = structuredClone(draft.positions);
-  workspaceAction(() => !!deviceSession() && devicePort() === port &&
+  const physical = group.layout >= 25 ? spatialDraft(group.channels) : null;
+  workspaceAction(() => !!deviceSession() && deviceSession() === session && devicePort() === port &&
     (action !== 'group_set' || group.channels.every(channelAvailable)), async () => {
     if (!['group_set', 'group_save'].includes(action)) return requestLighting(action, {slot});
     const before = await requestLighting('group_get', {slot});
     requireReadback(before.slot === slot && typeof before.group?.boot === 'boolean');
     if (action === 'group_set') {
+      if (physical) {
+        requireReadback(deviceSession() === session, 'Підключення змінилося перед записом XYZ.');
+        const geometry = await requestLighting('spatial_set', physical);
+        requireReadback(deviceSession() === session, 'Підключення змінилося після запису XYZ.');
+        confirmSpatial(geometry, physical);
+      }
+      requireReadback(deviceSession() === session, 'Підключення змінилося перед застосуванням групи.');
       // Applying a live effect cannot change the controller's stored boot flag.
       return requestLighting(action, {slot, group: {...group, boot: before.group.boot}, positions});
     }
-    requireReadback(groupMatches(before, group, positions), 'Група ESP32 відрізняється від чернетки. Спочатку застосуйте чернетку.');
+    requireReadback(groupMatches(before, group, positions, physical), 'Група ESP32 відрізняється від чернетки. Спочатку застосуйте чернетку.');
     return requestLighting(action, {slot, boot: group.boot});
   }, (value) => {
     const read = validateGroupReadback(value, slot);
     const mask = read.channels.reduce((bits, ch) => bits | 1 << (ch - 1), 0);
     if (action === 'group_set') {
-      requireReadback(groupMatches(value, group, positions) && value.active_mask === mask);
-    } else if (action === 'group_save') requireReadback(groupMatches(value, group, positions) && read.boot === group.boot);
+      requireReadback(groupMatches(value, group, positions, physical) && value.active_mask === mask);
+    } else if (action === 'group_save') requireReadback(groupMatches(value, group, positions, physical) && read.boot === group.boot);
     else if (action === 'group_start') requireReadback(value.active_mask === mask);
     else if (action === 'group_stop') requireReadback(value.active_mask === 0);
     confirmGroupReadback(value);
@@ -2111,8 +2182,13 @@ function applyCaseEffect(event) {
   const channel = caseChannel, port = devicePort();
   const family = sceneFamily(effect);
   if (family === 'reactive' || family === 'audio') {
-    if (lanSession()) return;
+    if (!managedSession()) return;
     const scene = sceneDraft(effect);
+    if (effect === 'temperature' && (!temperatureSourceReady() || scene.low < 0 || scene.high > 10000 || scene.low >= scene.high)) {
+      effectNote = 'Призначте датчик температури та задайте мінімум нижче максимуму.';
+      renderCaseReadback();
+      return;
+    }
     workspaceAction(() => caseChannel === channel && channelAvailable(channel) && byId('case-effect').value === effect,
       () => requestLighting(`${family}_set`, {channel, scene}), (result) => {
         requireReadback(result.active === true && same(result.scene, scene));
@@ -2183,7 +2259,7 @@ function renderChannelSetupReadback() {
   for (const row of channelRows) {
     const live = session && liveChannels().find((entry) => entry.channel === row.channel);
     const online = live?.available === true;
-    const streamed = lanSession() && live?.effect === 'external';
+    const streamed = lanSession() && live?.effect === 'external' && !snapshot.lan.stream_channels?.includes(row.channel);
     const device = online && channelDevices.get(row.channel);
     const values = device ? {...device, ...channelDrafts.get(row.channel)} : null;
     const edits = device ? Object.keys(channelChanges(row.channel, device)) : [];
@@ -2302,7 +2378,7 @@ function bindChannelSetup() {
       const session = lanSession();
       if (session) return runAction('/api/lan/argb', {session, channel, kind, value},
         () => lanSession() === session && channelAvailable(channel));
-      return runAction('/api/argb', {channel, kind, value}, () => !!usbSession() && channelAvailable(channel));
+      return runAction('/api/argb', {channel, kind, value}, () => !!managedSession() && channelAvailable(channel));
     };
     row.name.addEventListener('change', () => saveChannelNames([row]));
     row.visible.addEventListener('change', () => editCase(() => {
@@ -2348,7 +2424,7 @@ function caseDraftFor(ch) {
     if (key === 'bright') setBrightness('case-native-bright', stored.native[i]);
     else byId(`case-native-${key}`).value = stored.native[i];
   });
-  const inputs = inputDrafts.get(ch) ?? [1, 1, 0, 1000, 2, 1, 100];
+  const inputs = inputDrafts.get(ch) ?? [1, 1, 0, 1000, 2, 1, 100, 30, 85];
   inputDraftIds.forEach((id, i) => { byId(id).value = inputs[i]; });
   byId('case-scene-boot').checked = sceneReadbacks.get(`${sceneFamily(stored.effect)}:${ch}`)?.boot ?? false;
   showSensorChoices();
@@ -2467,6 +2543,11 @@ function groupPixelPosition(group, member, led, tick) {
   const rotated = (led + Math.floor(angle * count / 360)) % count;
   const local = reverse ? count - rotated - 1 : rotated;
   const p = offset + local;
+  if (layout >= 25) {
+    const point = window.LightSpatial3D.point(member.physical, member.ledCounts || {ring: count, hub: 0}, count, led, angle, reverse);
+    const field = (direction ? -tau : tau) * (tick % 1024) / 1024;
+    return [window.LightSpatial3D.index(layout, point, member.box, Math.cos(field), Math.sin(field)), 256];
+  }
   if (layout >= 11) {
     const field = (direction ? -tau : tau) * (tick % 1024) / 1024;
     // FAN_GEOMETRY uses a separate rotation/reversal inside each physical ring.
@@ -2577,6 +2658,8 @@ function previewPlans(group) {
     group.channels.forEach((ch, index) => {
       const count = counts[index];
       const member = {index, count, offset, total, longest, xyz: draft.positions[ch - 1],
+        physical: group.layout >= 25 ? window.LightSpatial3D.fromObject(ch, caseObject(ch - 1)) : null,
+        box: [...draft.geometry.dimensions],
         ledCounts: draft.geometry.strips[ch - 1] ? undefined : caseFanLedCounts(ch), reverse: !!(group.reverse & 1 << (ch - 1))};
       plans.set(ch, {scene: group, count, position: (i, tick) => groupPixelPosition(group, member, i, tick)});
       offset += count + group.gap;
@@ -2770,12 +2853,13 @@ function saveFanLedCount() {
 
 function renderCaseReadback() {
   renderFanLedControls();
-  const port = usbSession() ? snapshot.port : null;
+  renderSpatialGeometry();
+  const port = managedSession() ? devicePort() : null;
   const hasEdits = !!espLayout && Object.keys(layoutEdits(espLayout.layout, draft)).length > 0;
   const ledRestore = fanLedRestoreState();
   const layoutError = port ? readbacks.get('layout')?.error : null;
   const layoutMessage = caseStoreNote || (layoutError ? `Не вдалося зчитати: ${layoutError}` :
-    hasEdits ? (port ? 'Є зміни' : 'Потрібен USB') : port ? layoutNote ||
+    hasEdits ? (port ? 'Є зміни' : 'Потрібен USB або сполучене LAN') : port ? layoutNote ||
       (!espLayout && readbacks.get('layout')?.pending ? 'Оновлення…' : '') : '');
   setUiStatus('case-source', layoutMessage, caseStoreNote || layoutError ? 'error' : hasEdits ? 'warning' :
     ['Збережено', 'Відновлено'].includes(layoutNote) ? 'success' : layoutNote ? 'warning' : 'muted',
@@ -2785,7 +2869,7 @@ function renderCaseReadback() {
   byId('case-use-esp').title = !ledRestore.ready ? 'Зчитування кількості LED…' : 'Відновити макет і кількість LED з ESP';
   byId('case-save-esp').disabled = busy || !port || !hasEdits || espLayout.revision !== layoutReadyRevision;
   byId('case-previous').disabled = busy || !(priorImport ?? priorCase);
-  byId('case-save-esp').title = busy ? 'Дочекайтеся завершення дії' : !port ? 'Для збереження макета підключіть USB' :
+  byId('case-save-esp').title = busy ? 'Дочекайтеся завершення дії' : !port ? 'Для збереження макета підключіть USB або сполучене LAN' :
     !hasEdits ? 'Немає змін для збереження' : espLayout.revision !== layoutReadyRevision ? 'Спочатку зчитайте макет' : 'Зберегти макет в ESP';
   byId('case-previous').title = priorImport ?? priorCase ? 'Відновити попередню версію макета' : 'Немає попередньої версії';
   const channel = liveChannels().find((row) => row.channel === caseChannel && row.available);
@@ -2796,10 +2880,10 @@ function renderCaseReadback() {
   const effect = byId('case-effect').value;
   const family = sceneFamily(effect);
   const reactive = family === 'reactive', audio = family === 'audio';
-  const usbOnlyEffect = lanSession() && (reactive || audio || effect === 'studio');
+  const usbOnlyEffect = !managedSession() && (reactive || audio || effect === 'studio');
   const canApply = !usbOnlyEffect && (Object.hasOwn(localEffects, effect) || !!family);
   for (const option of byId('case-effect').options) {
-    if (['sensors', 'audio', 'studio'].includes(option.value)) option.disabled = !!lanSession();
+    if (['sensors', 'temperature', 'audio', 'studio'].includes(option.value)) option.disabled = !managedSession();
   }
   const studio = effect === 'studio';
   byId('case-static-controls').hidden = effect !== 'static';
@@ -2807,9 +2891,13 @@ function renderCaseReadback() {
   byId('case-native-controls').hidden = !family;
   for (const k of nativeKeys) byId(`case-native-${k}`).disabled = !family || (audio && ['speed', 'direction'].includes(k));
   byId('case-reactive-controls').hidden = !reactive;
+  const temperature = effect === 'temperature';
+  byId('case-temperature-controls').hidden = !temperature;
+  for (const node of document.querySelectorAll('[data-reactive-general]')) node.hidden = temperature;
+  for (const key of ['low', 'high']) byId(`case-temperature-${key}`).disabled = !temperature;
   byId('case-audio-controls').hidden = !audio;
   byId('case-effect-form').querySelector('.case-scope').hidden = reactive || audio;
-  for (const key of ['low', 'high']) byId(`case-reactive-${key}`).disabled = !reactive;
+  for (const key of ['low', 'high']) byId(`case-reactive-${key}`).disabled = !reactive || temperature;
   byId('case-audio-gain').disabled = !audio;
   const scene = sceneReadbacks.get(`${family}:${caseChannel}`);
   byId('case-scene-storage').hidden = !family || !!usbOnlyEffect;
@@ -2826,12 +2914,13 @@ function renderCaseReadback() {
   byId('case-calibrate').disabled = !online || busy || !channelAvailable(caseChannel);
   setText('case-identify', `Блимнути ARGB ${padId(caseChannel)}`);
   setText('case-calibrate', activeCalibration() ? 'Зупинити калібрування LED' : 'Калібрування LED');
-  byId('case-apply-effect').disabled = !online || busy || !canApply || !channelAvailable(caseChannel);
+  byId('case-apply-effect').disabled = !online || busy || !canApply || !channelAvailable(caseChannel) ||
+    (temperature && !temperatureSourceReady());
   byId('case-apply-effect').hidden = studio;
   renderRgb(studio, online);
   const group = draft.groups[caseGroup];
   const hasGroupReadback = !!deviceSession() && !!group && confirmedGroup?.slot === caseGroup + 1;
-  byId('case-group-use').hidden = !hasGroupReadback || (groupMatches(confirmedGroup.value, group, draft.positions) &&
+  byId('case-group-use').hidden = !hasGroupReadback || (groupSettingsMatch(confirmedGroup.value, group, draft.positions) &&
     confirmedGroup.value.group.boot === group.boot);
   byId('case-group-use').disabled = busy;
   for (const action of ['apply', 'start', 'stop', 'save']) byId(`case-group-${action}`).disabled = busy || !deviceSession() || !group ||
@@ -2843,7 +2932,7 @@ function renderCaseReadback() {
     'Покажіть зону у вкладці «Канали ARGB»' : !channelAvailable(caseChannel) ? 'Канал недоступний' : '';
   byId('case-identify').title = targetReason || `Блимнути ARGB ${padId(caseChannel)}`;
   byId('case-calibrate').title = targetReason || 'Показати порядок LED; автоматична зупинка через 60 с';
-  byId('case-apply-effect').title = usbOnlyEffect ? 'Для цього ефекту підключіть USB' : targetReason ||
+  byId('case-apply-effect').title = usbOnlyEffect ? 'Для цього ефекту підключіть USB або сполучене LAN' : targetReason ||
     (!canApply && !studio ? 'Цей режим недоступний у Light' : 'Застосувати вибраний ефект');
   setUiStatus('case-action-status', caseNote === 'Калібрування' && !activeCalibration() ? '' : caseNote,
     'success', `ARGB ${padId(caseChannel)}`);
@@ -2854,7 +2943,9 @@ function renderCaseReadback() {
   const groupUnavailable = !!group && group.channels.some(ch => !channelAvailable(ch));
   const groupMessage = groupReadError ? `Не вдалося зчитати: ${groupReadError}` : !group ? '' :
     !deviceSession() ? 'Підключіть контролер' : !groupConfigured ? '' : groupUnavailable ? 'Перевірте канали' :
-    groupChanged ? 'Є зміни' : hasGroupReadback ? caseGroupNote ||
+    groupChanged ? (group.layout >= 25 && groupSettingsMatch(confirmedGroup.value, group, draft.positions) &&
+      !window.LightSpatial3D.matches(confirmedGroup.value.spatial3d, spatialDraft(group.channels)) ?
+      'XYZ відрізняється від макета; застосуйте групу для запису' : 'Є зміни') : hasGroupReadback ? caseGroupNote ||
       (confirmedGroup.value.active_mask ? 'Працює' : 'Зупинено') : 'Оновлення…';
   setUiStatus('case-group-note', groupMessage, groupReadError ? 'error' : !deviceSession() || groupUnavailable || groupChanged ?
     'warning' : ['Працює', 'Застосовано', 'Збережено'].includes(groupMessage) ? 'success' : 'muted');
@@ -2879,9 +2970,9 @@ function renderCaseReadback() {
   const channelReadError = readbacks.get(`channel:${caseChannel}`)?.error;
   const sceneChanged = !!scene && (!same(scene.scene, sceneDraft(effect)) || scene.boot !== byId('case-scene-boot').checked);
   const missingSignal = !!scene && (reactive || audio) && scene.fresh === false && same(scene.scene, sceneDraft(effect));
-  const effectProblem = usbOnlyEffect ? 'Потрібен USB' : !canApply && !studio ? 'Режим недоступний' :
+  const effectProblem = usbOnlyEffect ? 'Потрібен USB або сполучене LAN' : !canApply && !studio ? 'Режим недоступний' :
     !online ? (!deviceSession() ? 'Підключіть контролер' : !caseChannelShown(caseChannel) ? 'Зона прихована' : 'Канал недоступний') :
-    missingSignal ? 'Немає сигналу' : '';
+    temperature && !temperatureSourceReady() ? 'Призначте датчик температури у °C' : missingSignal ? 'Немає сигналу' : '';
   const sceneMessage = effectNote || (sceneChanged ? 'Є зміни' : '');
   setUiStatus('case-effect-note', channelReadError ? `Не вдалося зчитати: ${channelReadError}` : effectProblem || sceneMessage,
     channelReadError ? 'error' : effectProblem || sceneMessage === 'Є зміни' ? 'warning' : 'success',
@@ -2895,7 +2986,7 @@ function bindCaseEffects() {
   }
   setOptions('case-effect', [...Object.entries(localEffects).map(([key, [label]]) => [key, label]),
     ...nativeModes.map((label, i) => [`native:${i + 1}`, label]), ['sensors', 'За показниками датчиків'],
-    ['audio', 'За звуком'], ...unavailableEffects, ['studio', 'Власний ефект (Studio)']]);
+    ['temperature', 'За температурою'], ['audio', 'За звуком'], ['studio', 'Власний ефект (Studio)']]);
   setOptions('case-reactive-slot', Array.from({length: 8}, (_, i) => [String(i + 1), `Слот ${i + 1}`]));
   caseDraftFor(caseChannel);
   for (const id of ['case-effect', 'case-effect-color', 'case-effect-bright', ...nativeKeys.map((key) => `case-native-${key}`),
@@ -2903,7 +2994,7 @@ function bindCaseEffects() {
     rememberSceneDraft();
     if (id === 'case-effect') byId('case-scene-boot').checked =
       sceneReadbacks.get(`${sceneFamily(byId(id).value)}:${caseChannel}`)?.boot ?? false;
-    if (id === 'case-reactive-slot') showSensorChoices();
+    if (id === 'case-reactive-slot' || id === 'case-effect') showSensorChoices();
     effectNote = '';
     renderCaseReadback();
     restartCasePreview();
@@ -2935,6 +3026,8 @@ function bindCaseEffects() {
   byId('case-group-form').addEventListener('submit', (event) => { event.preventDefault(); groupTask('group_set'); });
   byId('case-use-esp').addEventListener('click', useEspLayout);
   byId('case-group-use').addEventListener('click', useEspGroup);
+  byId('case-spatial-read').addEventListener('click', () => spatialTask(false));
+  byId('case-spatial-write').addEventListener('click', () => spatialTask(true));
   byId('case-save-esp').addEventListener('click', saveEspLayout);
   byId('case-identify').addEventListener('click', () => overlayAction(false));
   byId('case-calibrate').addEventListener('click', () => overlayAction(true));
@@ -3159,7 +3252,7 @@ function renderFirmware() {
   setText('controller-summary', `Програма: ${snapshot?.updates?.windows?.current || unknown} · ` +
     (identity ? `Прошивка: ${identity.version}${identity.release === null ? '' : ` · OTA: ${identity.release}`}` : versionError || 'Зчитування…'));
   setUiStatus('firmware-version', identity ? `Версія ${identity.version}${identity.release === null ? '' : ` · Випуск ${identity.release}`}` :
-    status?.active ? 'Оновлення…' : versionError || (!usbSession() ? 'Підключіть USB' : 'Зчитування…'), versionError ? 'error' : 'muted',
+    status?.active ? 'Оновлення…' : versionError || (!managedSession() ? 'Підключіть USB або сполучене LAN' : 'Зчитування…'), versionError ? 'error' : 'muted',
     identity ? [identity.target, identity.usb, identity.serial && `SERIAL ${identity.serial}`].filter(Boolean).join(' · ') : '');
   const compatibility = unavailable ? null : firmwareCompatibility;
   const target = compatibility?.supported && compatibility.manual ? compatibility : null;
@@ -3167,9 +3260,10 @@ function renderFirmware() {
   const file = byId('firmware-file').files[0];
   const ready = !busy && target && file && file.size >= 1024 && file.size <= firmwareMaxImage &&
     /^[0-9a-f]{64}$/i.test(byId('firmware-sha').value) && byId('firmware-confirm').checked;
-  byId('firmware-write').disabled = !ready;
+  byId('firmware-write').disabled = !ready || !!lanSession();
   byId('firmware-ota').disabled = !ready || !target?.local_ota_ready;
-  const otaDetail = target?.local_ota_ready ? 'Для LAN-оновлення залиште USB підключеним.' :
+  const otaDetail = target?.secure_ota_ready ? 'Сполучене LAN: з’єднання зберігається до підтвердження запису.' :
+    target?.local_ota_ready ? 'Для цього режиму LAN-оновлення залиште USB підключеним.' :
     target?.ota_reason || 'Для LAN потрібна сумісна прошивка й налаштований Wi-Fi.';
   byId('firmware-ota').title = otaDetail;
   setUiStatus('firmware-ota-reason', target && !target.local_ota_ready ? 'LAN недоступна · використайте USB' : '', 'warning', otaDetail);
@@ -3177,26 +3271,26 @@ function renderFirmware() {
   const inspected = compatibility?.supported ? `${compatibility.port} · ${compatibility.variant === 'uart' ? 'USB–UART' : 'Native USB'} · ${compatibility.slot}` : '';
   setUiStatus('firmware-inspection', compatibility?.supported ? (target ? 'Сумісність підтверджено' : 'Потрібен COM-порт') :
     compatibility?.supported === false ? `Оновлення недоступне: ${compatibility.reason}` : status?.active ? 'Оновлення…' : compatibilityError ||
-      (!usbSession() ? 'Підключіть USB' : 'Перевіряємо сумісність…'),
+      (!managedSession() ? 'Підключіть USB або сполучене LAN' : 'Перевіряємо сумісність…'),
     compatibility?.supported && target ? 'success' : compatibilityError || compatibility?.supported === false ? 'error' : 'muted', inspected);
   const phases = {arm: 'Підготовка LAN…', upload: 'Передавання образу…', bootloader: 'Очікуємо завантажувач…', partition: 'Перевірка розділів…',
     write: 'Запис прошивки…', verify: 'Перевірка запису…', reconnect: 'Підключення й перевірка…'};
   const progress = status?.active ? (phases[status.phase] ?? 'Оновлення…') : status?.phase === 'complete' ?
     `Оновлено · версія ${status.version}` : status?.phase === 'failed' ? status.error || 'Не вдалося оновити' : '';
   setUiStatus('firmware-progress', firmwareMessage || progress, firmwareMessage || status?.phase === 'failed' ? 'error' :
-    status?.phase === 'complete' ? 'success' : 'muted', status?.active ? 'Не відключайте USB до завершення перевірки.' :
+    status?.phase === 'complete' ? 'success' : 'muted', status?.active ? 'Збережіть живлення й з’єднання до завершення перевірки.' :
       status?.phase === 'complete' ? `${status.port} · Випуск ${status.release}` : '');
 }
 
 async function firmwareAction(action) {
   if (busy) return;
-  const session = usbSession();
+  const session = managedSession();
   busy = true;
   firmwareMessage = '';
   render();
   try {
     await drainReads();
-    requireReadback(usbSession() === session, 'Контролер більше недоступний.');
+    requireReadback(managedSession() === session, 'Контролер більше недоступний.');
     await action();
   } catch (error) {
     firmwareMessage = messageFor(error);
@@ -3245,18 +3339,18 @@ function renderReleases() {
   byId('windows-update-install').disabled = !candidate || busy || restarting || windowsRestartPending || !!snapshot?.firmware?.active;
 
   const firmware = snapshot?.updates?.firmware;
-  byId('firmware-release-check').disabled = busy || !usbSession() || !firmware || ['checking', 'waiting', 'unsupported'].includes(firmware.state) || restarting || windowsRestartPending;
+  byId('firmware-release-check').disabled = busy || !managedSession() || !firmware || ['checking', 'waiting', 'unsupported'].includes(firmware.state) || restarting || windowsRestartPending;
   const ready = controllerAddressKnown() && !snapshot?.firmware?.active && firmware?.state === 'ready';
-  const firmwareNote = firmware?.error || (snapshot?.firmware?.active ? 'Оновлення…' : !usbSession() ? 'Підключіть USB' : ready ? `Доступний випуск ${firmware.version}` :
-    ({waiting: 'Підключіть USB', checking: 'Перевіряємо…', none: 'Актуальна', unsupported: 'Автооновлення недоступне',
+  const firmwareNote = firmware?.error || (snapshot?.firmware?.active ? 'Оновлення…' : !managedSession() ? 'Підключіть USB або сполучене LAN' : ready ? `Доступний випуск ${firmware.version}` :
+    ({waiting: 'Підключіть USB або сполучене LAN', checking: 'Перевіряємо…', none: 'Актуальна', unsupported: 'Автооновлення недоступне',
       untrusted: 'Ключ видавця не підтверджено', unavailable: 'Не вдалося перевірити'}[firmware?.state] ?? ''));
   const firmwareDetail = ready ? (firmware.ota_ready ? 'Випуск перевірено й завантажено.' : 'LAN недоступна; використайте USB.') :
     firmware?.state === 'unsupported' ? 'Контролер не підтвердив профіль Waveshare ESP32-C6-Zero.' :
       firmware?.state === 'unavailable' ? 'GitHub недоступний або випуск не пройшов перевірку.' : '';
-  setUiStatus('firmware-release-state', firmwareNote, firmware?.error ? 'error' : snapshot?.firmware?.active || !usbSession() ? 'muted' :
+  setUiStatus('firmware-release-state', firmwareNote, firmware?.error ? 'error' : snapshot?.firmware?.active || !managedSession() ? 'muted' :
     ['unavailable', 'untrusted', 'unsupported'].includes(firmware?.state) ? 'warning' : ready || firmware?.state === 'none' ? 'success' : 'muted', firmwareDetail);
-  byId('firmware-release-usb').disabled = !ready || busy || restarting || windowsRestartPending;
-  byId('firmware-release-ota').disabled = byId('firmware-release-usb').disabled || !firmware?.ota_ready;
+  byId('firmware-release-usb').disabled = !ready || busy || restarting || windowsRestartPending || !!lanSession();
+  byId('firmware-release-ota').disabled = !ready || busy || restarting || windowsRestartPending || !firmware?.ota_ready;
   byId('firmware-release-ota').title = firmware?.ota_ready ? '' : 'LAN недоступна; використайте USB.';
 }
 
@@ -3320,8 +3414,8 @@ function bindFirmware() {
     const file = byId('firmware-file').files[0];
     const headers = {'Content-Type': 'application/octet-stream',
       'X-Light-Image-SHA256': byId('firmware-sha').value.toLowerCase()};
-    const session = usbSession();
-    if (session) headers['X-Light-USB-Session'] = session;
+    const session = managedSession();
+    if (session) headers[usbSession() ? 'X-Light-USB-Session' : 'X-Light-LAN-Session'] = session;
     firmwareAction(async () => {
       requireReadback(firmwareCompatibility === target, 'Перевірений контролер більше недоступний.');
       // Prepare a one-shot update offer only after the user confirms this file.
@@ -3365,7 +3459,7 @@ function queueWifiRead() {
 
 function readWifiIfDue(periodic = false) {
   const session = wifiSession;
-  if (!session || usbSession() !== session.id) return false;
+  if (!session || managedSession() !== session.id) return false;
   const wifi = networkSettings.wifi?.data;
   if (!session.pending) {
     const visible = wifiTabOpen() || paneOpen('lighting-workspace', 'lighting-network');
@@ -3385,20 +3479,20 @@ async function readWifi(session) {
   try {
     const data = await request('/api/wifi/read', {session: session.id});
     await reading;
-    if (wifiSession !== session || usbSession() !== session.id) return;
+    if (wifiSession !== session || managedSession() !== session.id) return;
     validateWifi(data);
     const previous = networkSettings.wifi?.data;
     if (previous && previous.ip !== data.ip) {
       invalidateFirmwareCompatibility();
       invalidateReceiverReadback();
     }
-    networkSettings.wifi = {port: snapshot.port, data};
+    networkSettings.wifi = {port: devicePort(), data};
     networkStatus = null;
     session.error = '';
     session.legacy = false;
     if (!session.dirty) fillWifiForm(data);
   } catch (error) {
-    if (wifiSession === session && usbSession() === session.id) {
+    if (wifiSession === session && managedSession() === session.id) {
       session.error = messageFor(error);
       session.legacy = error.status === 409;
     }
@@ -3420,8 +3514,8 @@ function fillWifiForm(data) {
 }
 
 async function networkTask(section, action, payload, accept) {
-  const port = snapshot?.port;
-  const usbId = usbSession();
+  const port = devicePort();
+  const usbId = managedSession();
   if (busy || !usbId || !networkSettings[section]) return;
   const session = wifiSession;
   busy = true;
@@ -3429,7 +3523,7 @@ async function networkTask(section, action, payload, accept) {
   render();
   try {
     await drainReads();
-    requireReadback(controllerAddressKnown() && usbSession() === usbId, 'Контролер більше недоступний.');
+    requireReadback(controllerAddressKnown() && managedSession() === usbId, 'Контролер більше недоступний.');
     if (section === 'wifi') {
       requireReadback(session && wifiSession === session, 'Контролер більше недоступний.');
       invalidateFirmwareCompatibility();
@@ -3500,13 +3594,13 @@ function renderGpio() {
   const configured = pins ? gpioAssignments(pins, 'configured') : [];
   const active = pins ? gpioAssignments(pins, 'effective') : [];
   const draft = editable ? gpioMapDraft(pins) : configured;
-  const powerReady = !!usbSession() && pins?.power_pulse === true && !pins.pending && pins.pc_effective?.[0] >= 0 && !busy && !snapshot?.firmware?.active;
+  const powerReady = !!managedSession() && pins?.power_pulse === true && !pins.pending && pins.pc_effective?.[0] >= 0 && !busy && !snapshot?.firmware?.active;
   const pcState = pins?.pc_state;
   const forceMs = pins?.power_force_ms ?? 2000;
-  byId('pc-power-press').disabled = !powerReady;
+  byId('pc-power-press').disabled = !powerReady || (!!lanSession() && !['on', 'off'].includes(pcState?.state));
   byId('pc-power-force').disabled = !powerReady || ((!!pcState || forceMs === 5000) && pcState?.state !== 'on');
   byId('pc-power-force').textContent = forceMs === 5000 ? 'Примусове вимкнення · 5 с' : 'Примусове натискання · 2 с';
-  const senseReady = !!usbSession() && !!pcState && pins.pc_configured?.[1] >= 0 && pins.writable;
+  const senseReady = !!managedSession() && !!pcState && pins.pc_configured?.[1] >= 0 && pins.writable;
   byId('pc-sense-form').hidden = !pcState;
   byId('pc-sense-polarity').value = pcSenseDraft ?? pcState?.polarity ?? 'none';
   byId('pc-sense-polarity').disabled = !senseReady || busy;
@@ -3553,7 +3647,7 @@ function renderGpio() {
       const count = String(countDraft?.value ?? observedCount ?? '');
       if (row.count.value !== count) row.count.value = count;
       row.count.disabled = busy || !editable || effective === -1 ||
-        (!!lanSession() && liveChannels()[index]?.effect === 'external');
+        (!!lanSession() && liveChannels()[index]?.effect === 'external' && !snapshot.lan.stream_channels?.includes(index + 1));
       row.observed.hidden = !dirtyCount;
       row.observed.textContent = dirtyCount ? `ESP: ${observedCount}` : '';
       row.saveCount.hidden = !dirtyCount || !editable || effective === -1;
@@ -3584,7 +3678,7 @@ function renderGpio() {
   setUiStatus('gpio-state', note, gpioError || !snapshot && readError || ['INVALID', 'UNAVAILABLE'].includes(pins?.state) ? 'error' :
     pins?.pending || needsCount || pins?.state === 'EMPTY' ? 'warning' : 'muted', detail);
   const readOnly = pins && !pins.writable;
-  setUiStatus('gpio-feedback', gpioFeedback || (lanSession() ? 'Призначення GPIO — через USB' : readOnly ? 'Лише читання' : ''),
+  setUiStatus('gpio-feedback', gpioFeedback || (lanSession() && !managedSession() ? 'Призначення GPIO — через USB' : readOnly ? 'Лише читання' : ''),
     gpioFeedback ? gpioFeedbackTone : readOnly ? 'warning' : 'muted', !gpioFeedback && readOnly ? 'USB-ідентичність не підтверджено.' : '');
 }
 
@@ -3636,7 +3730,7 @@ function savePcSense(event) {
   const polarity = byId('pc-sense-polarity').value, port = devicePort();
   if (byId('pc-sense-save').disabled) return;
   pcSenseFeedback = '';
-  workspaceAction(() => !!usbSession() && currentGpio()?.pc_configured?.[1] >= 0,
+  workspaceAction(() => !!managedSession() && currentGpio()?.pc_configured?.[1] >= 0,
     () => request('/api/pc/state/polarity', {polarity}), (data) => {
       requireReadback(data.supported === true && data.polarity === polarity);
       validatePcState(data);
@@ -3649,7 +3743,7 @@ function savePcSense(event) {
 }
 
 async function gpioAction(action, payload) {
-  if (busy || !deviceSession() || (lanSession() && action !== 'count')) return;
+  if (busy || !deviceSession() || (lanSession() && !managedSession() && action !== 'count')) return;
   const port = devicePort(), previous = currentGpio();
   const session = deviceSession();
   busy = true;
@@ -3688,13 +3782,13 @@ async function gpioAction(action, payload) {
 }
 
 function renderWifi() {
-  const session = snapshot?.session === wifiSession?.id ? wifiSession : null;
+  const session = managedSession() === wifiSession?.id ? wifiSession : null;
   const wifi = session ? networkSettings.wifi?.data : null;
-  const unavailable = !snapshot ? 'Недоступно' : !session ? 'Потрібен USB' :
+  const unavailable = !snapshot ? 'Недоступно' : !session ? 'Потрібен USB або сполучене LAN' :
     session.reading || session.pending ? 'Зчитування…' : 'Не зчитано';
   setUiStatus('settings-wifi-state', session?.error || (wifi ?
     wifi.connected ? 'Підключено' : wifi.enabled ? 'Без з’єднання' : 'Вимкнено' :
-    !snapshot ? 'Недоступно' : !session ? 'Потрібен USB' : session.reading || session.pending ? 'Зчитування…' : 'Не зчитано'),
+    !snapshot ? 'Недоступно' : !session ? 'Потрібен USB або сполучене LAN' : session.reading || session.pending ? 'Зчитування…' : 'Не зчитано'),
     session?.error ? 'error' : wifi?.connected ? 'success' : 'muted',
     wifi?.enabled && !session?.error ? [wifi.ssid, wifi.ip].filter(Boolean).join(' · ') : '');
   const visibleNetwork = networkStatus && (session || lanSession()) ? networkStatus : wifi;
@@ -3718,9 +3812,10 @@ let consoleSending = false;
 let consoleSessionKey = null;
 const consoleTimeFormat = new Intl.DateTimeFormat('uk-UA', {hour: '2-digit', minute: '2-digit', second: '2-digit'});
 const consoleReadOnlyPattern = /^(?:PING|HELP\??|VERSION\?|LEDS|LEDCOUNTS|ARGBSTATE\?|STATUSLED\?|WIFI (?:CONFIG|STATUS)\?|PINCFG(?: FULL)?\?|RGBBUDGET\?|ARGBSTATUS|STRIPCFG\? [1-8])$/i;
+const lanConsolePattern = /^(?:VERSION\?|LEDS|ARGBSTATE\?|PINCFG\?)$/i;
 
 function canReadDiagnostic() {
-  return !!usbSession() && !['preparing', 'staged', 'restarting'].includes(snapshot?.updates?.windows?.restart);
+  return !!managedSession() && !['preparing', 'staged', 'restarting'].includes(snapshot?.updates?.windows?.restart);
 }
 
 function scrollConsoleToEnd() {
@@ -3757,44 +3852,50 @@ function consoleTranscript() {
 }
 
 function renderDiagnosticConsole() {
-  const session = usbSession();
+  const session = managedSession();
   const ready = canReadDiagnostic();
   const disabled = busy || !ready;
-  for (const button of document.querySelectorAll('[data-console-command]')) button.disabled = disabled;
+  for (const button of document.querySelectorAll('[data-console-command]')) button.disabled = disabled ||
+    (!!lanSession() && !lanConsolePattern.test(button.dataset.consoleCommand));
   byId('console-command').disabled = disabled;
   byId('console-send').disabled = disabled;
   const detail = readError || (snapshot?.firmware?.active ? 'Консоль призупинена на час оновлення прошивки.' :
-    lanSession() ? 'Для консолі потрібне підключення USB.' : !session ? 'Підключіть контролер через USB.' :
+    lanSession() ? 'LAN: VERSION?, LEDS, ARGBSTATE?, PINCFG?. Налаштування змінюються через відповідні панелі.' :
+    !session ? 'Підключіть USB або сполучене LAN.' :
       !ready ? 'Консоль призупинена на час перезапуску Light.' : '');
-  setUiStatus('settings-console-state', ready ? `USB · ${snapshot.port}` : readError ? 'Помилка зв’язку' :
-    snapshot?.firmware?.active || session ? 'Консоль призупинена' : 'USB не підключено',
+  setUiStatus('settings-console-state', ready ? `${lanSession() ? 'LAN' : 'USB'} · ${devicePort()}` : readError ? 'Помилка зв’язку' :
+    snapshot?.firmware?.active || session ? 'Консоль призупинена' : 'Контролер не підключено',
     readError ? 'error' : ready ? 'success' : 'muted', detail);
   setText('console-run-state', consoleSending ? 'Очікуємо відповідь…' : busy ? 'Контролер зайнятий' : '');
   byId('console-run-state').parentElement.hidden = !consoleSending && !busy;
   byId('console-output').setAttribute('aria-busy', String(consoleSending));
-  const key = session ? `usb:${session}` : snapshot ? (snapshot.firmware?.active ? 'maintenance' : 'offline') : null;
+  const key = session ? `${lanSession() ? 'lan' : 'usb'}:${session}` : snapshot ? (snapshot.firmware?.active ? 'maintenance' : 'offline') : null;
   if (key !== consoleSessionKey && key !== null) {
     consoleSessionKey = key;
-    appendConsoleLine('info', session ? `USB підключено: ${snapshot.port}.` : detail || 'USB відключено.');
+    appendConsoleLine('info', session ? `${lanSession() ? 'LAN' : 'USB'} підключено: ${devicePort()}.` : detail || 'Контролер відключено.');
   }
   const empty = !consoleEntries.length;
   byId('console-empty').hidden = !empty || ready;
-  setText('console-empty', ready ? 'Введіть команду або натисніть HELP.' : detail || 'Підключіть контролер через USB.');
+  setText('console-empty', ready ? 'Введіть команду або оберіть запит.' : detail || 'Підключіть USB або сполучене LAN.');
   for (const id of ['console-clear', 'console-copy', 'console-download']) byId(id).disabled = empty;
 
 }
 
 async function sendConsoleCommand(rawCommand) {
   if (busy || !canReadDiagnostic()) return;
-  const command = rawCommand.trim();
+  const command = lanSession() ? rawCommand.trim().toUpperCase() : rawCommand.trim();
   if (!command) return;
   if (!/^[\x20-\x7e]{1,192}$/.test(command)) {
     setUiStatus('diagnostic-result', 'Команда: один ASCII-рядок, до 192 символів.', 'error');
     return;
   }
+  if (lanSession() && !lanConsolePattern.test(command)) {
+    setUiStatus('diagnostic-result', 'Через LAN консоль підтримує лише перелічені запити стану.', 'error');
+    return;
+  }
   const readOnly = consoleReadOnlyPattern.test(command.replace(/ +/g, ' '));
   if (!readOnly && !window.confirm(`Виконати «${command}»? Команда може змінити налаштування або стан контролера.`)) return;
-  const session = usbSession();
+  const session = managedSession();
   const input = byId('console-command');
   if (consoleCommandHistory.at(-1) !== command) consoleCommandHistory.push(command);
   consoleHistoryIndex = consoleCommandHistory.length;
@@ -3807,9 +3908,9 @@ async function sendConsoleCommand(rawCommand) {
   render();
   try {
     await drainReads();
-    requireReadback(usbSession() === session && canReadDiagnostic(), 'USB-сесію змінено; команду не надіслано.');
+    requireReadback(managedSession() === session && canReadDiagnostic(), 'Сесію змінено; команду не надіслано.');
     const data = await request('/api/diagnostics/command', {command, confirm: true});
-    requireReadback(usbSession() === session, 'USB-сесію змінено; результат не підтверджено.');
+    requireReadback(managedSession() === session, 'Сесію змінено; результат не підтверджено.');
     requireReadback(Array.isArray(data?.lines) && data.lines.every(line => typeof line === 'string'), 'Некоректна відповідь консолі.');
     if (!data.lines.length) appendConsoleLine('info', 'Контролер повернув порожню відповідь.');
     for (const line of data.lines) appendConsoleLine(/^(?:ERR(?:OR)?|FAIL)(?:\b|:)/i.test(line) ? 'error' : 'response', line);
@@ -3904,13 +4005,13 @@ function bindDiagnosticConsole() {
 
 function renderSettings() {
   const connected = controllerAddressKnown();
-  setUiStatus('settings-firmware-port', connected ? `USB · ${snapshot.port}` : 'Підключіть USB', connected ? 'muted' : 'warning');
+  setUiStatus('settings-firmware-port', connected ? `${lanSession() ? 'LAN' : 'USB'} · ${devicePort()}` : 'Підключіть USB або сполучене LAN', connected ? 'muted' : 'warning');
   renderFirmware();
   renderReleases();
   renderWindowsHost();
   renderGpio();
   renderWifi();
-  const mqtt = usbSession() ? networkSettings.mqtt?.data : null;
+  const mqtt = managedSession() ? networkSettings.mqtt?.data : null;
   byId('mqtt-controls').hidden = !mqtt;
   byId('mqtt-auth-off').disabled = busy || !mqtt?.auth;
   byId('mqtt-discovery').disabled = busy || !mqtt;
@@ -3921,7 +4022,7 @@ function renderSettings() {
   const mqttError = readbacks.get('mqtt')?.error;
   setUiStatus('settings-mqtt-state', mqttError || (mqtt ? mqtt.connected ? 'Підключено' :
     !mqtt.broker ? 'Не налаштовано' : mqtt.enabled ? 'Без з’єднання' : 'Вимкнено' :
-    !usbSession() ? 'Потрібен USB' : 'Зчитування…'),
+    !managedSession() ? 'Потрібен USB або сполучене LAN' : 'Зчитування…'),
     mqttError ? 'error' : mqtt?.connected ? 'success' : 'muted');
   byId('mqtt-meta').hidden = !mqtt;
   setText('mqtt-topic', mqtt?.topic || '—');
@@ -3940,7 +4041,7 @@ function bindGpio() {
   byId('pc-sense-form').addEventListener('submit', savePcSense);
   for (const action of ['press', 'force']) {
     byId(`pc-power-${action}`).addEventListener('click', async () => {
-      if (busy || !usbSession() || byId(`pc-power-${action}`).disabled) return;
+      if (busy || !managedSession() || byId(`pc-power-${action}`).disabled) return;
       const milliseconds = action === 'force' ? currentGpio()?.power_force_ms ?? 2000 : 500;
       const text = action === 'force' && milliseconds === 5000 ? 'Примусово вимкнути ПК утриманням кнопки протягом 5 секунд?' :
         action === 'force' ? 'Подати 2-секундний імпульс? ПК може примусово вимкнутися.' : 'Подати 0,5-секундний імпульс кнопки ПК?';
@@ -3950,7 +4051,7 @@ function bindGpio() {
       try {
         const data = await request('/api/pc-power', {action, confirm: true});
         requireReadback(data.accepted === true && data.milliseconds === milliseconds);
-        setUiStatus('pc-power-status', 'Імпульс надіслано', 'success',
+        setUiStatus('pc-power-status', data.pulsed === false ? 'ПК уже в запитаному стані' : 'Імпульс надіслано', 'success',
           currentGpio()?.pc_state ? '' : 'Стан живлення ПК не підтверджено.');
       } catch (error) {
         setUiStatus('pc-power-status', messageFor(error), 'error');
@@ -4094,7 +4195,7 @@ function selectedReadbacks() {
   const lighting = (name) => paneOpen('lighting-workspace', `lighting-${name}`);
 
   if (lighting('control')) {
-    if (!lanSession()) keys.push('layout');
+    if (managedSession()) keys.push('layout');
     if (channelAvailable(caseChannel)) keys.push(`channel:${caseChannel}`);
     if (caseGroup !== null) keys.push(`group:${caseGroup + 1}`);
     keys.push(...channelIds.filter((ch) => ch !== caseChannel && channelAvailable(ch)).map((ch) => `channel:${ch}`));
@@ -4106,11 +4207,11 @@ function selectedReadbacks() {
     if (!available.length && liveChannels().length === 8 && liveChannels().every((row) => row.available === false)) keys.push('gpio');
   }
   if (lighting('network') && (lanSession() || wifiSession?.legacy)) keys.push('network');
-  if (lanSession()) {
+  if (lanSession() && !managedSession()) {
     if (paneOpen('controller-workspace', 'settings-gpio')) keys.push('gpio');
     return keys;
   }
-  if (usbSession() && snapshot?.lan) keys.push('receivers');
+  if (managedSession() && snapshot?.lan) keys.push('receivers');
   if (paneOpen('controller-workspace', 'settings-firmware')) keys.push('compatibility');
   if (paneOpen('controller-workspace', 'settings-mqtt')) keys.push('mqtt');
   if (paneOpen('controller-workspace', 'settings-gpio')) {
@@ -4147,7 +4248,7 @@ function autoSelectionChanged() {
 
 function readbackStatus(key) {
   if (snapshot?.firmware?.active) return 'Оновлення прошивки…';
-  if (!deviceSession() || (lanSession() && ['mqtt', 'diagnostics'].includes(key))) return 'Потрібен USB';
+  if (!deviceSession() || (lanSession() && !managedSession() && ['mqtt', 'diagnostics'].includes(key))) return 'Потрібен USB або сполучене LAN';
   const error = readbacks.get(key)?.error;
   return error ? `Помилка зчитування: ${error}` : 'Зчитування…';
 }
@@ -4177,12 +4278,12 @@ function readAutomatically(periodic = false) {
   const session = deviceSession();
   const restarting = ['preparing', 'staged', 'restarting'].includes(snapshot?.updates?.windows?.restart);
   if (!session || busy || reading || autoReading || document.hidden || restarting || windowsRestartUntil) return;
-  if (periodic && usbSession() && paneOpen('controller-workspace', 'settings-gpio') && currentGpio()?.pc_state &&
+  if (periodic && managedSession() && paneOpen('controller-workspace', 'settings-gpio') && currentGpio()?.pc_state &&
       Date.now() - pcStateReadAt >= 2000) readbacks.delete('pc-state');
   // Initial Wi-Fi and the identity summary preempt pane reads. Existing bounded
   // Wi-Fi polling runs only when there is no new pane read to serve.
   if (readWifiIfDue()) return;
-  const key = [...(lanSession() ? [] : ['version']), ...selectedReadbacks()].find((name) => !readbacks.has(name));
+  const key = [...(lanSession() && !managedSession() ? [] : ['version']), ...selectedReadbacks()].find((name) => !readbacks.has(name));
   if (!key) { if (periodic) readWifiIfDue(true); return; }
 
   const result = {pending: true};
@@ -4295,7 +4396,7 @@ let {draft, previous: priorCase, beforeImport: priorImport} = restoreCase();
 const profileSelect = byId('argb-profile-select');
 const profileDialog = byId('argb-profile-dialog');
 const profileEntries = () => Array.isArray(snapshot?.argb_profiles) ? snapshot.argb_profiles : [];
-const visibleProfileChannels = () => usbSession() ? channelIds.filter((ch) =>
+const visibleProfileChannels = () => managedSession() ? channelIds.filter((ch) =>
   channelAvailable(ch) && (draft.argb_mask & (1 << (ch - 1)))) : [];
 const profileOnlineAction = (action) => ['create', 'update', 'apply'].includes(action);
 const profileTargets = (action, entry) => action === 'apply' && !entry.builtin ? entry.channels : visibleProfileChannels();
@@ -4316,14 +4417,14 @@ function profileContextCurrent(ctx) {
   if (!Array.isArray(snapshot?.argb_profiles)) return false;
   if (ctx.entry && !profileEntries().some(({id, revision}) => id === ctx.entry.id && revision === ctx.entry.revision)) return false;
   if (!profileOnlineAction(ctx.action)) return true;
-  return usbSession() === ctx.session && draft.argb_mask === ctx.mask && profileScopeAvailable(ctx.channels) &&
+  return managedSession() === ctx.session && draft.argb_mask === ctx.mask && profileScopeAvailable(ctx.channels) &&
     same(profileTargets(ctx.action, ctx.entry), ctx.channels);
 }
 
 function renderProfileBank() {
   const ready = Array.isArray(snapshot?.argb_profiles);
   const entries = profileEntries();
-  if (profileLast && (profileLast.session !== usbSession() || !entries.some(({id}) => id === profileLast.id))) profileLast = null;
+  if (profileLast && (profileLast.session !== managedSession() || !entries.some(({id}) => id === profileLast.id))) profileLast = null;
   const current = entries.find(({id}) => id === profileLast?.id);
   const visible = visibleProfileChannels();
   const bankError = snapshot?.argb_profiles_error;
@@ -4354,7 +4455,7 @@ function renderProfileBank() {
     profileMenuKey = menuKey;
   }
   profileSelect.disabled = busy || !ready;
-  const feedback = bankError || (profileFeedback && (!profileFeedback.session || profileFeedback.session === usbSession()) ? profileFeedback.text : '');
+  const feedback = bankError || (profileFeedback && (!profileFeedback.session || profileFeedback.session === managedSession()) ? profileFeedback.text : '');
   setUiStatus('argb-profile-status', feedback, bankError ? 'error' : 'success');
   if (!profileDialog.open || !profileContext) return;
 
@@ -4451,7 +4552,7 @@ function paintProfilePreview(entries, notes) {
 function openProfileDialog(action, entry = null, back = false, incoming = null) {
   const channels = profileOnlineAction(action) ? profileTargets(action, entry) : [];
   if (busy || (profileOnlineAction(action) && !profileScopeAvailable(channels))) return;
-  profileContext = {action, entry, channels, back, incoming, session: usbSession(), mask: draft.argb_mask};
+  profileContext = {action, entry, channels, back, incoming, session: managedSession(), mask: draft.argb_mask};
   profileDialogError = '';
   paintProfilePreview(incoming?.entries ?? (action === 'apply' && !entry.builtin ? [entry] : []), incoming?.notes ?? []);
   const input = byId('argb-profile-name');
@@ -4502,7 +4603,7 @@ async function submitProfile(event) {
       try { return await request('/api/argb/profiles', {action, value}); }
       finally { await readState(); }
     })();
-    if (online) requireReadback(session === usbSession(), 'Зв’язок змінився; стан дії невідомий.');
+    if (online) requireReadback(session === managedSession(), 'Зв’язок змінився; стан дії невідомий.');
     if (action === 'apply') {
       requireReadback(same(result?.verified, channels), 'ESP32 не підтвердив указані канали.');
       profileLast = {id: entry.id, session};
@@ -4615,5 +4716,7 @@ bindChannelSetup();
 bindSettings(showMain);
 renderCase();
 document.addEventListener('visibilitychange', readAutomatically);
+window.FanARGBLight = Object.freeze({request, workspaceAction, deviceSession, usbSession,
+  managedSession, liveChannels, refresh, canStream: () => !!managedSession()});
 refresh();
 setInterval(refresh, 2500);

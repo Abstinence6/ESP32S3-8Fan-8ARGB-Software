@@ -1,5 +1,5 @@
 """C6 LAN API 2, with typed operations and no USB console forwarding."""
-from concurrent.futures import CancelledError, ThreadPoolExecutor
+from concurrent.futures import CancelledError, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass
 import json
 from pathlib import Path
@@ -14,7 +14,8 @@ from ..lan_control import C6_TARGETS, LIMIT, LanPort, address, verify_lan_identi
 from ..lan_discovery import discover_controllers, find_identity
 from ..network_diagnostics import device_id
 from . import gpio, lighting, lighting_effects
-from .transport import CHANNELS, RequestError, _parse_led_counts, _parse_zone, _plan, _validate_action
+from .lan_security import FRAME_LIMIT, PairingStore, SessionCipher
+from .transport import CHANNELS, RequestError, _parse_led_counts, _parse_zone, _plan, _validate_action, _wire_fields
 
 LIGHTING_ACTIONS = frozenset(lighting.FIELDS) | {'effect_get', 'effect_save', 'budget_get'}
 GPIO_OFFER_SECONDS = 120
@@ -62,11 +63,13 @@ class C6Wire:
         self.port, self.cancelled = port, cancelled
         self.capabilities = capabilities
         self._command = None
+        self._secure = None
+        self.authenticated = False
 
     def close(self):
         self.port.close()
 
-    def _reply(self, command, match):
+    def _exchange(self, command, match):
         if self.cancelled.is_set():
             raise OSError('LAN connection cancelled.')
         self.port.write((command + '\n').encode('ascii'))
@@ -76,25 +79,53 @@ class C6Wire:
             count = self.port.in_waiting
             if count:
                 pending.extend(self.port.read(count))
-                if len(pending) > LIMIT:
+                if len(pending) > FRAME_LIMIT:
                     break
                 if pending.endswith(b'\n'):
                     try:
                         lines = pending.decode('ascii').splitlines()
                     except UnicodeDecodeError as exc:
                         raise OSError('Invalid C6 LAN reply encoding.') from exc
-                    if len(lines) == 1 and lines[0].startswith('ERR LAN '):
-                        reason = {
-                            'ERR LAN ARGB streamed': 'An external RGB stream owns an affected output.',
-                            'ERR LAN GPIO pending': 'Apply the pending GPIO configuration over USB first.',
-                            'ERR LAN OTA busy': 'Firmware maintenance owns the controller.',
-                        }.get(lines[0], 'The controller refused the LAN operation.')
-                        raise LanRejected(reason, 409)
                     if lines and match(lines):
                         return lines
             else:
                 self.cancelled.wait(.005)
         raise OSError('C6 LAN did not return a complete reply.')
+
+    def _reply(self, command, match):
+        if self._secure is not None:
+            encoded = self._secure.request(command)
+            envelope = self._exchange(encoded, lambda rows: len(rows) == 1 and rows[0].startswith('LANSEC '))
+            lines = self._secure.reply(envelope[0])
+        else:
+            lines = self._exchange(command, lambda rows: match(rows) or len(rows) == 1 and rows[0].startswith('ERR '))
+        if len(lines) == 1 and lines[0].startswith('ERR '):
+            reason = {
+                'ERR LAN ARGB streamed': 'An external RGB stream owns an affected output.',
+                'ERR LAN GPIO pending': 'Apply the pending GPIO configuration first.',
+                'ERR LAN OTA busy': 'Firmware maintenance owns the controller.',
+            }.get(lines[0], 'The controller refused the LAN operation.')
+            raise LanRejected(reason, 409)
+        if not match(lines):
+            raise OSError('C6 LAN did not confirm the requested operation.')
+        return lines
+
+    def authenticate(self, pairing):
+        if self._secure is not None or self.capabilities.get('LAN_AUTH') != '1':
+            raise OSError('The paired controller does not offer secure LAN management.')
+        client = token_hex(16)
+        ready = self._reply('LANSEC BEGIN ' + client,
+                           lambda rows: len(rows) == 1 and rows[0].startswith('LANSEC READY '))[0]
+        self._secure = SessionCipher(pairing, client, ready)
+        self._reply('LANSEC CONFIRM', lambda rows: rows == ['OK LANSEC'])
+        caps = _wire_fields(self._record('VERSION?', 'FW VERSION='))
+        connector = 'CDC' if pairing.target.endswith('-CDC') else 'UART'
+        if (caps.get('TARGET') != 'ESP32C6_LIGHT' or caps.get('USB') != connector
+                or caps.get('USB_MAC') != pairing.device_id or caps.get('SERIAL') != '8'
+                or re.fullmatch(r'[1-9][0-9]{0,9}', caps.get('VERSION', '')) is None):
+            raise OSError('Authenticated firmware identity differs from the paired controller.')
+        self.capabilities = {**self.capabilities, **caps}
+        self.authenticated = True
 
     def zones(self):
         return self._reply('ARGBSTATE?', lambda lines: lines[-1] == 'ARGBSTATE_END')
@@ -102,8 +133,8 @@ class C6Wire:
     def apply(self, command):
         self._reply(command, lambda lines: lines == ['OK'])
 
-    def _read_zones(self):
-        return _read_zones(self)
+    def _read_zones(self, *, profile=False):
+        return _read_zones(self, profile=profile)
 
     def _version(self):
         return self.capabilities
@@ -125,8 +156,17 @@ class C6Wire:
             raise OSError(f'No C6 LAN command for {operation}.')
         self._reply(command, lambda lines: lines == [response])
 
+    def _lines(self, operation, *, limit=512):
+        command, self._command = self._command, None
+        if command != 'SPATIAL3D?' or operation != 'SPATIAL3D':
+            raise OSError('Unsupported multiline LAN read operation.')
+        lines = self._reply(command, lambda rows: len(rows) == 10 and rows[-1] == 'SPATIAL3D_END')
+        if any(len(line.encode('ascii')) + 2 >= limit for line in lines):
+            raise OSError('Oversized multiline LAN readback.')
+        yield from lines
 
-def _read_zones(wire):
+
+def _read_zones(wire, *, profile=False):
     lines = wire.zones()
     try:
         if len(lines) != len(CHANNELS) + 1 or lines[-1] != 'ARGBSTATE_END':
@@ -135,7 +175,9 @@ def _read_zones(wire):
         for line in lines[:-1]:
             if not line.startswith('ARGBZONE '):
                 raise ValueError('Unexpected zone record')
-            row = _parse_zone(line)
+            row = _parse_zone(line, profile=profile)
+            if row['channel'] in zones:
+                raise ValueError('Duplicate zone')
             zones[row['channel']] = row
         if zones.keys() == set(CHANNELS):
             return [zones[ch] for ch in CHANNELS]
@@ -145,7 +187,7 @@ def _read_zones(wire):
 
 
 def _open(selection, cancelled):
-    port = LanPort(selection.ip)
+    port = LanPort(selection.ip, limit=FRAME_LIMIT)
     try:
         capabilities = verify_lan_identity(port, cancelled, selection.device_id, selection.target,
                                            allowed_targets=C6_TARGETS, replay_readback=False)
@@ -169,7 +211,8 @@ def _connect(selection, cancelled, rediscover):
 
 class LightLan:
     """The HTTP owner serializes actions; the worker only browses and opens sockets."""
-    def __init__(self, *, connect=_connect, discover=discover_controllers, connection_settings=None):
+    def __init__(self, *, connect=_connect, discover=discover_controllers, connection_settings=None,
+                 pairings=None, firmware_reconnect_timeout=20.0):
         self._connect, self._discover = connect, discover
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='LightLAN')
         self._search_cancel = Event()
@@ -193,6 +236,17 @@ class LightLan:
         self._auto_search_at = 0.0
         self._search_generation = self._auto_search_generation = 0
         self._heartbeat_at = 0.0
+        self._pairings = pairings if pairings is not None else PairingStore(
+            connection_settings.with_name('lan-pairings.json') if connection_settings is not None else None)
+        self._presence_policy = self._host_sent = None
+        self._host_state = 'AWAKE'
+        self._rgb_mask = self._rgb_sequence = 0
+        self._rgb_socket = None
+        self._gpio_restart = None
+        self._firmware_offer = self._firmware_future = None
+        self._firmware_generation = 0
+        self._firmware_reconnect_timeout = firmware_reconnect_timeout
+        self._firmware = dict(active=False, phase='idle', error=None, version=None, port=None)
 
     def _load_selection(self):
         if self._connection_settings is None:
@@ -268,7 +322,7 @@ class LightLan:
 
     @property
     def reserved(self):
-        return self._selection is not None or self._opening is not None
+        return self._selection is not None or self._opening is not None or self._firmware['active']
 
     def discover(self):
         if self._search is not None:
@@ -305,6 +359,9 @@ class LightLan:
     def _open_ready(self, selection, cancelled, rediscover):
         wire, verified = self._connect(selection, cancelled, rediscover)
         try:
+            pairing = self._pairings.get(verified.device_id, verified.target)
+            if pairing is not None:
+                wire.authenticate(pairing)
             return wire, verified, _read_zones(wire)
         except BaseException:
             wire.close()
@@ -315,10 +372,17 @@ class LightLan:
         self._session = self._gpio_offer = None
         self._channels = []
         self._heartbeat_at = 0.0
+        self._presence_policy = self._host_sent = self._firmware_offer = None
+        self._rgb_mask = 0
+        if self._rgb_socket is not None:
+            self._rgb_socket.close()
+            self._rgb_socket = None
         if wire is not None:
             wire.close()
 
     def disconnect(self):
+        if self._firmware['active']:
+            raise RequestError('Firmware maintenance owns this LAN connection.', 409)
         self._auto_paused = True
         if self._cancel is not None:
             self._cancel.set()
@@ -329,6 +393,10 @@ class LightLan:
             self._tray = None
 
     def close(self):
+        if self._firmware_future is not None:
+            wait([self._firmware_future])
+            from .lan_update import finish
+            finish(self)
         self.disconnect()
         self._search_cancel.set()
         self._executor.shutdown(wait=True)
@@ -342,6 +410,11 @@ class LightLan:
         self._retry_at = time.monotonic() + RETRY_SECONDS
 
     def service(self):
+        if self._firmware_future is not None:
+            if not self._firmware_future.done():
+                return
+            from .lan_update import finish
+            finish(self)
         if self._search is not None and self._search.done():
             future, self._search = self._search, None
             try:
@@ -389,14 +462,29 @@ class LightLan:
         if self._wire is not None and now >= self._heartbeat_at:
             self._heartbeat_at = now + HEARTBEAT_SECONDS
             caps = getattr(self._wire, 'capabilities', {})
-            if caps.get('PC_HEARTBEAT') == '1' and caps.get('PC_TIMEOUT_MS') == '30000':
+            if caps.get('PC_HEARTBEAT') == '1' and (caps.get('PC_TIMEOUT_MS') == '30000' or caps.get('PC_POLICY') == '1'):
                 try:
+                    if self._managed():
+                        from .presence import heartbeat_seconds, host_state, read_policy
+                        if caps.get('PC_POLICY') == '1':
+                            if self._presence_policy is None:
+                                self._presence_policy = read_policy(self._wire)
+                            self._heartbeat_at = now + heartbeat_seconds(self._presence_policy['timeout_ms'])
+                        if caps.get('HOST_STATE') == '1' and self._host_sent != self._host_state:
+                            host_state(self._wire, self._host_state)
+                            self._host_sent = self._host_state
                     self._wire._reply('PCHEARTBEAT', lambda lines: lines == ['OK PCHEARTBEAT'])
                 except (OSError, LanRejected):
                     self._lost()
         with self._lock:
             self._tray = f'LAN connected · {self._selection.ip}' if self._wire and self._selection else (
                 'Connecting via LAN' if self.reserved else None)
+
+    def observe_host(self, state):
+        from .presence import HOST_STATES
+        if isinstance(state, str) and state in HOST_STATES and state != self._host_state:
+            self._host_state = state
+            self._heartbeat_at = 0.0
 
     def tray_state(self):
         with self._lock:
@@ -409,11 +497,30 @@ class LightLan:
                     identity=asdict(self._selection) if self._session and self._selection else None,
                     remembered_identity=asdict(self._remembered) if self._remembered is not None else None,
                     session=self._session, channels=self._channels, advanced=self._advanced(), release=self._release(),
+                    authenticated=self._managed(), secure_supported=getattr(self._wire, 'capabilities', {}).get('LAN_AUTH') == '1',
+                    paired=getattr(self._wire, 'capabilities', {}).get('LAN_PAIRED') == '1',
+                    stream_channels=[ch for ch in CHANNELS if self._rgb_mask & (1 << (ch-1))],
+                    firmware=self._firmware.copy(),
                     auto_connect=dict(remembered=self._remembered is not None, ambiguous=self._auto_ambiguous,
                                       armed=self._auto_enabled and not self._auto_paused))
 
     def _advanced(self):
         return getattr(self._wire, 'capabilities', {}).get('LIGHT_CTL') == '1'
+
+    def _managed(self):
+        return bool(getattr(self._wire, 'authenticated', False) and
+                    getattr(self._wire, 'capabilities', {}).get('LAN_MGMT') == '1')
+
+    def _managed_wire(self, session):
+        wire = self._session_wire(session, advanced=True)
+        if not self._managed() or self._firmware['active']:
+            raise RequestError('Pair this PC over USB before using authenticated LAN management.', 409)
+        return wire
+
+    def device(self, session):
+        self._managed_wire(session)
+        from .lan_device import LanDevice
+        return LanDevice(self, session)
 
     def _release(self):
         value = getattr(self._wire, 'capabilities', {}).get('RELEASE') if self._advanced() else None
@@ -436,6 +543,8 @@ class LightLan:
         if kind == 'brightness' and not self._advanced():
             raise RequestError('This C6 firmware supports basic LAN lighting only.')
         value = _validate_action(channel, kind, value)
+        if self._managed() and self._rgb_mask:
+            self.device(session).release_rgb_stream()
         try:
             before = _read_zones(wire)
             self._channels = before
@@ -456,6 +565,8 @@ class LightLan:
             raise RequestError('Controller did not confirm the LAN lighting change.', 409)
 
     def lighting(self, session, action, value):
+        if self._managed():
+            return self.device(session).lighting(action, value)
         wire = self._session_wire(session, advanced=True)
         if type(action) is not str or action not in LIGHTING_ACTIONS:
             raise RequestError('This lighting action requires USB.', 409)
@@ -476,6 +587,8 @@ class LightLan:
             raise RequestError('LAN readback was lost; the operation was not verified.', 503) from exc
 
     def gpio(self, session, action, value):
+        if self._managed():
+            return self.device(session).gpio(action, value)
         wire = self._session_wire(session, advanced=True)
         selection = self._selection
         if selection is None:

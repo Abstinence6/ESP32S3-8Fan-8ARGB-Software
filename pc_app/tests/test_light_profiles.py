@@ -52,6 +52,12 @@ class ProfileWire(ControllerWire):
             self.groups[slot] = self.group(slot, members, layout, bright, angles, xy, mode, gap, reverse, speed, direction, r1, r2)
             self.out.append(b'OK FXGROUP\n')
             return len(payload)
+        if verb == 'STRIPCFG?' and args == ['2']:
+            # This fixture provisions CH2 as well as the base wire's CH1. Both
+            # expose only legacy channel state, so optional config is unsupported.
+            self.commands.append(payload.decode().strip())
+            self.out.append(b'ERR unknown command\r\n')
+            return len(payload)
         size = super().write(payload)
         if verb in ('OFF', 'RAINBOW', 'LED'):
             self.owners.pop(1, None)

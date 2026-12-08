@@ -7,6 +7,7 @@ $Repo = Split-Path -Parent $PSScriptRoot
 $Output = Join-Path $PSScriptRoot "dist/light"
 $Nwinfo = Join-Path $Output "nwinfo"
 $WebAssets = Join-Path $PSScriptRoot "light/static"
+$Icon = Join-Path $WebAssets "favicon.ico"
 $Executable = Join-Path $Output "FanARGBLight.exe"
 $Archive = Join-Path $Output "FanARGBLight-Windows.zip"
 $Identity = Join-Path $Output "light-build.json"
@@ -36,7 +37,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Light SensorHelper build failed" }
 
     python -m PyInstaller --clean --noconfirm --onefile --windowed --noupx `
-        --name FanARGBLight --version-file $VersionResource --paths $Repo --distpath $Output `
+        --name FanARGBLight --icon $Icon --version-file $VersionResource --paths $Repo --distpath $Output `
         --specpath $Output --workpath (Join-Path $Output "build") `
         --add-data "$WebAssets;pc_app/light/static" --add-data "$Nwinfo;nwinfo" `
         --add-data "$Identity;pc_app/light" --add-data "$(Join-Path $Output 'SensorHelper');SensorHelper" --collect-data esptool --collect-data soundcard `

@@ -4,9 +4,10 @@ from __future__ import annotations
 from ipaddress import IPv4Address
 import re
 
-from ..case_layout import FIRST_SPATIAL, MAX_LAYOUT, group_command, validate_geometry, validate_group
+from ..case_layout import FIRST_SPATIAL, FIRST_SPATIAL_3D, MAX_LAYOUT, group_command, validate_geometry, validate_group
 from ..native_effects_protocol import MODES, make_fx_set
 from .transport import RequestError, _wire_fields
+from . import spatial3d
 
 FX = {"mode", "primary", "secondary", "speed", "brightness", "direction"}
 STRIP = {"count", "reverse", "brightness", "led_counts"}
@@ -37,11 +38,11 @@ def _rgb(value):
     return [_int(n, 0, 255) for n in value]
 
 
-def _positions(positions):
+def _positions(positions, *, physical=False):
     if not isinstance(positions, list) or len(positions) != 8 or any(
             not isinstance(p, list) or len(p) != 3 for p in positions):
         raise ValueError("Expected eight [x,y,angle] positions.")
-    xy = validate_geometry([p[:2] for p in positions])
+    xy = validate_geometry([p[:2] for p in positions], physical=physical)
     return [p + [_int(entry[2], 0, 359)] for p, entry in zip(xy, positions)]
 
 
@@ -78,7 +79,7 @@ def validate(action, values):
             group = validate_group(values["group"])
             if not group["channels"]:
                 raise ValueError("Choose one or more group channels.")
-            _positions(values["positions"])
+            _positions(values["positions"], physical=group['layout'] >= FIRST_SPATIAL_3D)
         elif action == "channel_set":
             if "count" in values:
                 _int(values["count"], 1, 170)
@@ -143,10 +144,14 @@ def _group(wire, slot):
             raise ValueError("Invalid group membership or angles.")
         coords = [[None, None]] * 8
         if group["layout"] >= FIRST_SPATIAL:
-            xy = [_wire_int(n, 40, 515) for n in f["XY"].split(",")]
-            coords = validate_geometry([xy[i:i + 2] for i in range(0, len(xy), 2)])
-        return dict(slot=slot, group=group, active_mask=active,
-                    positions=[[x, y, angle] for (x, y), angle in zip(coords, angles)])
+            physical = group['layout'] >= FIRST_SPATIAL_3D
+            xy = [_wire_int(n, 0 if physical else 40, 515) for n in f["XY"].split(",")]
+            coords = validate_geometry([xy[i:i + 2] for i in range(0, len(xy), 2)], physical=physical)
+        result = dict(slot=slot, group=group, active_mask=active,
+                      positions=[[x, y, angle] for (x, y), angle in zip(coords, angles)])
+        if group['layout'] >= FIRST_SPATIAL_3D:
+            result['spatial3d'] = spatial3d.read(wire)
+        return result
     except (KeyError, ValueError) as exc:
         raise OSError("Invalid FXGROUP readback.") from exc
 
@@ -246,6 +251,10 @@ def _groups(wire, caps, action, values):
         channels = group["channels"]
         if not set(channels).issubset(available):
             raise RequestError("A group channel is unavailable.", 409)
+        if group['layout'] >= FIRST_SPATIAL_3D:
+            wanted['spatial3d'] = spatial3d.require_members(wire, channels)
+        else:
+            wanted.pop('spatial3d', None)
         command = group_command(slot, group, positions, _mask(available))
         wanted.update(group={k: v for k, v in group.items() if k != "fade"},
                       active_mask=_mask(channels), positions=positions if group["layout"] >= FIRST_SPATIAL
@@ -254,6 +263,8 @@ def _groups(wire, caps, action, values):
         if not channels or not set(channels).issubset(_available(wire)):
             raise RequestError("Set the group and connect its channels before starting it.", 409)
         wanted["active_mask"] = _mask(channels)
+        if before['group']['layout'] >= FIRST_SPATIAL_3D:
+            wanted['spatial3d'] = spatial3d.require_members(wire, channels)
     elif action == "group_stop":
         wanted["active_mask"] = 0
     else:

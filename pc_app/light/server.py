@@ -2,17 +2,20 @@
 from __future__ import annotations
 
 import json
+from collections import deque
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 import re
 import socket
 import sys
 import time
+from threading import Lock
 from typing import cast
 
 from . import firmware_update as firmware
 from . import profiles
 from .connection import settings_path
+from .games import GameIntegration
 from .history import SensorHistory
 from .lan import LightLan
 from .diagnostics import support_zip
@@ -36,8 +39,19 @@ ASSETS = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/case-3d.css": ("case-3d.css", "text/css; charset=utf-8"),
     "/case-3d.js": ("case-3d.js", "text/javascript; charset=utf-8"),
+    "/games.js": ("games.js", "text/javascript; charset=utf-8"),
+    "/presence.js": ("presence.js", "text/javascript; charset=utf-8"),
+    "/spatial3d.js": ("spatial3d.js", "text/javascript; charset=utf-8"),
+    "/fanargb-light.png": ("fanargb-light.png", "image/png"),
+    "/favicon.ico": ("favicon.ico", "image/x-icon"),
 }
 POST_FIELDS = {
+    '/api/games': {'action', 'channels', 'brightness', 'confirm'},
+    '/api/games/config': {'confirm'},
+    '/api/pairing/read': set(),
+    '/api/pairing/install': {'confirm'},
+    '/api/pc/presence/read': set(),
+    '/api/pc/presence/set': {'policy', 'confirm'},
     '/api/windows-host': {'action', 'confirm'},
     "/api/connect": {"port"},
     "/api/disconnect": set(),
@@ -86,7 +100,7 @@ BODY_LIMITS = {"/api/layout": 16384, "/api/lighting": 4096, "/api/lan/lighting":
 FIRMWARE_READS = {'/api/firmware/version', '/api/firmware/compatibility'}
 USB_READS = FIRMWARE_READS | {'/api/layout', '/api/gpio', '/api/lighting/diagnostics'}
 LIGHTING_WRITES = ('effect', 'group_set', 'group_start', 'group_stop',
-                   'identify', 'calibration', 'channel_set', 'reactive_set', 'audio_set')
+                   'identify', 'calibration', 'channel_set', 'reactive_set', 'audio_set', 'spatial_set')
 
 
 class LightServer(HTTPServer):
@@ -102,6 +116,10 @@ class LightServer(HTTPServer):
         self.reactive_sensors = lambda: []
         self.lighting_inputs = LightingInputs(lambda: self.reactive_sensors())
         self.lan = None
+        self.games = None
+        self._host_lock = Lock()
+        self._host_queue = deque(maxlen=8)
+        self._host_status = dict(state='AWAKE', event='process_start', source='application')
         super().__init__((HOST, port), LightHandler)
         if openrgb_port is not None:
             try:
@@ -117,6 +135,8 @@ class LightServer(HTTPServer):
         self.lan = LightLan(connection_settings=connection_path.with_name('lan-connection.json')
                             if connection_path is not None else None) if lan is None else lan
         self.lan.set_auto_connect(self.controller.automatic_connection_policy()['enabled'])
+        self.games = GameIntegration(settings_path().with_name('game-gsi.json'))
+        self.rgb.game = self.games
         self.sensors = sensors
         self.updates = updates
         self.profiles = profiles.ProfileBank(profiles_path if profiles_path is not None
@@ -143,6 +163,8 @@ class LightServer(HTTPServer):
         if self.updates is not None:
             self.updates.close()
         self.stop_rgb()
+        if self.games is not None:
+            self.games.close()
         if self.rgb.bridge is not None:
             self.rgb.bridge.close()
             self.rgb.bridge = None
@@ -161,10 +183,36 @@ class LightServer(HTTPServer):
         self.stop_rgb(keep_e131=True)
         self._rgb_update_paused = True
 
+    def device_controller(self):
+        if self.lan is not None and self.lan._managed() and self.lan._session is not None:
+            return self.lan.device(self.lan._session)
+        return self.controller
+
+    def queue_host_event(self, state, flags):
+        from .presence import HOST_STATES
+        if not isinstance(state, str) or state not in HOST_STATES or not isinstance(flags, dict):
+            return
+        with self._host_lock:
+            self._host_queue.append((state, {'event': str(flags.get('event', 'unknown'))[:64],
+                                           'source': str(flags.get('source', 'application'))[:32]}))
+
+    def _drain_host_events(self):
+        with self._host_lock:
+            events = tuple(self._host_queue)
+            self._host_queue.clear()
+        for state, flags in events:
+            self._host_status = dict(state=state, **flags)
+            self.controller.observe_host(state)
+            if self.lan is not None:
+                self.lan.observe_host(state)
+
     def service_actions(self):
+        self._drain_host_events()
+        if self.lan is not None:
+            self.lan.service()
         if self.updates is not None:
             self.updates.service(self)
-            self.updates.observe(self.controller)
+            self.updates.observe(self.device_controller())
             if self.updates.restart_busy():
                 if self.lan is not None and self.lan.reserved:
                     self.lan.disconnect()
@@ -174,10 +222,8 @@ class LightServer(HTTPServer):
         if self._rgb_update_paused:
             self.lighting_inputs.reset()
             self.stop_rgb(keep_e131=True)
-            self._rgb_update_paused = self.controller.firmware_active()
+            self._rgb_update_paused = self.controller.firmware_active() or self.lan._firmware['active']
             return
-        if self.lan is not None:
-            self.lan.service()
         if not self.lan.reserved and self.controller.service_auto_connect():
             self.lighting_inputs.reset()
             self.stop_rgb(keep_e131=True)
@@ -186,8 +232,9 @@ class LightServer(HTTPServer):
                 and self.controller.automatic_connection_policy()['lan_allowed']):
             self.lan.service_auto_connect()
         self.controller.service_heartbeat()
-        self.lighting_inputs.poll(self.controller)
-        self.rgb.poll(self.controller)
+        controller = self.device_controller()
+        self.lighting_inputs.poll(controller)
+        self.rgb.poll(controller)
 
 
 def create_server(controller=None, sensors=None, *, port=PORT, openrgb_port=None, openrgb_native_port=None,
@@ -246,6 +293,8 @@ class LightHandler(BaseHTTPRequestHandler):
         return True
 
     def _check_usb_session(self, *, required=False):
+        if self.headers.get_all('X-Light-LAN-Session'):
+            raise RequestError('This USB action cannot use a LAN session header.')
         sessions = self.headers.get_all("X-Light-USB-Session", [])
         if sessions or required:
             if len(sessions) != 1 or not re.fullmatch(r"[0-9a-f]{32}", sessions[0]):
@@ -254,8 +303,20 @@ class LightHandler(BaseHTTPRequestHandler):
             self.light.controller.require_usb_session(sessions[0])
             return sessions[0]
 
+    def _request_device(self, *, required=False):
+        sessions = self.headers.get_all('X-Light-LAN-Session', [])
+        if sessions:
+            if (self.headers.get_all('X-Light-USB-Session') or len(sessions) != 1
+                    or not re.fullmatch(r'[0-9a-f]{32}', sessions[0])):
+                raise RequestError('Supply exactly one current device session for one transport.')
+            return self.light.lan.device(sessions[0]), sessions[0]
+        return self.light.controller, self._check_usb_session(required=required)
+
     def do_GET(self):
         if not self._allowed():
+            return
+        if self.path == '/api/games':
+            self._json(200, self.light.games.snapshot())
             return
         if self.path == '/api/windows-host':
             self._json(200, self.light.windows_host.snapshot() if self.light.windows_host else {'supported': False})
@@ -294,12 +355,18 @@ class LightHandler(BaseHTTPRequestHandler):
             state = self.light.controller.state()
             if self.light.lan is not None:
                 state['lan'] = self.light.lan.state()
+                if (not state['firmware'].get('active') and state['lan']['firmware']['phase'] != 'idle'
+                        and (state['lan']['reserved'] or not state['connected'])):
+                    state['firmware'] = state['lan']['firmware']
                 lan_auto = state['lan']['auto_connect']
                 state['auto_connect']['remembered'] |= lan_auto['remembered']
                 state['auto_connect']['ambiguous'] |= lan_auto['ambiguous']
                 if state['lan']['reserved']:
                     state['auto_connect']['armed'] = lan_auto['armed']
-            state['rgb'] = {**self.light.rgb.snapshot(state['session']), 'studio_modes': STUDIO_MODES}
+            device_session = state.get('lan', {}).get('session') or state['session']
+            state['rgb'] = {**self.light.rgb.snapshot(device_session), 'studio_modes': STUDIO_MODES}
+            state['games'] = self.light.games.snapshot()
+            state['host_lifecycle'] = self.light._host_status
             state.update(self.light.profiles.index())
             state.update(self._sensor_state())
             if self.light.windows_host is not None:
@@ -315,8 +382,7 @@ class LightHandler(BaseHTTPRequestHandler):
             return
         if self.path in FIRMWARE_READS:
             try:
-                self._check_usb_session(required=True)
-                controller = self.light.controller
+                controller, _ = self._request_device(required=True)
                 read = controller.firmware_version if self.path.endswith('/version') else controller.firmware_compatibility
                 self._json(200, read())
             except RequestError as exc:
@@ -324,27 +390,25 @@ class LightHandler(BaseHTTPRequestHandler):
             return
         if self.path == "/api/layout":
             try:
-                self._check_usb_session()
-                self._json(200, self.light.controller.layout())
+                controller, _ = self._request_device()
+                self._json(200, controller.layout())
             except RequestError as exc:
                 self._error(exc.status, str(exc))
             return
         if self.path == "/api/gpio":
             try:
-                self._check_usb_session()
-                self._json(200, self.light.controller.gpio())
+                controller, _ = self._request_device()
+                self._json(200, controller.gpio())
             except RequestError as exc:
                 self._error(exc.status, str(exc))
             return
         if self.path == "/api/lighting/diagnostics":
             try:
-                sessions = self.headers.get_all("X-Light-USB-Session", [])
-                if len(sessions) != 1 or not re.fullmatch(r"[0-9a-f]{32}", sessions[0]):
-                    raise RequestError("Supply the current USB connection session.")
+                controller, session = self._request_device(required=True)
                 if (self.headers.get_all("Content-Length", []) not in ([], ["0"])
                         or self.headers.get_all("Transfer-Encoding")):
                     raise RequestError("Lighting diagnostics do not accept a request body.")
-                self._json(200, self.light.controller.lighting_diagnostics(sessions[0]))
+                self._json(200, controller.lighting_diagnostics(session))
             except RequestError as exc:
                 self._error(exc.status, str(exc))
             return
@@ -394,7 +458,7 @@ class LightHandler(BaseHTTPRequestHandler):
             raise RequestError("Unexpected request fields.")
         return body
 
-    def _firmware_update(self, *, ota, local):
+    def _firmware_update(self, controller, *, ota, local):
         if self.headers.get_all("Content-Type") != ["application/octet-stream"] or self.headers.get_all("Content-Encoding"):
             raise RequestError("Expected an unencoded application/octet-stream app BIN.", 415)
         hashes = self.headers.get_all("X-Light-Image-SHA256", [])
@@ -439,9 +503,9 @@ class LightHandler(BaseHTTPRequestHandler):
         except ImportError as exc:
             raise RequestError("The local trusted-signature verifier is unavailable.", 503) from exc
         if ota:
-            self.light.controller.start_ota_update(offers[0], image, signature, send=self.light.ota_send)
+            controller.start_ota_update(offers[0], image, signature, send=self.light.ota_send)
         else:
-            self.light.controller.start_firmware_update(offers[0], image, flash=self.light.usb_flash)
+            controller.start_firmware_update(offers[0], image, flash=self.light.usb_flash)
         self.light.pause_rgb_for_update()
         self._json(202, {"ok": True})
 
@@ -495,48 +559,86 @@ class LightHandler(BaseHTTPRequestHandler):
                     raise RequestError(message, 503) from exc
                 self._json(200, {'ok': True})
                 return
-            if self.path in ('/api/receivers/read', '/api/receivers/set'):
-                session = self._check_usb_session(required=True)
-                result = self.light.controller.receivers(session, self.path.rsplit('/', 1)[1], self._read_body())
-                self._json(200, result)
+            if self.path == '/api/games/config':
+                if self._read_body()['confirm'] is not True:
+                    raise RequestError('Confirm the game configuration download.')
+                try:
+                    self._json(200, self.light.games.export_config())
+                except (OSError, ValueError) as exc:
+                    raise RequestError('Could not prepare the local game configuration.', 503) from exc
                 return
-            if self.path == '/api/diagnostics/console':
-                sessions = self.headers.get_all('X-Light-USB-Session', [])
-                if len(sessions) != 1 or not re.fullmatch(r'[0-9a-f]{32}', sessions[0]):
-                    raise RequestError('Supply the current USB connection session.')
-                result = self.light.controller.diagnostic_console(self._read_body()['operation'], sessions[0])
-                self._json(200, result)
-                return
-            if self.path == '/api/diagnostics/command':
-                session = self._check_usb_session(required=True)
+            if self.path == '/api/games':
                 body = self._read_body()
-                if body['confirm'] is not True:
-                    raise RequestError('Confirm the USB command.')
-                self.light.controller.validate_console_command(body['command'])
-                self.light.controller.require_console_capability(session)
-                self.light.lighting_inputs.reset()
-                self.light.stop_rgb()
-                result = self.light.controller.raw_console(body['command'], session)
-                self._json(200, result)
+                if body['confirm'] is not True or body['action'] not in ('start', 'stop'):
+                    raise RequestError('Confirm a game lighting start or stop.')
+                controller, _ = self._request_device(required=True)
+                if body['action'] == 'start':
+                    self.light.rgb.start_game(controller, body['channels'], body['brightness'])
+                else:
+                    self.light.rgb.validate_game(body['channels'], body['brightness'])
+                    if self.light.rgb.owner == 'game':
+                        self.light.stop_rgb()
+                    else:
+                        self.light.games.stop()
+                self._json(200, {'ok': True, 'games': self.light.games.snapshot()})
                 return
-            if self.path == '/api/pc-power':
-                session = self._check_usb_session(required=True)
-                body = self._read_body()
-                if body['confirm'] is not True:
-                    raise RequestError('Explicit confirmation is required.')
-                self._json(200, self.light.controller.pc_power_pulse(body['action'], session))
-                return
-            if self.path in ('/api/pc/state/read', '/api/pc/state/polarity'):
+            if self.path in ('/api/pairing/read', '/api/pairing/install'):
                 session = self._check_usb_session(required=True)
                 body = self._read_body()
                 action = self.path.rsplit('/', 1)[1]
-                values = (body['polarity'],) if action == 'polarity' else ()
-                self._json(200, self.light.controller.pc_state(action, *values, session=session))
+                if action == 'install' and body['confirm'] is not True:
+                    raise RequestError('Confirm pairing this PC with the connected controller.')
+                self._json(200, self.light.controller.lan_pairing(action, self.light.lan._pairings, session=session))
                 return
+            if self.path in ('/api/pc/presence/read', '/api/pc/presence/set'):
+                controller, session = self._request_device(required=True)
+                body = self._read_body()
+                action = self.path.rsplit('/', 1)[1]
+                if action == 'set' and body['confirm'] is not True:
+                    raise RequestError('Confirm the PC presence policy.')
+                self._json(200, controller.presence(action, body.get('policy'), session=session))
+                return
+            if self.path in ('/api/receivers/read', '/api/receivers/set'):
+                controller, session = self._request_device(required=True)
+                result = controller.receivers(session, self.path.rsplit('/', 1)[1], self._read_body())
+                self._json(200, result)
+                return
+            if self.path == '/api/diagnostics/console':
+                controller, session = self._request_device(required=True)
+                result = controller.diagnostic_console(self._read_body()['operation'], session)
+                self._json(200, result)
+                return
+            if self.path == '/api/diagnostics/command':
+                controller, session = self._request_device(required=True)
+                body = self._read_body()
+                if body['confirm'] is not True:
+                    raise RequestError('Confirm the device command.')
+                controller.validate_console_command(body['command'])
+                controller.require_console_capability(session)
+                self.light.lighting_inputs.reset()
+                self.light.stop_rgb()
+                result = controller.raw_console(body['command'], session)
+                self._json(200, result)
+                return
+            if self.path == '/api/pc-power':
+                controller, session = self._request_device(required=True)
+                body = self._read_body()
+                if body['confirm'] is not True:
+                    raise RequestError('Explicit confirmation is required.')
+                self._json(200, controller.pc_power_pulse(body['action'], session))
+                return
+            if self.path in ('/api/pc/state/read', '/api/pc/state/polarity'):
+                controller, session = self._request_device(required=True)
+                body = self._read_body()
+                action = self.path.rsplit('/', 1)[1]
+                values = (body['polarity'],) if action == 'polarity' else ()
+                self._json(200, controller.pc_state(action, *values, session=session))
+                return
+            controller, session = self.light.controller, None
             if self.path not in ("/api/connect", "/api/disconnect", "/api/auto-connect", "/api/releases/windows", "/api/argb/profiles"):
-                self._check_usb_session(required=local or self.path in ('/api/lighting/inputs', '/api/rgb'))
+                controller, session = self._request_device(required=local or self.path in ('/api/lighting/inputs', '/api/rgb'))
             if is_update:
-                self._firmware_update(ota=self.path != "/api/firmware/usb", local=local)
+                self._firmware_update(controller, ota=self.path != "/api/firmware/usb", local=local)
                 return
             body = self._read_body()
             if self.path == "/api/connect":
@@ -551,34 +653,41 @@ class LightHandler(BaseHTTPRequestHandler):
                 self.light.controller.set_auto_connect(body["enabled"])
                 self.light.lan.set_auto_connect(body['enabled'])
             elif self.path == "/api/layout":
-                self._json(200, self.light.controller.save_layout(body["revision"], body["layout"]))
+                self._json(200, controller.save_layout(body["revision"], body["layout"]))
                 return
             elif self.path == "/api/lighting":
-                from .lighting_effects import ACTIONS
+                from . import lighting, lighting_effects
+                ACTIONS = lighting_effects.ACTIONS
                 action = body['action']
+                if not isinstance(action, str):
+                    raise RequestError('Expected a typed lighting action.')
+                handler = lighting_effects if action in ACTIONS else lighting
+                handler.validate(action, body['value'])
+                session_bound = action in ACTIONS or (action == 'channel_set' and 'led_counts' in body['value'])
+                if session_bound and session is None:
+                    controller, session = self._request_device(required=True)
                 if action in LIGHTING_WRITES:
                     self.light.stop_rgb()
-                session_bound = isinstance(action, str) and (action in ACTIONS or action == 'channel_set' and
-                    isinstance(body['value'], dict) and 'led_counts' in body['value'])
-                options = {'session': self.headers.get('X-Light-USB-Session')} if session_bound else {}
-                result = self.light.controller.lighting(action, body['value'], **options)
+                options = {'session': session} if session_bound else {}
+                result = controller.lighting(action, body['value'], **options)
                 self._json(200, {"ok": True, "result": result})
                 return
             elif self.path == "/api/argb/profiles":
                 action, value = body['action'], body['value']
                 profiles.validate(action, value)
-                session = self._check_usb_session(required=True) if action in profiles.USB_ACTIONS else None
+                if action in profiles.USB_ACTIONS:
+                    controller, session = self._request_device(required=True)
                 if action == 'apply' and self.light.rgb.snapshot(session)['owner']:
                     raise RequestError('Спочатку зупиніть потік RGB. Профіль не змінює джерело підсвітки.', 409)
-                self._json(200, self.light.profiles.operate(self.light.controller, action, value, session))
+                self._json(200, self.light.profiles.operate(controller, action, value, session))
                 return
             elif self.path == '/api/lighting/inputs':
-                result = self.light.lighting_inputs.apply(self.light.controller, self.headers['X-Light-USB-Session'],
+                result = self.light.lighting_inputs.apply(controller, session,
                                                           body['action'], body['value'])
                 self._json(200, {'ok': True, 'result': result})
                 return
             elif self.path == '/api/rgb':
-                self._json(200, self.light.rgb.select(self.light.controller, **body))
+                self._json(200, self.light.rgb.select(controller, **body))
                 return
             elif self.path.startswith('/api/releases/'):
                 if updates is None:
@@ -588,36 +697,42 @@ class LightHandler(BaseHTTPRequestHandler):
                     self._json(202, {'ok': True})
                     return
                 if self.path == '/api/releases/firmware/inspect':
-                    self._json(200, updates.inspect(self.light.controller, body['method']))
+                    self._json(200, updates.inspect(controller, body['method']))
                     return
                 if self.path == '/api/releases/windows':
+                    if self.light.lan._firmware['active']:
+                        raise RequestError('LAN firmware maintenance is active.', 409)
                     updates.install(self.light.controller, body['version'], body['digest'])
                 else:
                     updates.apply(self.light, body['token'])
                 self._json(202, {'ok': True})
                 return
             elif self.path == "/api/firmware/inspect":
-                self._json(200, self.light.controller.inspect_firmware())
+                self._json(200, controller.inspect_firmware())
                 return
             elif self.path == "/api/firmware/version":
-                self._json(200, self.light.controller.firmware_version())
+                self._json(200, controller.firmware_version())
                 return
             elif self.path == "/api/gpio" or self.path.startswith("/api/gpio/"):
                 action = self.path.removeprefix("/api/gpio/") if self.path != "/api/gpio" else "save"
+                from .lan_device import LanDevice
+                LanDevice.validate_gpio(action, body)
                 if action in ('reboot', 'count'):
                     self.light.stop_rgb()
-                result = self.light.controller.gpio(action, body)
+                result = controller.gpio(action, body)
                 if action == 'reboot':
                     self.light.lighting_inputs.reset()
                 self._json(200, result)
                 return
             elif self.path.startswith(('/api/wifi/', '/api/mqtt/')):
                 _, _, section, action = self.path.split('/')
-                self._json(200, self.light.controller.network_settings(section, action, body))
+                self._json(200, controller.network_settings(section, action, body))
                 return
             else:
+                from .transport import _validate_action
+                _validate_action(body["channel"], body["kind"], body["value"])
                 self.light.stop_rgb()
-                self.light.controller.apply(body["channel"], body["kind"], body["value"])
+                controller.apply(body["channel"], body["kind"], body["value"])
         except RequestError as exc:
             self._error(exc.status, str(exc))
             return
@@ -638,12 +753,31 @@ class LightHandler(BaseHTTPRequestHandler):
             lan.connect(selection)
             status = 202
         elif self.path == '/api/lan/disconnect':
+            if lan._firmware['active']:
+                raise RequestError('Firmware maintenance owns this LAN connection.', 409)
             if lan.reserved:
                 self.light.controller.pause_usb_for_lan()
             lan.disconnect()
         elif self.path == '/api/lan/argb':
+            from .transport import _validate_action
+            lan._session_wire(body['session'])
+            _validate_action(body['channel'], body['kind'], body['value'])
+            self.light.stop_rgb()
             lan.apply(**body)
         elif self.path in ('/api/lan/lighting', '/api/lan/gpio'):
+            lan._session_wire(body['session'], advanced=True)
+            action, value = body['action'], body['value']
+            if self.path == '/api/lan/gpio':
+                from .lan_device import LanDevice
+                LanDevice.validate_gpio(action, value)
+            else:
+                from . import lighting, lighting_effects
+                if not isinstance(action, str):
+                    raise RequestError('Expected a typed lighting action.')
+                (lighting_effects if action in lighting_effects.ACTIONS else lighting).validate(action, value)
+            if (self.path == '/api/lan/lighting' and action in LIGHTING_WRITES or
+                    self.path == '/api/lan/gpio' and action in ('count', 'reboot')):
+                self.light.stop_rgb()
             run = lan.lighting if self.path == '/api/lan/lighting' else lan.gpio
             self._json(status, {'ok': True, 'result': run(**body)})
             return

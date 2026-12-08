@@ -288,7 +288,9 @@ class FanGeometryTest(unittest.TestCase):
                 response = client.getresponse()
                 result = json.loads(response.read())
                 return response.status, result
-        self.assertEqual(post(None)[0], 409)
+        # The shared USB/LAN route validates required header syntax before
+        # entering the device owner; a well-formed stale token remains 409.
+        self.assertEqual(post(None)[0], 400)
         self.assertEqual(post('b' * 32)[0], 409)
         with patch.object(server, 'stop_rgb', side_effect=lambda: setattr(controller, '_session', 'c' * 32)):
             status, result = post(session)

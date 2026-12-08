@@ -38,7 +38,7 @@ class C6PtyTest(unittest.TestCase):
                 commands.clear()
                 controller._heartbeat_at = 0
                 server.service_actions()  # No browser and no HTTP request.
-                self.assertEqual(commands, [b'PCHEARTBEAT\n'])
+                self.assertEqual(commands, [b'PCPOLICY?\n', b'PCHOST AWAKE\n', b'PCHEARTBEAT\n'])
                 presence = controller.raw_console('PCPRESENCE?', session)['lines']
                 self.assertEqual(len(presence), 1)
                 self.assertRegex(presence[0], r'^PCPRESENCE STATE=ALIVE TIMEOUT_MS=30000 REMAIN_MS=[0-9]+$')
@@ -312,13 +312,17 @@ class C6PtyTest(unittest.TestCase):
                      ['-DLIGHT_ARGB_GPIOS=18,19,-1,-1,-1,-1,-1,-1'])
         status_led = (['-DFANARGB_LIGHT_C6_WAVESHARE_ZERO_STATUS_LED=1', '-Itest/native/c6_status_mock']
                       if waveshare else [])
+        # Host fixtures use the auth module's stub; LANSEC native tests enable
+        # FANARGB_TEST_C6_AUTH separately and link the real crypto backend.
+        auth = 'src/Light/C6LanAuth.cpp'
+        auth_sources = [auth] if (firmware / auth).is_file() else []
         with tempfile.TemporaryDirectory(prefix='light-c6-pty-') as temp:
             exe = Path(temp) / 'bridge'
             subprocess.run(['g++', '-std=c++17', '-Wall', '-Wextra', '-Werror',
                             '-DFANARGB_LIGHT_C6=1', '-DARDUINO_USB_CDC_ON_BOOT=1', *status_led, *build_flags,
                             '-Iinclude', '-Itest/native/mock', 'test/native/mock/Arduino.cpp',
                             'src/ArgbController.cpp', 'src/Light/main.cpp', 'src/Light/C6Network.cpp',
-                            'src/Light/C6Ota.cpp', 'test/native/light_c6_rgb_driver.cpp', *pin_setup,
+                            'src/Light/C6Ota.cpp', 'test/native/light_c6_rgb_driver.cpp', *pin_setup, *auth_sources,
                             '-o', str(exe)], cwd=firmware, check=True, timeout=45)
             master, slave = os.openpty()
             try:

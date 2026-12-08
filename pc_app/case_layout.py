@@ -17,8 +17,11 @@ LAYOUTS = ("Послідовно", "Паралельно", "Зсув фази", 
            "Простір · горизонталь", "Простір · вертикаль", "Простір · діагональ ↘",
            "Простір · діагональ ↙", "Простір · радіальна хвиля",
            "Простір · обертання", "Простір · ромб", "Простір · 2D сітка",
-           "Простір · спіраль", "Простір · хрест", "Простір · хвиля з кута", "Простір · шахове поле", "Простір · орбіта", "Простір · обертальна площина")
+           "Простір · спіраль", "Простір · хрест", "Простір · хвиля з кута", "Простір · шахове поле", "Простір · орбіта", "Простір · обертальна площина",
+           "XYZ · глибина", "XYZ · ширина", "XYZ · висота", "XYZ · діагональ", "XYZ · радіальна хвиля",
+           "XYZ · об’ємна сітка", "XYZ · обертальна площина", "XYZ · рухоме джерело")
 FIRST_SPATIAL = 11
+FIRST_SPATIAL_3D = 25
 MAX_LAYOUT = len(LAYOUTS)-1
 # Ready-made combinations; effect ID is 1-based, layout ID is 0-based.
 GROUP_PRESETS = (
@@ -170,10 +173,10 @@ def dumps(data):
     result=loads(json.dumps(data))
     return json.dumps(result,separators=(",",":"))
 
-def validate_geometry(xy):
+def validate_geometry(xy, *, physical=False):
     if not isinstance(xy,list) or len(xy)!=8 or any(not isinstance(p,list) or len(p)!=2 for p in xy):
         raise ValueError("Invalid spatial coordinates")
-    return [[_int(p[0],MIN_X,MAX_X),_int(p[1],MIN_Y,MAX_Y)] for p in xy]
+    return [[_int(p[0],0 if physical else MIN_X,MAX_X),_int(p[1],0 if physical else MIN_Y,MAX_Y)] for p in xy]
 
 
 def parse_group_geometry(line):
@@ -183,7 +186,7 @@ def parse_group_geometry(line):
     values=[int(x) for x in fields["XY"].split(",")]
     if len(values)!=16:
         raise ValueError("Incomplete spatial coordinates")
-    return validate_geometry([values[i:i+2] for i in range(0,16,2)])
+    return validate_geometry([values[i:i+2] for i in range(0,16,2)], physical=int(fields['LAYOUT']) >= FIRST_SPATIAL_3D)
 
 
 def group_command(slot,group,positions,available=255):
@@ -198,7 +201,7 @@ def group_command(slot,group,positions,available=255):
     values=[slot,g["layout"],g["gap"],g["fade"],g["reverse"],g["mode"],
             *g["primary"],*g["secondary"],g["speed"],g["bright"],g["direction"],len(ch),*ch,*angles]
     if g["layout"]>=FIRST_SPATIAL:
-        xy=validate_geometry([list(p[:2]) for p in positions])
+        xy=validate_geometry([list(p[:2]) for p in positions], physical=g['layout'] >= FIRST_SPATIAL_3D)
         values.extend(v for p in xy for v in p)
     return "FXGROUP SET "+" ".join(map(str,values))
 
@@ -263,6 +266,8 @@ def spatial_led_index(layout,center,pixel,count,cs=1.0,sn=0.0):
 def preview_group(group, positions, counts, seconds):
     """Illustrative desktop preview; actual brightness also depends on ESP budget."""
     g=validate_group(group)
+    if g['layout'] >= FIRST_SPATIAL_3D:
+        raise ValueError('Physical XYZ preview requires geometry; use the Light spatial3d renderer.')
     ch=g["channels"]
     if not ch:
         return {}

@@ -165,20 +165,22 @@ def target_from_version(fields, read_ota, *, allow_armed=False) -> FlashTarget:
     return FlashTarget(mac, variant, int(ota['ACTIVE']), version, elf, bytes.fromhex(pin_map), int(release), board)
 
 
-def ota_endpoint(status, *, armed=False, local=False):
+def ota_endpoint(status, *, armed=False, local=False, secure=False):
     try:
         address = IPv4Address(status.get('IP', '-'))
         window = status.get('WINDOW_MS', '')
-        mode_ok = (status.get('LOCAL') == '1' and status.get('BOARD') == WAVESHARE_BOARD
+        mode_ok = (status.get('SECURE') == '1' and status.get('BOARD') == WAVESHARE_BOARD if secure else
+                   status.get('LOCAL') == '1' and status.get('BOARD') == WAVESHARE_BOARD
                    if local else status.get('TRUSTED') == '1')
         if (not mode_ok or status.get('READY') != '1' or status.get('PORT') != str(OTA_PORT)
-                or status.get('ARM_MODE') != ('LOCAL' if armed and local else None)
+                or status.get('ARM_MODE') != ('SECURE' if armed and secure else 'LOCAL' if armed and local else None)
                 or status.get('ARMED') != str(int(armed)) or not any(address in net for net in LAN_NETWORKS)
                 or not re.fullmatch(r'[0-9]{1,5}', window)
-                or not (1000 <= int(window) <= (45000 if local else 90000) if armed else int(window) == 0)):
+                or not (1000 <= int(window) <= (45000 if local or secure else 90000) if armed else int(window) == 0)):
             raise ValueError
     except ValueError as exc:
-        reason = ('Local OTA needs updated Waveshare native USB firmware and private IPv4; check Wi-Fi and USB.'
+        reason = ('Paired OTA requires secure Waveshare firmware and private IPv4.' if secure else
+                  'Local OTA needs updated Waveshare native USB firmware and private IPv4; check Wi-Fi and USB.'
                   if local else 'LAN OTA requires trusted, ready C6 firmware and private IPv4; check Wi-Fi and USB maintenance state.')
         raise FlashRefused(reason) from exc
     return address, int(window)

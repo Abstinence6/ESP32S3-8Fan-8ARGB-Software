@@ -1,4 +1,4 @@
-"""Opt-in, loopback-only OpenRGB E1.31 input for Light's existing USB owner."""
+"""Opt-in, loopback-only OpenRGB E1.31 input for Light's existing controller owner."""
 from __future__ import annotations
 
 import socket
@@ -51,7 +51,7 @@ class OpenRgbBridge:
         return latest, False
 
     def reset(self):
-        # Do not play queued UDP from before or during a USB connection change.
+        # Do not play queued UDP from before or during a controller connection change.
         self._discard = True
         _, empty = self._drain()
         self._discard = not empty
@@ -70,7 +70,7 @@ class OpenRgbBridge:
             controller.stream_rgb(frames)
         except RequestError as exc:
             if str(exc) != self._last_error:
-                print(f"OpenRGB USB: {exc}", file=sys.stderr, flush=True)
+                print(f"OpenRGB controller: {exc}", file=sys.stderr, flush=True)
             self._last_error = str(exc)
         else:
             self._last_error = None

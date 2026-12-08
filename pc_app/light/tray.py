@@ -32,12 +32,13 @@ def open_browser(origin):
 
 class Tray:
     def __init__(self, app, server):
-        from PySide6.QtWidgets import QMenu, QStyle, QSystemTrayIcon
+        from PySide6.QtWidgets import QMenu, QSystemTrayIcon
+        from .icons import application_icon
 
         self.icon = self.menu = None
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
-        self.icon = QSystemTrayIcon(app.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon), app)
+        self.icon = QSystemTrayIcon(application_icon(), app)
         self.menu = QMenu()
         self.state = self.menu.addAction('FanARGB Light')
         self.state.setEnabled(False)

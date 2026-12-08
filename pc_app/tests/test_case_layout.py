@@ -99,8 +99,8 @@ class CaseLayoutTests(unittest.TestCase):
     def test_extended_group_mappings_and_all_spatial_modes(self):
         d=loads("");g=d["groups"][0]
         g.update(channels=[1,2,3],mode=1,bright=255,primary=[0,0,0],secondary=[255,0,0])
-        from pc_app.case_layout import MAX_LAYOUT
-        for layout in range(8,MAX_LAYOUT+1):
+        from pc_app.case_layout import FIRST_SPATIAL_3D
+        for layout in range(8,FIRST_SPATIAL_3D):
             g["layout"]=layout
             frames=preview_group(g,d["positions"],[30]*8,2.0)
             self.assertEqual(set(frames),{1,2,3})
@@ -110,7 +110,7 @@ class CaseLayoutTests(unittest.TestCase):
 
     def test_expanded_catalog_and_moving_fields(self):
         from pc_app.case_layout import GROUP_PRESETS, MAX_LAYOUT, MODES, spatial_index
-        self.assertEqual((len(GROUP_PRESETS), MAX_LAYOUT, len(MODES)), (41,24,30))
+        self.assertEqual((len(GROUP_PRESETS), MAX_LAYOUT, len(MODES)), (41,32,30))
         self.assertEqual(len({(l,m) for _,l,m in GROUP_PRESETS}), len(GROUP_PRESETS))
         d=loads("");g=d["groups"][0]
         g.update(channels=[1,2,3],bright=255,primary=[255,0,0],secondary=[0,0,255])

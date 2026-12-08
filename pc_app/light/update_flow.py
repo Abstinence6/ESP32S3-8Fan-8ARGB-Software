@@ -40,6 +40,7 @@ class FirmwareOffer:
     publisher: str
     method: str
     poll: releases.ReleasePoll
+    connection: tuple | None = None
 
 
 def publisher_for(target, status):
@@ -96,11 +97,12 @@ class Updates:
             poll.poll((str(target.release), target.pin_map.hex(), target.elf, key or '') if name == variant else None)
         self.reason = 'untrusted' if target.board == releases.BOARD else 'unsupported'
         try:
-            firmware.ota_endpoint(status, local=(not key and target.variant == 'native_usb'))
+            secure = status.get('SECURE') == '1'
+            firmware.ota_endpoint(status, local=(not key and not secure and target.variant == 'native_usb'), secure=not key and secure)
         except firmware.FlashRefused:
             self.ota_ready = False
         else:
-            self.ota_ready = bool(key) or target.variant == 'native_usb'
+            self.ota_ready = bool(key) or target.variant == 'native_usb' or secure
 
     def _clear(self, reason):
         self.firmware, self.reason, self.ota_ready, self.offer = None, reason, False, None
@@ -143,6 +145,8 @@ class Updates:
         self.offer = None
         if method not in ('usb', 'ota') or self.restart_busy():
             raise RequestError('Select an available USB or LAN update.', 409)
+        if method == 'usb' and getattr(controller, 'is_lan', False):
+            raise RequestError('USB ROM flashing requires the physical USB connection.', 409)
         details, target, status = controller.inspect_firmware(release=True)
         self._select(target, status)
         key = publisher_for(target, status)
@@ -152,16 +156,18 @@ class Updates:
         if (not poll or not item or (not unsigned and not key)
                 or (method == 'ota' and not (details['ota_ready'] or (unsigned and details.get('local_ota_ready'))))):
             raise RequestError('No freshly verified, newer release matches this C6, its publisher and update method.', 409)
-        if unsigned and method == 'ota' and target.variant != 'native_usb':
+        if unsigned and method == 'ota' and target.variant != 'native_usb' and not details.get('secure_ota_ready'):
             raise RequestError('Unsigned LAN OTA requires native USB authorization.', 409)
         token = secrets.token_hex(16)
-        self.offer = FirmwareOffer(token, details['offer'], item, '' if unsigned else key, method, poll)
+        self.offer = FirmwareOffer(token, details['offer'], item, '' if unsigned else key, method, poll,
+                                   controller.firmware_release_connection())
         return dict(details, token=token, candidate=item.release.version, board=target.board, signed=not unsigned)
 
     def apply(self, server, token):
         offer, self.offer = self.offer, None
+        controller = server.device_controller()
         if (not isinstance(token, str) or not offer or token != offer.token or self.restart_busy()
-                or offer.poll.available() != offer.download):
+                or offer.poll.available() != offer.download or controller.firmware_release_connection() != offer.connection):
             raise RequestError('Release selection expired; inspect the connected C6 again.', 409)
         item = offer.download
         try:
@@ -171,10 +177,10 @@ class Updates:
             raise RequestError('Cached C6 release failed re-verification; no write started.', 409) from exc
         assert image is not None
         if offer.method == 'ota':
-            server.controller.start_ota_update(offer.serial_offer, image, item.release.signature or None,
+            controller.start_ota_update(offer.serial_offer, image, item.release.signature or None,
                                                send=server.ota_send, release_publisher=offer.publisher or None)
         else:
-            server.controller.start_firmware_update(offer.serial_offer, image, flash=server.usb_flash,
+            controller.start_firmware_update(offer.serial_offer, image, flash=server.usb_flash,
                                                     release_publisher=offer.publisher or None)
         server.pause_rgb_for_update()
 

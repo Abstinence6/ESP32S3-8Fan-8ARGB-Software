@@ -8,9 +8,11 @@ import os
 from pathlib import Path
 import shutil
 import socket
+import struct
 import subprocess
 import tempfile
 import time
+import zlib
 from urllib.error import URLError
 from urllib.request import ProxyHandler, build_opener
 from zipfile import ZipFile
@@ -30,16 +32,23 @@ LIGHT_MODULES = {"pc_app", "pc_app.light"} | {
     f"pc_app.light.{name}" for name in (
         "__main__", "sensors", "server", "transport", "connection", "layout", "lighting", "openrgb", "firmware_update",
         "network", "gpio", "pc_state", "profiles", "release_updates", "rgb", "diagnostics", "lighting_effects", "lighting_inputs", "update_flow", "tray", "windows_host", "history", "lan",
+        "games", "icons", "windows_power", "spatial3d", "lan_device", "lan_security", "lan_update", "presence",
     )
 }
 REQUIRED_MODULES = IPC_MODULES | LIGHT_MODULES | LIGHT_PROTOCOL_MODULES | {
     "serial", "serial.tools.list_ports_windows", "psutil", "esptool", "esptool.cmds", "esptool.targets.esp32c6",
     "cryptography.hazmat.primitives.asymmetric.ec", "pefile", "soundcard", "soundcard.mediafoundation", "zeroconf", "ifaddr",
+    "cryptography.hazmat.primitives.ciphers.aead", "cryptography.hazmat.primitives.kdf.hkdf",
 }
 ASSETS = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css"),
           "/app.js": ("app.js", "text/javascript"),
           "/case-3d.css": ("case-3d.css", "text/css"),
-          "/case-3d.js": ("case-3d.js", "text/javascript")}
+          "/case-3d.js": ("case-3d.js", "text/javascript"),
+          "/games.js": ("games.js", "text/javascript"),
+          "/presence.js": ("presence.js", "text/javascript"),
+          "/spatial3d.js": ("spatial3d.js", "text/javascript"),
+          "/fanargb-light.png": ("fanargb-light.png", "image/png"),
+          "/favicon.ico": ("favicon.ico", "image/x-icon")}
 REQUIRED_FILES = {f"pc_app/light/static/{name}" for name, _ in ASSETS.values()} | {
     "esptool/targets/stub_flasher/1/esp32c6.json", "pc_app/light/light-build.json",
     "soundcard/mediafoundation.py.h",
@@ -47,6 +56,96 @@ REQUIRED_FILES = {f"pc_app/light/static/{name}" for name, _ in ASSETS.values()} 
 QT_MODULES = {"QtCore", "QtNetwork", "QtGui", "QtWidgets"}
 REQUIRED_NATIVE = {f'{name.lower()}.pyd' for name in QT_MODULES} | {
     f'qt6{name[2:].lower()}.dll' for name in QT_MODULES}
+
+ICON_SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
+
+
+def _png_dimensions(data):
+    if not isinstance(data, bytes) or not data.startswith(b'\x89PNG\r\n\x1a\n'):
+        raise ValueError('Expected a PNG icon image.')
+    position, dimensions, ended = 8, None, False
+    while position + 12 <= len(data):
+        size = struct.unpack_from('>I', data, position)[0]
+        kind = data[position + 4:position + 8]
+        end = position + size + 12
+        if end > len(data) or zlib.crc32(data[position + 4:end - 4]) != struct.unpack_from('>I', data, end - 4)[0]:
+            raise ValueError('Invalid PNG icon chunk.')
+        if position == 8:
+            if kind != b'IHDR' or size != 13:
+                raise ValueError('Invalid PNG icon header.')
+            width, height, depth, color, compression, filtering, interlace = struct.unpack_from('>IIBBBBB', data, position + 8)
+            if not width or width != height or (depth, color, compression, filtering, interlace) != (8, 6, 0, 0, 0):
+                raise ValueError('Expected a square 8-bit RGBA icon PNG.')
+            dimensions = width, height
+        if kind == b'IEND':
+            if size != 0 or end != len(data):
+                raise ValueError('Invalid PNG icon ending.')
+            ended = True
+            break
+        position = end
+    if not ended or dimensions is None:
+        raise ValueError('Incomplete PNG icon.')
+    return dimensions
+
+
+def verify_icon_assets(png, ico):
+    if _png_dimensions(png) != (256, 256):
+        raise ValueError('Application PNG must be 256 by 256.')
+    if len(ico) < 6 or struct.unpack_from('<HHH', ico) != (0, 1, len(ICON_SIZES)):
+        raise ValueError('Expected all nine application icon sizes.')
+    images, end = {}, 6 + 16 * len(ICON_SIZES)
+    for index, expected in enumerate(ICON_SIZES):
+        width, height, colors, reserved, planes, bits, length, offset = struct.unpack_from('<BBBBHHII', ico, 6 + 16 * index)
+        width, height = width or 256, height or 256
+        if (width, height, colors, reserved, planes, bits) != (expected, expected, 0, 0, 0, 32):
+            raise ValueError('Invalid ICO directory entry.')
+        if offset != end or length < 20 or offset + length > len(ico):
+            raise ValueError('Invalid or overlapping ICO payload.')
+        image = ico[offset:offset + length]
+        if _png_dimensions(image) != (expected, expected):
+            raise ValueError('ICO payload dimensions do not match the directory.')
+        images[expected] = image
+        end += length
+    if end != len(ico):
+        raise ValueError('Unexpected trailing ICO payload.')
+    return images
+
+
+def verify_pe_icon(executable, ico):
+    import pefile
+
+    # The executable's native icon must contain the exact bundled ICO images.
+    images = verify_icon_assets(ico[struct.unpack_from('<I', ico, 6 + 16 * 8 + 12)[0]:], ico)
+    pe = pefile.PE(str(executable), fast_load=True)
+    try:
+        pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_RESOURCE']])
+        types = {entry.id: entry for entry in pe.DIRECTORY_ENTRY_RESOURCE.entries if entry.id is not None}
+        icon_data = {}
+        for entry in types[3].directory.entries:
+            values = []
+            for language in entry.directory.entries:
+                resource = language.data.struct
+                values.append(pe.get_data(resource.OffsetToData, resource.Size))
+            if not values or any(value != values[0] for value in values):
+                raise ValueError('Inconsistent native icon resources.')
+            icon_data[entry.id] = values[0]
+        groups = types[14].directory.entries
+        if not groups:
+            raise ValueError('Missing native application icon group.')
+        group = min((entry for entry in groups if entry.id is not None), key=lambda entry: entry.id)
+        resource = group.directory.entries[0].data.struct
+        data = pe.get_data(resource.OffsetToData, resource.Size)
+        if len(data) != 6 + 14 * len(ICON_SIZES) or struct.unpack_from('<HHH', data) != (0, 1, len(ICON_SIZES)):
+            raise ValueError('Invalid native application icon group.')
+        for index, size in enumerate(ICON_SIZES):
+            width, height, colors, reserved, planes, bits, length, resource_id = struct.unpack_from('<BBBBHHIH', data, 6 + 14 * index)
+            if ((width or 256, height or 256, colors, reserved, planes, bits) != (size, size, 0, 0, 0, 32)
+                    or length != len(images[size]) or icon_data.get(resource_id) != images[size]):
+                raise ValueError('Native application icon differs from the bundled fan icon.')
+    except (AttributeError, KeyError, IndexError, StopIteration, struct.error) as exc:
+        raise ValueError('Missing native application icon resources.') from exc
+    finally:
+        pe.close()
 
 
 def verify_contents(modules: set[str], entries: dict[str, str]) -> None:
@@ -112,6 +211,11 @@ def inspect_executable(executable: Path, data: bytes, *, development=False):
     archive = CArchiveReader(str(executable))
     modules = set(archive.open_embedded_archive('PYZ.pyz').toc)
     verify_contents(modules, {name: entry[-1] for name, entry in archive.toc.items()})
+    assets = {name.replace('\\', '/'): name for name in archive.toc}
+    png = archive.extract(assets['pc_app/light/static/fanargb-light.png'])
+    ico = archive.extract(assets['pc_app/light/static/favicon.ico'])
+    verify_icon_assets(png, ico)
+    verify_pe_icon(executable, ico)
     [key] = [name for name in archive.toc if name.replace('\\', '/') == 'pc_app/light/light-build.json']
     version, commit = releases.parse_windows_identity(archive.extract(key), development=development)
     release = releases.Release(version, commit, len(data), sha256(data).hexdigest())

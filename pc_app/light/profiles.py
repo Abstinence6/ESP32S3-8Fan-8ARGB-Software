@@ -8,7 +8,7 @@ from secrets import token_hex
 from tempfile import NamedTemporaryFile
 from typing import Any
 
-from ..case_layout import FIRST_SPATIAL, MAX_LAYOUT, group_command, validate_group
+from ..case_layout import FIRST_SPATIAL, FIRST_SPATIAL_3D, MAX_LAYOUT, group_command, validate_group
 from ..native_effects_protocol import MODES, make_fx_set
 from .layout import parse_json
 from .lighting import FX, _cap, _effect, _group, _int, _mask, _need, _positions, _rgb, _send
@@ -103,7 +103,7 @@ def _validate_scene(scene):
             _name(entry['name'])
         positions = entry['positions']
         if g['layout'] >= FIRST_SPATIAL:
-            _positions(positions)
+            _positions(positions, physical=g['layout'] >= FIRST_SPATIAL_3D)
         else:
             if not isinstance(positions, list) or len(positions) != 8 or any(
                     not isinstance(p, list) or len(p) != 3 or p[:2] != [None, None] for p in positions):
@@ -512,6 +512,11 @@ def run(wire, channels, mask, desired, exact_scope):
         except ValueError as exc:
             raise RequestError(str(exc), 409) from exc
         return scene
+    spatial_members = {ch for group in desired['groups'] if group['group']['layout'] >= FIRST_SPATIAL_3D
+                       for ch in group['group']['channels']}
+    if spatial_members:
+        from .spatial3d import require_members
+        require_members(wire, sorted(spatial_members))
     commands = _plan(caps, scene, desired, before, channels)
     for command, ack in commands:
         _send(wire, command, ack)

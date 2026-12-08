@@ -221,6 +221,8 @@ class LightSerial:
         self._auto_connected_at = None
         self._capabilities = None
         self._heartbeat_at = 0.0
+        self._presence_policy = self._host_sent = None
+        self._host_state = 'AWAKE'
         self._usb_rgb = None
         self._gpio_offer = None
         self._gpio_restart = None
@@ -236,6 +238,7 @@ class LightSerial:
         self._auto_connected_at = None
         self._capabilities = None
         self._heartbeat_at = 0.0
+        self._presence_policy = self._host_sent = None
         self._firmware_offer = None
         self._gpio_offer = None
         self._usb_rgb = None
@@ -407,11 +410,93 @@ class LightSerial:
                         self._capabilities = {}
                 caps = self._capabilities or {}
                 if (caps.get('TARGET') in LIGHT_TARGETS and caps.get('PC_HEARTBEAT') == '1'
-                        and caps.get('PC_TIMEOUT_MS') == '30000'):
+                        and (caps.get('PC_TIMEOUT_MS') == '30000' or caps.get('PC_POLICY') == '1')):
+                    from .presence import heartbeat_seconds, host_state, read_policy
+                    if caps.get('PC_POLICY') == '1':
+                        if self._presence_policy is None:
+                            self._presence_policy = read_policy(self)
+                        self._heartbeat_at = now + heartbeat_seconds(self._presence_policy['timeout_ms'])
+                    if caps.get('HOST_STATE') == '1' and self._host_sent != self._host_state:
+                        host_state(self, self._host_state)
+                        self._host_sent = self._host_state
                     self._write('PCHEARTBEAT')
                     self._expect('OK PCHEARTBEAT', 'PC presence heartbeat')
             except OSError as exc:
                 self._lost(exc)
+
+    def observe_host(self, state):
+        from .presence import HOST_STATES
+        if isinstance(state, str) and state in HOST_STATES and state != self._host_state:
+            self._host_state = state
+            self._heartbeat_at = 0.0
+
+    def presence(self, action='read', value=None, *, session):
+        from .presence import read_policy, set_policy, validate_policy
+        if action not in ('read', 'set'):
+            raise RequestError('Unknown PC presence operation.')
+        if action == 'set':
+            validate_policy(value)
+        with self._lock:
+            self._require_session_locked(session)
+            try:
+                caps = self._version()
+                if caps.get('TARGET') != 'ESP32C6_LIGHT' or caps.get('PC_POLICY') != '1':
+                    if action == 'set':
+                        raise RequestError('Firmware does not support configurable PC presence.', 409)
+                    return {'supported': False}
+                policy = read_policy(self) if action == 'read' else set_policy(self, value)
+                self._presence_policy = policy
+                self._heartbeat_at = 0.0
+                return {'supported': True, 'policy': policy}
+            except DeviceRejected as exc:
+                raise RequestError('Controller rejected the presence operation.', 409) from exc
+            except OSError as exc:
+                raise self._lost(OSError('PC presence readback was lost; reconnect before continuing.')) from exc
+
+    def lan_pairing(self, action, store, *, session):
+        from secrets import token_bytes
+        from .lan_security import Pairing, key_id
+        from .gpio import identity
+        if action not in ('read', 'install'):
+            raise RequestError('Unknown LAN pairing operation.')
+        with self._lock:
+            self._require_session_locked(session)
+            try:
+                caps = self._version()
+                if caps.get('TARGET') != 'ESP32C6_LIGHT' or caps.get('LAN_AUTH') != '1':
+                    if action == 'install':
+                        raise RequestError('Firmware does not support paired LAN management.', 409)
+                    return {'supported': False}
+                verified = identity(caps)
+                if verified is None:
+                    raise RequestError('LAN pairing requires a verified USB factory identity.', 409)
+                connector, identifier = verified
+                target = firmware.TARGETS[firmware.VARIANTS[connector]]
+                fields = _wire_fields(self._record('LANAUTH?', 'LANAUTH '))
+                if (fields.keys() != {'V', 'PAIRED', 'KEY_ID'} or fields['V'] != '1'
+                        or fields['PAIRED'] not in ('0', '1')
+                        or (fields['KEY_ID'] != '-' if fields['PAIRED'] == '0'
+                            else re.fullmatch(r'[0-9a-f]{16}', fields['KEY_ID']) is None)):
+                    raise OSError('Invalid LAN pairing readback.')
+                pair = store.get(identifier, target)
+                remembered = pair is not None and fields['KEY_ID'] == key_id(pair.key)
+                if action == 'install' and not remembered:
+                    pair = pair or Pairing(identifier, target, token_bytes(32))
+                    # Preserve the key before the command: a lost ACK is never
+                    # a reason to discard the only copy or resend automatically.
+                    store.save(pair)
+                    self._write('LANAUTH SET ' + pair.key.hex())
+                    self._expect('OK LANAUTH KEY_ID=' + key_id(pair.key), 'LAN pairing')
+                    fields = _wire_fields(self._record('LANAUTH?', 'LANAUTH '))
+                    if fields != {'V': '1', 'PAIRED': '1', 'KEY_ID': key_id(pair.key)} or identity(self._version()) != verified:
+                        raise OSError('LAN pairing identity or fingerprint was not confirmed.')
+                    remembered = True
+                return dict(supported=True, paired=fields['PAIRED'] == '1', remembered=remembered,
+                            key_id=None if fields['KEY_ID'] == '-' else fields['KEY_ID'])
+            except DeviceRejected as exc:
+                raise RequestError('Controller did not acknowledge LAN pairing; read it again.', 409) from exc
+            except (OSError, ValueError) as exc:
+                raise self._lost(OSError('LAN pairing was not confirmed; reconnect and inspect its fingerprint.')) from exc
 
     def _write(self, command):
         self._write_bytes((command + "\n").encode("ascii"))

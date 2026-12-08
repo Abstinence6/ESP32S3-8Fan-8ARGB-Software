@@ -185,7 +185,7 @@ def receiver_readback(wire, *, persistent=False) -> ReceiverReadback:
         enabled, active = _bit(lan, 'ENABLED'), _bit(lan, 'ACTIVE')
         rgb_enabled, listening = _bit(rgb, 'ENABLED'), _bit(rgb, 'LISTENING')
         ip = None if lan['IP'] == '-' else str(IPv4Address(lan['IP']))
-        if (lan['AUTH'] != '0' or lan['API'] != '2' or lan['PORT'] != '8766' or
+        if (lan['AUTH'] not in ('0', '1') or lan['API'] != '2' or lan['PORT'] != '8766' or
                 rgb['SACN'] != '5568' or rgb['DDP'] != '4048' or
                 (active and (not enabled or ip is None)) or (listening and not rgb_enabled)):
             raise ValueError('Invalid receiver state.')

@@ -74,6 +74,7 @@ function renderCase() { renders++; renderCasePcInspector(); }
 function autoSelectionChanged() { selectionReads++; }
 function caseDraftFor(ch) { selections.push(ch); effects={channel:ch,color:'#abcdef',brightness:128,boot:false}; }
 function usbSession() { return online ? 'usb-session' : null; }
+function managedSession() { return usbSession(); }
 function workspaceAction(available, action, confirm) { if (available()) pending=Promise.resolve(action()).then(confirm); }
 async function request(url, body) {
   requests.push({url,body:structuredClone(body)});

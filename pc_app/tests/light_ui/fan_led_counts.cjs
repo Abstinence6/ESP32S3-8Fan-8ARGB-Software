@@ -15,14 +15,16 @@ const fanLedInputDrafts=new Map(),channelDevices=new Map(),channelDrafts=new Map
 let draft,priorCase,priorImport,caseChannel,busy,case3DViewer,caseStoreNote,controls,stored,writes,live,session,transport;
 let requests,pending,drainHook,readHook,requestHook,wrongReply,wrongGeometryReply,actionError,channelSaveStatus,gpioReadback,gpioFeedback,lightingDiagnostics,readbacks;
 let espLayout,layoutReadyRevision,layoutNote;
-const snapshot={port:'COM7'};
+const snapshot={port:'COM7',lan:{stream_channels:[]}};
 class Control{constructor(){this.value='';this.hidden=false;this.dataset={};this.attributes={};}setCustomValidity(s){this.validationMessage=s;}setAttribute(k,v){this.attributes[k]=v;}}
 const byId=id=>controls[id]??=new Control();
 const setText=(id,text)=>{byId(id).textContent=text;};
 const setUiStatus=(id,text,tone)=>{Object.assign(byId(id),{textContent:text,tone,hidden:!text});};
 const localStorage={getItem:key=>stored.get(key)??null,setItem:(key,value)=>{stored.set(key,value);writes.push([key,value]);}};
 const deviceSession=()=>session,usbSession=()=>transport==='usb'?session:null,lanSession=()=>transport==='lan'?session:null;
+const managedSession=()=>usbSession(),devicePort=()=>snapshot.port;
 const controllerAddressKnown=()=>!!usbSession(),liveChannels=()=>live;
+function renderSpatialGeometry(){}
 function render(){renderCaseReadback();}function renderCase(){renderCaseReadback();}
 function autoSelectionChanged(){}function readAutomatically(){}function refitCaseComponents(){}
 function messageFor(error){return error.message;}

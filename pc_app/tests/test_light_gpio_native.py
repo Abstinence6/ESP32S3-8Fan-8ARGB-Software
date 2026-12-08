@@ -30,12 +30,14 @@ class NativeGpioBrowserTest(unittest.TestCase):
         common = ['g++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-DFANARGB_LIGHT_C6=1',
                   '-DARDUINO_USB_CDC_ON_BOOT=1', '-Iinclude', '-Itest/native/mock']
         console, exe = temp / 'console.o', temp / 'bridge'
+        auth = 'src/Light/C6LanAuth.cpp'
+        auth_sources = [auth] if (firmware / auth).is_file() else []
         subprocess.run([*common, '-DARDUINO_ARCH_ESP32=1', '-DCONFIG_IDF_TARGET_ESP32C6=1',
                         '-Itest/native/c6_identity_mock', '-c', 'src/Light/main.cpp', '-o', console],
                        cwd=firmware, check=True, timeout=45)
         subprocess.run([*common, console, Path(__file__).with_name('light_c6_gpio_driver.cpp').resolve(),
                         'test/native/mock/Arduino.cpp', 'src/ArgbController.cpp', 'src/Light/C6Network.cpp',
-                        'src/Light/C6Ota.cpp', 'src/Light/C6PinConfig.cpp', '-o', exe],
+                        'src/Light/C6Ota.cpp', 'src/Light/C6PinConfig.cpp', *auth_sources, '-o', exe],
                        cwd=firmware, check=True, timeout=45)
 
         master, slave = os.openpty()

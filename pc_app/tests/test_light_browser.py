@@ -25,7 +25,12 @@ ASSETS = {"/": ("index.html", "text/html"),
           "/app.css": ("app.css", "text/css"),
           "/app.js": ("app.js", "text/javascript"),
           "/case-3d.js": ("case-3d.js", "text/javascript"),
-          "/case-3d.css": ("case-3d.css", "text/css")}
+          "/case-3d.css": ("case-3d.css", "text/css"),
+          "/presence.js": ("presence.js", "text/javascript"),
+          "/spatial3d.js": ("spatial3d.js", "text/javascript"),
+          "/games.js": ("games.js", "text/javascript"),
+          "/fanargb-light.png": ("fanargb-light.png", "image/png"),
+          "/favicon.ico": ("favicon.ico", "image/vnd.microsoft.icon")}
 
 
 class LightBrowserSmoke(unittest.TestCase):
@@ -101,6 +106,11 @@ class LightBrowserSmoke(unittest.TestCase):
                     route.fulfill(path=path, content_type=f"{content_type}; charset=utf-8")
                 else:
                     route.fulfill(status=404, body=f"Missing static asset: {name}")
+                return
+            if request.method == "GET" and url.path == "/api/games":
+                route.fulfill(json={'enabled': False, 'game': 'cs2', 'channels': [], 'brightness': 64,
+                                    'listening': False, 'port': 8767, 'fresh': False, 'theme': None,
+                                    'age_seconds': None, 'error': None})
                 return
             if request.method == "GET" and url.path == "/api/state":
                 if self.state_unavailable:
@@ -836,7 +846,7 @@ class LightBrowserSmoke(unittest.TestCase):
         self.state.update(connected=False, port=None, session=None, firmware={"active": True, "phase": "upload"})
         with self.page.expect_response("**/api/state"):
             self.page.clock.fast_forward(2500)
-        expect(self.page.locator("#status")).to_have_text("Оновлення USB")
+        expect(self.page.locator("#status")).to_have_text("Оновлення прошивки")
         self.page.get_by_role("button", name="Wi-Fi / LAN", exact=True).click()
         with self.page.expect_response("**/api/state"):
             self.page.clock.fast_forward(7500)

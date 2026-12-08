@@ -25,13 +25,14 @@ class LanProtocolError(OSError):
     """TCP may be healthy while the peer sends an incompatible protocol."""
 
 
-def pack_record(sequence,payload):
-    if not 1<=len(payload)<=LIMIT or not 1<=sequence<=0xffffffff:
+def pack_record(sequence,payload,*,limit=LIMIT):
+    if not 1<=len(payload)<=limit or not 1<=sequence<=0xffffffff:
         raise ValueError("Invalid LAN frame")
     return HEADER.pack(len(payload),sequence)+payload
 
 class Decoder:
-    def __init__(self):
+    def __init__(self,*,limit=LIMIT):
+        self.limit=limit
         self.sequence=0
         self.wire=bytearray()
 
@@ -41,7 +42,7 @@ class Decoder:
         out=bytearray()
         while len(self.wire)>=HEADER.size:
             n,seq=HEADER.unpack(self.wire[:HEADER.size])
-            if not 1<=n<=LIMIT or seq!=self.sequence+1:raise LanProtocolError("LAN sequence or length")
+            if not 1<=n<=self.limit or seq!=self.sequence+1:raise LanProtocolError("LAN sequence or length")
             end=HEADER.size+n
             if len(self.wire)<end:break
             out.extend(self.wire[HEADER.size:end])
@@ -69,7 +70,9 @@ class LanPort:
     is_proxy=False
     device_id: str | None = None
     target: str | None = None
-    def __init__(self,ip):
+    def __init__(self,ip,*,limit=LIMIT):
+        if limit not in (LIMIT,2048):raise ValueError("Invalid LAN frame limit")
+        self.limit=limit
         self.ip=address(ip)
         sock=socket.create_connection((self.ip,PORT),timeout=1.5)
         try:
@@ -82,7 +85,7 @@ class LanPort:
         except Exception:
             sock.close();raise
         self.sock=sock
-        self.decoder=Decoder()
+        self.decoder=Decoder(limit=limit)
         self.sequence=0
         self.pending=bytearray()
     @property
@@ -100,7 +103,7 @@ class LanPort:
     def write(self,payload):
         if not payload:return 0
         self.sequence+=1
-        frame=pack_record(self.sequence,payload)
+        frame=pack_record(self.sequence,payload,limit=self.limit)
         self.sock.settimeout(.3)
         try:self.sock.sendall(frame)
         finally:self.sock.setblocking(False)

@@ -557,6 +557,33 @@ class FirmwareHttpTest(unittest.TestCase):
                 Event().wait(.01)
             received.assert_called_once()
 
+    def test_active_usb_update_takes_priority_over_an_older_failed_lan_update(self):
+        entered, release = Event(), Event()
+
+        def pause(port, target, image, phase):
+            entered.set()
+            if not release.wait(5):
+                raise TimeoutError
+
+        self.flash.side_effect = pause
+        self.server.lan._firmware.update(active=False, phase='failed', error='Previous LAN update failed.')
+        status, offer = self.request('POST', '/api/firmware/inspect', '{}', {'Content-Type': 'application/json'})
+        self.assertEqual(status, 200)
+        try:
+            status, _ = self.request('POST', '/api/firmware/usb', self.raw,
+                                     {**self.headers, 'X-Light-USB-Confirm': offer['offer']})
+            self.assertEqual(status, 202)
+            self.assertTrue(entered.wait(1))
+            state = self.request('GET', '/api/state')[1]
+            self.assertFalse(state['connected'])
+            self.assertTrue(state['firmware']['active'])
+            self.assertEqual(state['firmware']['method'], 'usb')
+            self.assertEqual(state['lan']['firmware']['phase'], 'failed')
+        finally:
+            release.set()
+            self.server.controller.wait_for_firmware()
+        self.assertEqual(self.request('GET', '/api/state')[1]['firmware']['phase'], 'complete')
+
     @patch('pc_app.light.firmware_update.ota_source', return_value=IPv4Address('192.168.44.21'))
     def test_browser_ota_posts_only_to_loopback_and_waits_for_inactive_slot_readback(self, _source):
         try:

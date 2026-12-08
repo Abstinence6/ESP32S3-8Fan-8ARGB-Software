@@ -16,12 +16,14 @@ from ..openrgb_native import PORT as SDK_PORT
 from .. import windows_updater
 from .connection import settings_path
 from .history import SensorHistory
+from .icons import configure_application
 from .openrgb import RGB_POLL_SECONDS
 from .sensors import LightSensors
 from .server import ASSETS, HOST, PORT, STATIC, create_server
 from .tray import Tray, open_browser, run_event_loop
 from .update_flow import Updates, finish_startup, prove_startup
 from .windows_host import LogonTask, START_IN_TRAY, WindowsHost
+from .windows_power import WindowsPowerNotifications
 
 
 class ListenerOccupied(OSError):
@@ -100,6 +102,7 @@ def run(server, args, verify):
         from PySide6.QtWidgets import QApplication
 
         app = QApplication(['FanARGB Light'])
+        configure_application(app)
         app.setQuitOnLastWindowClosed(False)
         tray = Tray(app, server)
         timer_factory = QTimer
@@ -107,6 +110,7 @@ def run(server, args, verify):
     poll_interval = RGB_POLL_SECONDS  # Studio and audio can start without an OpenRGB flag.
     with ExitStack() as stack:
         if app is not None:
+            stack.enter_context(WindowsPowerNotifications(server.queue_host_event))
             bundle = getattr(sys, '_MEIPASS', None)
             server.windows_host = stack.enter_context(WindowsHost(LogonTask(openrgb=args.openrgb, openrgb_sdk=args.openrgb_sdk),
                 bundle=Path(bundle) / 'SensorHelper' if bundle else None))
