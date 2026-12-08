@@ -55,6 +55,8 @@ POST_FIELDS = {
     "/api/diagnostics/console": {"operation"},
     "/api/diagnostics/command": {"command", "confirm"},
     "/api/pc-power": {"action", "confirm"},
+    '/api/pc/state/read': set(),
+    '/api/pc/state/polarity': {'polarity'},
     "/api/argb": {"channel", "kind", "value"},
     "/api/argb/profiles": {"action", "value"},
     "/api/layout": {"revision", "layout"},
@@ -94,7 +96,7 @@ class LightServer(HTTPServer):
     allow_reuse_port = False
 
     def __init__(self, port, controller, sensors, openrgb_port, openrgb_native_port, usb_flash, ota_send, updates,
-                 profiles_path=None, lan=None):
+                 profiles_path=None, lan=None, auto_discovery=None):
         self.rgb = RgbOwner(None, openrgb_native_port)
         self.updates = None  # Only a successfully bound server owns the update workers.
         self.reactive_sensors = lambda: []
@@ -110,7 +112,11 @@ class LightServer(HTTPServer):
         self.authority = f"{HOST}:{self.server_port}"
         self.origin = f"http://{self.authority}"
         self.controller = LightSerial(connection_settings=settings_path()) if controller is None else controller
-        self.lan = LightLan() if lan is None else lan
+        self._auto_discovery = controller is None if auto_discovery is None else auto_discovery
+        connection_path = self.controller.connection_settings_path
+        self.lan = LightLan(connection_settings=connection_path.with_name('lan-connection.json')
+                            if connection_path is not None else None) if lan is None else lan
+        self.lan.set_auto_connect(self.controller.automatic_connection_policy()['enabled'])
         self.sensors = sensors
         self.updates = updates
         self.profiles = profiles.ProfileBank(profiles_path if profiles_path is not None
@@ -172,19 +178,23 @@ class LightServer(HTTPServer):
             return
         if self.lan is not None:
             self.lan.service()
-        if self.controller.service_auto_connect():
+        if not self.lan.reserved and self.controller.service_auto_connect():
             self.lighting_inputs.reset()
             self.stop_rgb(keep_e131=True)
             return
+        if (self._auto_discovery and not self.lan.reserved
+                and self.controller.automatic_connection_policy()['lan_allowed']):
+            self.lan.service_auto_connect()
+        self.controller.service_heartbeat()
         self.lighting_inputs.poll(self.controller)
         self.rgb.poll(self.controller)
 
 
 def create_server(controller=None, sensors=None, *, port=PORT, openrgb_port=None, openrgb_native_port=None,
                   usb_flash=firmware.flash_app, ota_send=firmware.send_ota, updates: Updates | None = None,
-                  profiles_path=None, lan=None):
+                  profiles_path=None, lan=None, auto_discovery=None):
     return LightServer(port, controller, sensors, openrgb_port, openrgb_native_port, usb_flash, ota_send, updates,
-                       profiles_path, lan)
+                       profiles_path, lan, auto_discovery)
 
 
 class LightHandler(BaseHTTPRequestHandler):
@@ -284,6 +294,11 @@ class LightHandler(BaseHTTPRequestHandler):
             state = self.light.controller.state()
             if self.light.lan is not None:
                 state['lan'] = self.light.lan.state()
+                lan_auto = state['lan']['auto_connect']
+                state['auto_connect']['remembered'] |= lan_auto['remembered']
+                state['auto_connect']['ambiguous'] |= lan_auto['ambiguous']
+                if state['lan']['reserved']:
+                    state['auto_connect']['armed'] = lan_auto['armed']
             state['rgb'] = {**self.light.rgb.snapshot(state['session']), 'studio_modes': STUDIO_MODES}
             state.update(self.light.profiles.index())
             state.update(self._sensor_state())
@@ -445,7 +460,7 @@ class LightHandler(BaseHTTPRequestHandler):
             if self.path.startswith('/api/lan/'):
                 self._lan_action()
                 return
-            if (self.path in ('/api/connect', '/api/auto-connect') and self.light.lan is not None
+            if (self.path == '/api/connect' and self.light.lan is not None
                     and self.light.lan.reserved):
                 raise RequestError('Disconnect LAN before changing the USB connection.', 409)
             if self.path == '/api/windows-host':
@@ -511,6 +526,13 @@ class LightHandler(BaseHTTPRequestHandler):
                     raise RequestError('Explicit confirmation is required.')
                 self._json(200, self.light.controller.pc_power_pulse(body['action'], session))
                 return
+            if self.path in ('/api/pc/state/read', '/api/pc/state/polarity'):
+                session = self._check_usb_session(required=True)
+                body = self._read_body()
+                action = self.path.rsplit('/', 1)[1]
+                values = (body['polarity'],) if action == 'polarity' else ()
+                self._json(200, self.light.controller.pc_state(action, *values, session=session))
+                return
             if self.path not in ("/api/connect", "/api/disconnect", "/api/auto-connect", "/api/releases/windows", "/api/argb/profiles"):
                 self._check_usb_session(required=local or self.path in ('/api/lighting/inputs', '/api/rgb'))
             if is_update:
@@ -527,6 +549,7 @@ class LightHandler(BaseHTTPRequestHandler):
                 self.light.stop_rgb(keep_e131=True)
             elif self.path == "/api/auto-connect":
                 self.light.controller.set_auto_connect(body["enabled"])
+                self.light.lan.set_auto_connect(body['enabled'])
             elif self.path == "/api/layout":
                 self._json(200, self.light.controller.save_layout(body["revision"], body["layout"]))
                 return
@@ -615,6 +638,8 @@ class LightHandler(BaseHTTPRequestHandler):
             lan.connect(selection)
             status = 202
         elif self.path == '/api/lan/disconnect':
+            if lan.reserved:
+                self.light.controller.pause_usb_for_lan()
             lan.disconnect()
         elif self.path == '/api/lan/argb':
             lan.apply(**body)

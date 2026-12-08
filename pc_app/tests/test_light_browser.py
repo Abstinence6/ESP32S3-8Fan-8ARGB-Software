@@ -1634,7 +1634,7 @@ class LightBrowserSmoke(unittest.TestCase):
         calls = []
         def power(route):
             calls.append(route.request.post_data_json)
-            route.fulfill(json={'accepted': True})
+            route.fulfill(json={'accepted': True, 'milliseconds': 2000 if calls[-1]['action'] == 'force' else 500})
         self.context.route('**/api/pc-power', power)
         self.open()
         self.page.get_by_role('button', name='Налаштування', exact=True).click()
@@ -1655,6 +1655,72 @@ class LightBrowserSmoke(unittest.TestCase):
         expect(self.page.locator('#pc-power-status')).to_have_text('Імпульс надіслано')
         expect(self.page.locator('#pc-power-status')).to_have_attribute('title', 'Стан живлення ПК не підтверджено.')
         self.assertEqual(calls, [{'action': 'press', 'confirm': True}, {'action': 'force', 'confirm': True}])
+        self.assertEqual(self.page_errors, [])
+
+    def test_pc_sense_polarity_uses_real_feedback_and_guards_force_off(self):
+        defaults = [0, 1, 2, 3, 19, 20, 21, 22]
+        self.gpio_readback = dict(supported=True, writable=True, port='COM7', revision='sample',
+                                  state='VALID', pending=False, allowed=[*defaults, 18, 23],
+                                  configured=defaults, effective=defaults, verification=None,
+                                  count=None, counts=[30] * 8, pc_configured=[18, 23],
+                                  pc_effective=[18, 23], pwr_led_level=1, power_pulse=True,
+                                  power_force_ms=5000,
+                                  pc_state=dict(polarity='none', state='unknown', level=1))
+        state = dict(supported=True, polarity='none', state='unknown', level=1)
+        reads, saves, pulses = [], [], []
+
+        def read(route):
+            self.assertEqual(route.request.post_data_json, {})
+            self.assertEqual(route.request.all_headers()['x-light-usb-session'], USB_SESSION)
+            reads.append(route.request.post_data_json)
+            route.fulfill(json=state)
+
+        def save(route):
+            self.assertEqual(route.request.all_headers()['x-light-usb-session'], USB_SESSION)
+            saves.append(route.request.post_data_json)
+            self.assertEqual(saves[-1], {'polarity': 'low'})
+            state.update(polarity='low', state='unknown', level=None)
+            route.fulfill(json=state)
+
+        def power(route):
+            pulses.append(route.request.post_data_json)
+            self.assertEqual(pulses[-1], {'action': 'force', 'confirm': True})
+            state.update(state='unknown', level=None)
+            route.fulfill(json={'accepted': True, 'milliseconds': 5000})
+
+        self.context.route('**/api/pc/state/read', read)
+        self.context.route('**/api/pc/state/polarity', save)
+        self.context.route('**/api/pc-power', power)
+        self.open()
+        self.page.get_by_role('button', name='Налаштування', exact=True).click()
+        self.page.get_by_role('button', name='GPIO', exact=True).click()
+        field = self.page.locator('#pc-sense-polarity')
+        force = self.page.locator('#pc-power-force')
+        expect(field).to_have_value('none')
+        expect(force).to_be_disabled()
+        expect(self.page.locator('#pc-sense-state')).to_have_text('Стан ПК невідомий')
+        self.assert_page_fits()
+        field.select_option('low')
+        self.assertEqual(saves, [])
+        self.assertEqual(pulses, [])
+        with self.page.expect_response('**/api/pc/state/polarity'):
+            self.page.locator('#pc-sense-save').click()
+        expect(self.page.locator('#pc-sense-feedback')).to_have_text('Збережено')
+        expect(force).to_be_disabled()
+        state.update(state='off', level=1)
+        expect(self.page.locator('#pc-sense-state')).to_have_text('ПК вимкнено', timeout=5500)
+        expect(force).to_be_disabled()
+        state.update(state='on', level=0)
+        expect(self.page.locator('#pc-sense-state')).to_have_text('ПК увімкнено', timeout=5500)
+        expect(force).to_be_enabled()
+        expect(force).to_have_text('Примусове вимкнення · 5 с')
+        self.assertEqual(pulses, [])
+        self.page.once('dialog', lambda dialog: dialog.accept())
+        with self.page.expect_response('**/api/pc-power'):
+            force.click()
+        expect(force).to_be_disabled(timeout=5500)
+        self.assertEqual(len(pulses), 1)
+        self.assertTrue(reads)
         self.assertEqual(self.page_errors, [])
 
     def test_gpio_table_keeps_configured_power_role_when_sense_is_unknown(self):

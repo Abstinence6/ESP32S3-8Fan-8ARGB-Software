@@ -24,6 +24,9 @@ let renderedSensors = '';
 let gpioReadback = null;
 let gpioFeedback = '';
 let gpioFeedbackTone = 'muted';
+let pcSenseDraft = null;
+let pcSenseFeedback = '';
+let pcStateReadAt = 0;
 const gpioRows = [];
 const gpioPinDrafts = new Map();
 const gpioCountDrafts = new Map();
@@ -85,7 +88,7 @@ function hasPort(port) {
 }
 
 function configuredLanConnection(value) {
-  const target = normalizeLanTarget(rememberedLanTarget);
+  const target = normalizeLanTarget(rememberedLanTarget ?? snapshot?.lan?.remembered_identity);
   return target && value === `lan:${target.ip}` ? target : null;
 }
 
@@ -96,7 +99,7 @@ function updateConnectButton() {
 
 function renderPorts() {
   const ports = snapshot?.ports ?? [];
-  const lanTarget = normalizeLanTarget(rememberedLanTarget);
+  const lanTarget = normalizeLanTarget(rememberedLanTarget ?? snapshot?.lan?.remembered_identity);
   const connections = ports.map(({device, label}) => ({value: device,
     label: nonempty(label) && label !== device ? `${device} · ${label}` : device}));
   if (lanTarget) connections.push({value: `lan:${lanTarget.ip}`, label: `${lanTarget.ip} · LAN`});
@@ -119,9 +122,10 @@ function renderPorts() {
   setText('disconnect', connected ? 'Відключити' : 'Зупинити автопідключення');
   byId('auto-connect-setting').hidden = typeof auto?.enabled !== 'boolean';
   if (!busy) byId('auto-connect').checked = auto?.enabled === true;
-  byId('auto-connect').disabled = busy || snapshot?.firmware?.active === true || snapshot?.lan?.reserved === true;
-  setUiStatus('auto-connect-note', !auto?.enabled || auto.armed ? '' :
-    !auto.remembered ? 'Потрібен USB' : 'Призупинено', 'muted');
+  byId('auto-connect').disabled = busy || snapshot?.firmware?.active === true;
+  const chooseController = auto?.ambiguous || snapshot?.lan?.auto_connect?.ambiguous;
+  setUiStatus('auto-connect-note', !auto?.enabled ? '' : chooseController ? 'Оберіть контролер' :
+    auto.armed ? '' : 'Призупинено', chooseController ? 'warning' : 'muted');
 }
 
 function controllerAddressKnown() {
@@ -333,6 +337,9 @@ async function readState() {
       setText('mqtt-feedback', '');
       if (gpioReadback || session) gpioFeedback = '';
       gpioReadback = firmwareIdentity = firmwareCompatibility = lightingDiagnostics = receiverReadback = null;
+      pcSenseDraft = null;
+      pcSenseFeedback = '';
+      pcStateReadAt = 0;
       gpioPinDrafts.clear();
       gpioCountDrafts.clear();
       byId('gpio-form').reset();
@@ -477,6 +484,8 @@ function renderLan() {
   setUiStatus('settings-lan-state', lan ? '' : 'LAN недоступний', 'muted');
   renderReceivers();
   if (lan?.session) rememberLanTarget(lan.identity, 'connected');
+  else if (lan?.remembered_identity && (!rememberedLanTarget || rememberedLanTarget.source === 'connected'))
+    rememberLanTarget(lan.remembered_identity, 'connected');
   byId('lan-panel').hidden = !lan?.reserved || !!lanSession();
   byId('usb-lighting').hidden = lan?.reserved === true && !lanSession();
   byId('lan-expanded-note').hidden = true;
@@ -3492,8 +3501,20 @@ function renderGpio() {
   const active = pins ? gpioAssignments(pins, 'effective') : [];
   const draft = editable ? gpioMapDraft(pins) : configured;
   const powerReady = !!usbSession() && pins?.power_pulse === true && !pins.pending && pins.pc_effective?.[0] >= 0 && !busy && !snapshot?.firmware?.active;
+  const pcState = pins?.pc_state;
+  const forceMs = pins?.power_force_ms ?? 2000;
   byId('pc-power-press').disabled = !powerReady;
-  byId('pc-power-force').disabled = !powerReady;
+  byId('pc-power-force').disabled = !powerReady || ((!!pcState || forceMs === 5000) && pcState?.state !== 'on');
+  byId('pc-power-force').textContent = forceMs === 5000 ? 'Примусове вимкнення · 5 с' : 'Примусове натискання · 2 с';
+  const senseReady = !!usbSession() && !!pcState && pins.pc_configured?.[1] >= 0 && pins.writable;
+  byId('pc-sense-form').hidden = !pcState;
+  byId('pc-sense-polarity').value = pcSenseDraft ?? pcState?.polarity ?? 'none';
+  byId('pc-sense-polarity').disabled = !senseReady || busy;
+  byId('pc-sense-save').disabled = !senseReady || busy || pcSenseDraft === null || pcSenseDraft === pcState.polarity;
+  setUiStatus('pc-sense-state', !pcState ? '' : pins.pending ? 'Очікує перезапуску' :
+    {on: 'ПК увімкнено', off: 'ПК вимкнено', unknown: 'Стан ПК невідомий'}[pcState.state],
+    pcState?.state === 'on' ? 'success' : 'muted');
+  setUiStatus('pc-sense-feedback', pcSenseFeedback, 'success');
   let mapInvalid = false;
   for (const [index, row] of gpioRows.entries()) {
     if (row.role) {
@@ -3542,8 +3563,10 @@ function renderGpio() {
       liveConflict ? 'Звільніть GPIO та перезапустіть' :
       pins.pending && configured[index] !== effective ? 'Очікує перезапуску' :
       countTargetChanged ? 'GPIO змінився; перевірте LED' : dirtyPin || dirtyCount ? 'Чернетка' :
-      effective === -1 ? 'Не призначено' : row.role === 'PWR_SW' ? 'Високий імпеданс' :
-      row.role === 'PWR_LED' ? `Рівень: ${pins.pwr_led_level ?? 'невідомо'}` : observedCount === 0 ? 'Задайте LED' : 'Активний';
+      effective === -1 ? 'Не призначено' : row.role === 'PWR_SW' ?
+        (pins.power_pulse === true ? 'Кнопка ПК готова' : 'Високий імпеданс') :
+      row.role === 'PWR_LED' ? (pcState?.state === 'on' ? 'ПК увімкнено' : pcState?.state === 'off' ? 'ПК вимкнено' :
+        `Рівень: ${pcState?.level ?? pins.pwr_led_level ?? 'невідомо'}`) : observedCount === 0 ? 'Задайте LED' : 'Активний';
   }
   byId('gpio-form').hidden = !mapReady;
   byId('lan-gpio-refresh').hidden = !lanSession();
@@ -3584,6 +3607,8 @@ function acceptGpio(data, port, action = 'read', payload = null, previous = null
     (action !== 'count' || !data.pending && same(gpioAssignments(data, 'configured'), gpioAssignments(previous, 'configured')) &&
       same(gpioAssignments(data, 'effective'), gpioAssignments(previous, 'effective')) &&
       data.count === payload.count && data.counts[payload.channel - 1] === payload.count));
+  if (data.pc_state !== undefined) validatePcState(data.pc_state);
+  requireReadback(data.power_force_ms === undefined || [2000, 5000].includes(data.power_force_ms));
   gpioReadback = data;
   byId('gpio-form').reset();
   byId('gpio-reboot-form').reset();
@@ -3597,6 +3622,30 @@ function acceptGpio(data, port, action = 'read', payload = null, previous = null
       unconfirmed: 'Застосування GPIO не підтверджено'}[data.verification] ?? gpioFeedback;
     gpioFeedbackTone = data.verification === 'applied' ? 'success' : 'warning';
   }
+}
+
+function validatePcState(data) {
+  requireReadback(data && ['none', 'high', 'low'].includes(data.polarity) &&
+    ['unknown', 'on', 'off'].includes(data.state) && [null, 0, 1].includes(data.level) &&
+    (data.state === 'unknown' || data.polarity !== 'none' && data.level !== null &&
+      (data.state === 'on') === (data.level === Number(data.polarity === 'high'))));
+}
+
+function savePcSense(event) {
+  event.preventDefault();
+  const polarity = byId('pc-sense-polarity').value, port = devicePort();
+  if (byId('pc-sense-save').disabled) return;
+  pcSenseFeedback = '';
+  workspaceAction(() => !!usbSession() && currentGpio()?.pc_configured?.[1] >= 0,
+    () => request('/api/pc/state/polarity', {polarity}), (data) => {
+      requireReadback(data.supported === true && data.polarity === polarity);
+      validatePcState(data);
+      if (gpioReadback?.port === port) gpioReadback.pc_state = {polarity: data.polarity, state: data.state, level: data.level};
+      pcSenseDraft = null;
+      pcSenseFeedback = 'Збережено';
+      pcStateReadAt = 0;
+      readbacks.delete('pc-state');
+    });
 }
 
 async function gpioAction(action, payload) {
@@ -3883,21 +3932,34 @@ function renderSettings() {
 }
 
 function bindGpio() {
+  byId('pc-sense-polarity').addEventListener('change', (event) => {
+    pcSenseDraft = event.target.value;
+    pcSenseFeedback = '';
+    renderGpio();
+  });
+  byId('pc-sense-form').addEventListener('submit', savePcSense);
   for (const action of ['press', 'force']) {
     byId(`pc-power-${action}`).addEventListener('click', async () => {
-      if (busy || !usbSession()) return;
-      const text = action === 'force' ? 'Подати 2-секундний імпульс? ПК може примусово вимкнутися.' : 'Подати 0,5-секундний імпульс кнопки ПК?';
+      if (busy || !usbSession() || byId(`pc-power-${action}`).disabled) return;
+      const milliseconds = action === 'force' ? currentGpio()?.power_force_ms ?? 2000 : 500;
+      const text = action === 'force' && milliseconds === 5000 ? 'Примусово вимкнути ПК утриманням кнопки протягом 5 секунд?' :
+        action === 'force' ? 'Подати 2-секундний імпульс? ПК може примусово вимкнутися.' : 'Подати 0,5-секундний імпульс кнопки ПК?';
       if (!window.confirm(text)) return;
       busy = true;
       renderGpio();
       try {
-        await request('/api/pc-power', {action, confirm: true});
-        setUiStatus('pc-power-status', 'Імпульс надіслано', 'success', 'Стан живлення ПК не підтверджено.');
+        const data = await request('/api/pc-power', {action, confirm: true});
+        requireReadback(data.accepted === true && data.milliseconds === milliseconds);
+        setUiStatus('pc-power-status', 'Імпульс надіслано', 'success',
+          currentGpio()?.pc_state ? '' : 'Стан живлення ПК не підтверджено.');
       } catch (error) {
         setUiStatus('pc-power-status', messageFor(error), 'error');
       } finally {
         busy = false;
+        pcStateReadAt = 0;
+        readbacks.delete('pc-state');
         renderGpio();
+        readAutomatically();
       }
     });
   }
@@ -4051,7 +4113,10 @@ function selectedReadbacks() {
   if (usbSession() && snapshot?.lan) keys.push('receivers');
   if (paneOpen('controller-workspace', 'settings-firmware')) keys.push('compatibility');
   if (paneOpen('controller-workspace', 'settings-mqtt')) keys.push('mqtt');
-  if (paneOpen('controller-workspace', 'settings-gpio')) keys.push('gpio');
+  if (paneOpen('controller-workspace', 'settings-gpio')) {
+    keys.push('gpio');
+    if (currentGpio()?.pc_state) keys.push('pc-state');
+  }
   if (paneOpen('controller-workspace', 'settings-console')) keys.push('diagnostics');
   return keys;
 }
@@ -4112,6 +4177,8 @@ function readAutomatically(periodic = false) {
   const session = deviceSession();
   const restarting = ['preparing', 'staged', 'restarting'].includes(snapshot?.updates?.windows?.restart);
   if (!session || busy || reading || autoReading || document.hidden || restarting || windowsRestartUntil) return;
+  if (periodic && usbSession() && paneOpen('controller-workspace', 'settings-gpio') && currentGpio()?.pc_state &&
+      Date.now() - pcStateReadAt >= 2000) readbacks.delete('pc-state');
   // Initial Wi-Fi and the identity summary preempt pane reads. Existing bounded
   // Wi-Fi polling runs only when there is no new pane read to serve.
   if (readWifiIfDue()) return;
@@ -4201,6 +4268,17 @@ async function getReadback(key, session) {
       const data = lanSession() ? (await request('/api/lan/gpio', {session, action: 'read', value: {}})).result :
         await request('/api/gpio');
       return () => acceptGpio(data, port);
+    }
+    case 'pc-state': {
+      pcStateReadAt = Date.now();
+      const data = await request('/api/pc/state/read', {});
+      requireReadback(typeof data?.supported === 'boolean');
+      if (data.supported) validatePcState(data);
+      return () => {
+        if (gpioReadback?.port !== port) return;
+        if (data.supported) gpioReadback.pc_state = {polarity: data.polarity, state: data.state, level: data.level};
+        else delete gpioReadback.pc_state;
+      };
     }
     case 'diagnostics': {
       const data = await request('/api/lighting/diagnostics');

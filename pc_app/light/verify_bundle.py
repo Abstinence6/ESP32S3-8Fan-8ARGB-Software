@@ -29,7 +29,7 @@ LIGHT_PROTOCOL_MODULES = {f"pc_app.{name}" for name in (
 LIGHT_MODULES = {"pc_app", "pc_app.light"} | {
     f"pc_app.light.{name}" for name in (
         "__main__", "sensors", "server", "transport", "connection", "layout", "lighting", "openrgb", "firmware_update",
-        "network", "gpio", "profiles", "release_updates", "rgb", "diagnostics", "lighting_effects", "lighting_inputs", "update_flow", "tray", "windows_host", "history", "lan",
+        "network", "gpio", "pc_state", "profiles", "release_updates", "rgb", "diagnostics", "lighting_effects", "lighting_inputs", "update_flow", "tray", "windows_host", "history", "lan",
     )
 }
 REQUIRED_MODULES = IPC_MODULES | LIGHT_MODULES | LIGHT_PROTOCOL_MODULES | {

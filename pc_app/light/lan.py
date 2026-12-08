@@ -1,8 +1,11 @@
 """C6 LAN API 2, with typed operations and no USB console forwarding."""
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
+import json
+from pathlib import Path
 import re
 from secrets import token_hex
+from tempfile import NamedTemporaryFile
 from threading import Event, Lock
 import time
 from typing import Any
@@ -19,6 +22,8 @@ GPIO_OFFER_SECONDS = 120
 POLL_SECONDS = 4.0  # Also keeps the firmware's 20-second idle timeout from expiring in the tray.
 RETRY_SECONDS = 2.0
 RETRY_MAX_SECONDS = 30.0
+AUTO_DISCOVERY_SECONDS = 10.0
+HEARTBEAT_SECONDS = 5.0
 
 
 def _retry_delay(attempts):
@@ -164,7 +169,7 @@ def _connect(selection, cancelled, rediscover):
 
 class LightLan:
     """The HTTP owner serializes actions; the worker only browses and opens sockets."""
-    def __init__(self, *, connect=_connect, discover=discover_controllers):
+    def __init__(self, *, connect=_connect, discover=discover_controllers, connection_settings=None):
         self._connect, self._discover = connect, discover
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='LightLAN')
         self._search_cancel = Event()
@@ -180,6 +185,80 @@ class LightLan:
         self._reconnecting = False
         self._tray = None
         self._lock = Lock()
+        self._connection_settings = connection_settings
+        self._remembered = self._load_selection()
+        self._auto_enabled = True
+        self._auto_paused = self._auto_ambiguous = False
+        self._auto_search_at = 0.0
+        self._search_generation = self._auto_search_generation = 0
+        self._heartbeat_at = 0.0
+
+    def _load_selection(self):
+        if self._connection_settings is None:
+            return None
+        try:
+            with self._connection_settings.open('rb') as source:
+                raw = source.read(4097)
+            if len(raw) > 4096:
+                return None
+            data = json.loads(raw)
+            selection = Selection.parse(data['ip'], data['device_id'], data['target'])
+            return selection if selection.device_id is not None else None
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
+            return None
+
+    def _remember_selection(self, selection):
+        if selection.device_id is None:
+            return
+        self._remembered = selection
+        path = self._connection_settings
+        if path is None:
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False)
+        name = Path(temporary.name)
+        try:
+            with temporary:
+                json.dump(asdict(selection), temporary)
+            name.replace(path)
+        finally:
+            name.unlink(missing_ok=True)
+
+    def set_auto_connect(self, enabled):
+        self._auto_enabled = enabled
+        self._auto_paused = not enabled
+        self._auto_search_at = 0.0
+        if not enabled:
+            self._reconnecting = False
+        elif self._selection is not None and self._wire is None and self._opening is None:
+            self._reconnecting = True
+            self._retry_at = 0.0
+
+    def service_auto_connect(self):
+        """Select only an already verified identity or one unambiguous C6 advertisement."""
+        if not self._auto_enabled or self._auto_paused or self.reserved:
+            return False
+        if self._remembered is not None:
+            self._selection = self._remembered
+            self._cancel = Event()
+            self._error = None
+            self._attempts = 0
+            self._reconnecting = True
+            self._start_open(rediscover=True)
+            return True
+        if self._search_generation != self._auto_search_generation:
+            self._auto_search_generation = self._search_generation
+            identities = {(item.device_id, item.ip, item.target) for item in self._candidates}
+            self._auto_ambiguous = len(identities) > 1
+            if len(identities) == 1:
+                identifier, ip, target = next(iter(identities))
+                self.connect(self.validate_selection(ip, identifier, target))
+                return True
+        now = time.monotonic()
+        if self._search is None and now >= self._auto_search_at:
+            self._auto_search_at = now + AUTO_DISCOVERY_SECONDS
+            self.discover()
+        return False
 
     @property
     def reserved(self):
@@ -196,7 +275,7 @@ class LightLan:
         if self.reserved:
             raise RequestError('Disconnect the current LAN selection first.', 409)
         selection = Selection.parse(ip, device_id, target)
-        if selection.device_id is not None:
+        if selection.device_id is not None and selection != self._remembered:
             try:
                 found = find_identity(self._candidates, selection.device_id)
             except OSError as exc:
@@ -206,6 +285,7 @@ class LightLan:
         return selection
 
     def connect(self, selection):
+        self._auto_paused = self._auto_ambiguous = False
         self._selection = selection
         self._cancel = Event()
         self._error = None
@@ -227,10 +307,12 @@ class LightLan:
         wire, self._wire = self._wire, None
         self._session = self._gpio_offer = None
         self._channels = []
+        self._heartbeat_at = 0.0
         if wire is not None:
             wire.close()
 
     def disconnect(self):
+        self._auto_paused = True
         if self._cancel is not None:
             self._cancel.set()
         self._retire()
@@ -248,7 +330,7 @@ class LightLan:
     def _lost(self):
         self._retire()
         self._error = 'Зв’язок з ESP32-C6 через LAN втрачено.'
-        self._reconnecting = True
+        self._reconnecting = self._auto_enabled and not self._auto_paused
         self._attempts = 0
         self._retry_at = time.monotonic() + RETRY_SECONDS
 
@@ -257,6 +339,7 @@ class LightLan:
             future, self._search = self._search, None
             try:
                 self._candidates = [item for item in future.result() if item.target in C6_TARGETS]
+                self._search_generation += 1
             except (ImportError, OSError, ValueError):
                 self._search_error = 'Пошук mDNS недоступний. Введіть IPv4-адресу вручну.'
         now = time.monotonic()
@@ -280,6 +363,11 @@ class LightLan:
                     self._error = None
                     self._reconnecting = False
                     self._poll_at = now + POLL_SECONDS
+                    self._heartbeat_at = now
+                    try:
+                        self._remember_selection(verified)
+                    except OSError:
+                        self._error = 'Підключено, але не вдалося зберегти LAN-підключення.'
         if self._opening is None and self._reconnecting and now >= self._retry_at:
             self._attempts += 1
             self._start_open(rediscover=True)
@@ -290,6 +378,14 @@ class LightLan:
                 self._lost()
             else:
                 self._poll_at = now + POLL_SECONDS
+        if self._wire is not None and now >= self._heartbeat_at:
+            self._heartbeat_at = now + HEARTBEAT_SECONDS
+            caps = getattr(self._wire, 'capabilities', {})
+            if caps.get('PC_HEARTBEAT') == '1' and caps.get('PC_TIMEOUT_MS') == '30000':
+                try:
+                    self._wire._reply('PCHEARTBEAT', lambda lines: lines == ['OK PCHEARTBEAT'])
+                except (OSError, LanRejected):
+                    self._lost()
         with self._lock:
             self._tray = f'LAN connected · {self._selection.ip}' if self._wire and self._selection else (
                 'Connecting via LAN' if self.reserved else None)
@@ -303,7 +399,10 @@ class LightLan:
                     searching=self._search is not None, search_error=self._search_error,
                     candidates=[asdict(item) for item in self._candidates], error=self._error,
                     identity=asdict(self._selection) if self._session and self._selection else None,
-                    session=self._session, channels=self._channels, advanced=self._advanced(), release=self._release())
+                    remembered_identity=asdict(self._remembered) if self._remembered is not None else None,
+                    session=self._session, channels=self._channels, advanced=self._advanced(), release=self._release(),
+                    auto_connect=dict(remembered=self._remembered is not None, ambiguous=self._auto_ambiguous,
+                                      armed=self._auto_enabled and not self._auto_paused))
 
     def _advanced(self):
         return getattr(self._wire, 'capabilities', {}).get('LIGHT_CTL') == '1'

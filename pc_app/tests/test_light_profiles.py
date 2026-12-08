@@ -283,7 +283,8 @@ class NativeProfileTest(unittest.TestCase):
             self.assertIn('FX SET 1 30 1 2 3 4 5 6 6 81 1', affected)
             self.assertIn('FXGROUP SET 3 24 0 0 0 30 20 160 255 255 50 140 3 64 0 2 2 1 ', affected[4])
             self.assertEqual([line for line in commands[before:] if line.split()[0] not in
-                              {'VERSION?', 'ARGBSTATE?', 'OTA?', 'FX?', 'FXGROUP?', 'WIFI?', 'LEDS', 'STRIPCFG?'}], affected[4:6])
+                              {'VERSION?', 'ARGBSTATE?', 'ARGBSTATUS', 'OTA?', 'FX?', 'FXGROUP?', 'WIFI?',
+                               'LEDS', 'STRIPCFG?', 'FANLED?', 'PCHEARTBEAT'}], affected[4:6])
             scene = controller.argb_profile(session, [1, 2], 3)
             self.assertEqual(scene['groups'][0]['positions'], pos)
             self.assertEqual(scene['groups'][0]['active'], 2)

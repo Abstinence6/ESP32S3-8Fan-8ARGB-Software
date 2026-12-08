@@ -168,7 +168,7 @@ class NativeGpioBrowserTest(unittest.TestCase):
             expect(page.locator('#gpio-effective-1')).to_have_text('GPIO 18')
             expect(page.locator('#gpio-effective-pwr_sw')).to_have_text('GPIO 0')
             expect(page.locator('#gpio-effective-pwr_led')).to_have_text('GPIO 1')
-            expect(page.locator('#gpio-table tbody tr').nth(8)).to_contain_text('Високий імпеданс')
+            expect(page.locator('#gpio-table tbody tr').nth(8)).to_contain_text('Кнопка ПК готова')
             expect(page.locator('#gpio-table tbody tr').nth(9)).to_contain_text('Рівень: 1')
             pin.select_option('-1')
             pwr_sw.select_option('18')

@@ -28,7 +28,7 @@ class WindowsLifecycleTest(unittest.TestCase):
         ports, opener = Mock(), Mock()
         controller = LightSerial(ports, opener)
         with create_server(controller, port=0) as server:
-            self.assertEqual(server.tray_state(), 'USB disconnected')
+            self.assertEqual(server.tray_state(), 'Waiting for controller')
         ports.assert_not_called()
         opener.assert_not_called()
 

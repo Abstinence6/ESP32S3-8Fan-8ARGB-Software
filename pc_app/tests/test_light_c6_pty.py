@@ -15,6 +15,37 @@ from pc_app.serial_owner import SerialPortUnownedError
 @unittest.skipUnless(os.name == 'posix' and os.environ.get('LIGHT_C6_FIRMWARE_ROOT'),
                      'set LIGHT_C6_FIRMWARE_ROOT for native C6 PTY coverage')
 class C6PtyTest(unittest.TestCase):
+    def test_headless_heartbeat_arms_production_presence_without_changing_the_scene(self):
+        from serial import Serial
+        from pc_app.light.server import create_server
+
+        commands = []
+
+        class ObservedSerial(Serial):
+            def write(self, data):
+                commands.append(data)
+                return super().write(data)
+
+        with self.controller(ObservedSerial, '--finite-cdc') as (controller, port):
+            controller.connect(port)
+            session = controller.state()['session']
+            controller.apply(1, 'rgb', '#112233')
+            controller.apply(1, 'brightness', 64)
+            before = controller.state()['channels']
+            presence = controller.raw_console('PCPRESENCE?', session)['lines']
+            self.assertEqual(presence, ['PCPRESENCE STATE=UNARMED TIMEOUT_MS=30000 REMAIN_MS=0'])
+            with create_server(controller, port=0) as server:
+                commands.clear()
+                controller._heartbeat_at = 0
+                server.service_actions()  # No browser and no HTTP request.
+                self.assertEqual(commands, [b'PCHEARTBEAT\n'])
+                presence = controller.raw_console('PCPRESENCE?', session)['lines']
+                self.assertEqual(len(presence), 1)
+                self.assertRegex(presence[0], r'^PCPRESENCE STATE=ALIVE TIMEOUT_MS=30000 REMAIN_MS=[0-9]+$')
+                self.assertGreater(int(presence[0].rsplit('=', 1)[1]), 29000)
+                self.assertEqual(controller.state()['channels'], before)
+                self.assertEqual(controller.usb_rgb_session(), session)
+
     def test_raw_console_against_production_c6_firmware_over_pty(self):
         from serial import Serial
         sent = []

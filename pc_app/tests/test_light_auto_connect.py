@@ -20,8 +20,10 @@ from pc_app.tests.test_light_lighting import LightingWire
 from pc_app.tests.test_light_transport import ControllerWire
 
 
-def usb(port="COM7", serial="unique-ESP32", *, pid=0x1001):
-    return dict(device=port, label="ESP32", vid=0x303A, pid=pid, serial_number=serial)
+def usb(port="COM7", serial="unique-ESP32", *, pid=0xEA60):
+    # Generic bridges require the initial manual choice; first-use native USB
+    # discovery has separate tests with an explicit Espressif VID/PID.
+    return dict(device=port, label="ESP32", vid=0x10C4, pid=pid, serial_number=serial)
 
 
 class AutoConnectTest(unittest.TestCase):
@@ -336,7 +338,7 @@ class AutoConnectTest(unittest.TestCase):
             errors = []
             page.on("pageerror", lambda exc: errors.append(str(exc)))
             page.goto(server.origin)
-            preference = page.get_by_role("checkbox", name="Автопідключення USB")
+            preference = page.get_by_role("checkbox", name="Автопідключення", exact=True)
             expect(preference).to_be_checked()
             expect(page.locator("#connection-note")).to_have_text("COM12 · USB")
             expect(page.locator("#settings-wifi-state")).to_have_text("Підключено")

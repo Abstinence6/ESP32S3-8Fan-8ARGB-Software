@@ -166,7 +166,7 @@
         </form>
         <button id="disconnect" type="button" hidden>Відключити</button>
         <p id="auto-connect-setting" hidden>
-          <label><input id="auto-connect" type="checkbox" aria-describedby="auto-connect-note"> Автопідключення USB</label>
+          <label><input id="auto-connect" type="checkbox" aria-describedby="auto-connect-note"> Автопідключення</label>
           <small id="auto-connect-note"></small>
         </p>
         <p id="operation" role="status" hidden></p>
@@ -652,6 +652,18 @@
           </tr>
         </template>
         <div class="case-actions"><button id="pc-power-press" type="button" disabled>Натиснути кнопку ПК · 0,5 с</button><button id="pc-power-force" type="button" disabled>Примусове натискання · 2 с</button></div><p id="pc-power-status" class="case-help" role="status"></p>
+        <form id="pc-sense-form" class="pc-sense-form" hidden>
+          <label>ПК увімкнено при
+            <select id="pc-sense-polarity">
+              <option value="none">Не налаштовано</option>
+              <option value="high">Високому рівні PWR_LED · 1</option>
+              <option value="low">Низькому рівні PWR_LED · 0</option>
+            </select>
+          </label>
+          <button id="pc-sense-save" type="submit" disabled>Зберегти</button>
+          <span id="pc-sense-state" class="ui-status" role="status"></span>
+        </form>
+        <p id="pc-sense-feedback" class="ui-status" role="status" hidden></p>
         <form id="gpio-form" class="case-form" hidden>
 
           <button id="gpio-save" type="submit" disabled>Зберегти призначення GPIO</button>

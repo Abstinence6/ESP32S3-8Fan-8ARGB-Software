@@ -72,6 +72,17 @@ class UsbIdentity:
                 and sum(item['device'] == port for item in ports) == 1)
 
 
+def automatic_usb_candidates(ports):
+    """Native Espressif USB only; generic UART bridges need an explicit first choice."""
+    candidates = []
+    for item in ports:
+        identity = UsbIdentity.from_record(item)
+        if (identity is not None and (identity.vid, identity.pid) == (0x303A, 0x1001)
+                and identity.resolves(ports, item['device'])):
+            candidates.append((item['device'], identity))
+    return candidates
+
+
 def settings_path():
     if os.name == 'nt':
         root = Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData' / 'Local')

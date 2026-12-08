@@ -13,7 +13,7 @@ from typing import Any, Literal, overload
 from ..sacn_bridge import encode_rgb_frame
 from . import firmware_update as firmware
 from . import layout as portable
-from .connection import UsbBusy, UsbIdentity, busy_open_error, check_direct_usb, load_settings, save_settings
+from .connection import UsbBusy, UsbIdentity, automatic_usb_candidates, busy_open_error, check_direct_usb, load_settings, save_settings
 from .diagnostics import Diagnostics
 
 BAUD = 921600
@@ -24,6 +24,8 @@ AUTO_SCAN_SECONDS = 1.0
 AUTO_STABLE_SECONDS = 15.0
 AUTO_BUSY_RETRY_SECONDS = 2.0
 AUTO_BUSY_ATTEMPTS = 3
+HEARTBEAT_SECONDS = 5.0
+LIGHT_TARGETS = ('ESP32C6_LIGHT', 'ESP32C3_LIGHT')
 
 
 class RequestError(ValueError):
@@ -206,8 +208,14 @@ class LightSerial:
         self._auto_requires_manual = False
         self._auto_scan_at = 0.0
         self._auto_attempt_port = None
+        self._auto_attempt_identity = None
+        self._auto_usb_present = False
+        self._auto_inventory_valid = False
+        self._auto_ambiguous = False
         self._auto_busy_attempts = 0
         self._auto_connected_at = None
+        self._capabilities = None
+        self._heartbeat_at = 0.0
         self._usb_rgb = None
         self._gpio_offer = None
         self._gpio_restart = None
@@ -221,6 +229,8 @@ class LightSerial:
         stream = self._serial
         self._serial = self._port = self._session = None
         self._auto_connected_at = None
+        self._capabilities = None
+        self._heartbeat_at = 0.0
         self._firmware_offer = None
         self._gpio_offer = None
         self._usb_rgb = None
@@ -274,12 +284,23 @@ class LightSerial:
             return self._diagnostics.report(None if self._firmware['active'] else self._session)
 
     def _auto_armed(self):
-        return (self._auto_enabled and self._remembered_usb is not None and not self._auto_paused
+        return (self._auto_enabled and not self._auto_paused
                 and not self._auto_requires_manual and not self._firmware['active'])
+
+    @property
+    def connection_settings_path(self):
+        return self._connection_settings
+
+    def automatic_connection_policy(self):
+        with self._lock:
+            return dict(enabled=self._auto_enabled, armed=self._auto_armed(),
+                        lan_allowed=self._auto_armed() and self._serial is None
+                        and self._auto_inventory_valid and not self._auto_usb_present)
 
     def _auto_reset_attempt(self, scan_at=0.0):
         self._auto_scan_at = scan_at
         self._auto_attempt_port = None
+        self._auto_attempt_identity = None
         self._auto_busy_attempts = 0
 
     def service_auto_connect(self):
@@ -287,14 +308,36 @@ class LightSerial:
         with self._lock:
             now = time.monotonic()
             identity = self._remembered_usb
-            if not self._auto_armed() or identity is None or now < self._auto_scan_at:
+            if not self._auto_armed() or now < self._auto_scan_at:
                 return False
+            if self._serial is not None and identity is None:
+                return False  # An explicit unverifiable USB choice still owns its live session.
             self._auto_scan_at = now + AUTO_SCAN_SECONDS
             try:
                 ports = self._enumerate_ports()
             except OSError:
+                self._auto_inventory_valid = False
                 return False  # A failed scan is not evidence the device left.
+            self._auto_inventory_valid = True
+            if identity is None:
+                candidates = automatic_usb_candidates(ports)
+                # Duplicate native identities are ambiguous too, even though
+                # no individual candidate passes resolves().
+                native = [row for row in ports if (row.get('vid'), row.get('pid')) == (0x303A, 0x1001)
+                          and UsbIdentity.from_record(row) is not None]
+                self._auto_usb_present = bool(native)
+                self._auto_ambiguous = len(native) > 1
+                if len(candidates) != 1 or self._auto_ambiguous:
+                    if not native:
+                        self._auto_reset_attempt(self._auto_scan_at)
+                    return False
+                port, identity = candidates[0]
+                if self._auto_attempt_identity not in (None, identity):
+                    self._auto_reset_attempt(self._auto_scan_at)
+                self._auto_attempt_identity = identity
             matches = identity.matching_ports(ports)
+            self._auto_usb_present = bool(matches)
+            self._auto_ambiguous = len(matches) > 1
             if self._serial is not None:
                 if not identity.resolves(ports, self._port):
                     self._lost(OSError("The remembered USB controller is no longer at this port."))
@@ -310,7 +353,7 @@ class LightSerial:
                 return False
             self._auto_attempt_port = port
             try:
-                self._connect_locked(port, expected=identity)
+                self._connect_locked(port, expected=identity, verify_light=self._remembered_usb is None)
             except BusyConnect:
                 self._auto_busy_attempts += 1
                 if self._auto_busy_attempts < AUTO_BUSY_ATTEMPTS:
@@ -322,8 +365,36 @@ class LightSerial:
                 return False
             except RequestError:
                 return False
+            if self._remembered_usb is None:
+                self._remembered_usb = identity
+                try:
+                    save_settings(self._connection_settings, self._auto_enabled, identity)
+                except OSError:
+                    self._error = 'Connected, but could not save the remembered USB setting.'
+                    self._auto_paused = True
             self._auto_connected_at = time.monotonic()
             return True
+
+    def service_heartbeat(self):
+        """The HTTP owner keeps PC presence alive even when no browser is open."""
+        with self._lock:
+            now = time.monotonic()
+            if self._serial is None or self._firmware['active'] or now < self._heartbeat_at:
+                return
+            self._heartbeat_at = now + HEARTBEAT_SECONDS
+            try:
+                if self._capabilities is None:
+                    try:
+                        self._version()
+                    except DeviceRejected:
+                        self._capabilities = {}
+                caps = self._capabilities or {}
+                if (caps.get('TARGET') in LIGHT_TARGETS and caps.get('PC_HEARTBEAT') == '1'
+                        and caps.get('PC_TIMEOUT_MS') == '30000'):
+                    self._write('PCHEARTBEAT')
+                    self._expect('OK PCHEARTBEAT', 'PC presence heartbeat')
+            except OSError as exc:
+                self._lost(exc)
 
     def _write(self, command):
         self._write_bytes((command + "\n").encode("ascii"))
@@ -374,7 +445,8 @@ class LightSerial:
     def _version(self):
         record = self._record("VERSION?", "FW VERSION=", limit=2048)
         try:
-            return _wire_fields(record)
+            self._capabilities = _wire_fields(record)
+            return self._capabilities
         except ValueError as exc:
             raise OSError("Invalid firmware capability reply.") from exc
 
@@ -978,10 +1050,32 @@ class LightSerial:
             except OSError as exc:
                 raise self._lost(OSError('USB diagnostic read failed; connect and read again.')) from exc
 
+    def pc_state(self, action='read', polarity=None, *, session):
+        from .pc_state import read_state, set_polarity, validate_polarity
+        if action not in ('read', 'polarity'):
+            raise RequestError('Unknown PC power state operation.')
+        if action == 'polarity':
+            validate_polarity(polarity)
+        with self._lock:
+            self._require_session_locked(session)
+            try:
+                caps = self._version()
+                if caps.get('TARGET') != 'ESP32C6_LIGHT' or caps.get('PC_STATE') != '1':
+                    if action != 'read':
+                        raise RequestError('Controller firmware does not support PC power state.', 409)
+                    return {'supported': False}
+                state = read_state(self) if action == 'read' else set_polarity(self, polarity)
+                return {'supported': True, **state}
+            except DeviceRejected as exc:
+                raise RequestError(str(exc), 409) from exc
+            except OSError as exc:
+                raise self._lost(OSError('PC power state readback was lost; read it again after reconnecting.')) from exc
+
     def pc_power_pulse(self, action, session):
         if action not in ('press', 'force'):
             raise RequestError('Unknown PC power action.')
         from .gpio import read_pins
+        from .pc_state import force_duration, read_state
         with self._lock:
             self._require_session_locked(session)
             try:
@@ -991,9 +1085,12 @@ class LightSerial:
                 pins = read_pins(self, True, caps.get("STATUS_GPIO") == "1")
                 if pins['pending'] or pins.get('pc_effective', [-1])[0] < 0:
                     raise RequestError('Configure and activate the PC power GPIO first.', 409)
+                duration = force_duration(caps) if action == 'force' else 500
+                if action == 'force' and caps.get('PC_STATE') == '1' and read_state(self)['state'] != 'on':
+                    raise RequestError('Force-off requires a confirmed powered-on PC.', 409)
                 self._write('PC FORCE' if action == 'force' else 'PC PRESS')
                 self._expect('OK PC_PULSE', 'PC power pulse')
-                return {'accepted': True, 'milliseconds': 2000 if action == 'force' else 500}
+                return {'accepted': True, 'milliseconds': duration}
             except DeviceRejected as exc:
                 raise RequestError(str(exc), 409) from exc
             except OSError as exc:
@@ -1001,6 +1098,7 @@ class LightSerial:
 
     def gpio(self, action="read", body=None):
         from .gpio import assignment, configuration, identity as gpio_identity, read_pins, save_count, save_map, save_pin, validate
+        from .pc_state import force_duration, read_state
 
         validate(action, body)
         with self._lock:
@@ -1056,9 +1154,10 @@ class LightSerial:
                         verification = "unconfirmed"
                 revision = token_hex(16)
                 self._gpio_offer = (revision, identity, configuration(current))
+                pc_state = {'pc_state': read_state(self)} if caps.get('PC_STATE') == '1' else {}
                 return {**current, "supported": True, "writable": identity is not None, "revision": revision,
                         "port": self._port, "verification": verification, "counts": counts, "count": count,
-                        "power_pulse": caps.get('PC_PULSE') == '1'}
+                        "power_pulse": caps.get('PC_PULSE') == '1', 'power_force_ms': force_duration(caps), **pc_state}
             except DeviceRejected as exc:
                 raise RequestError(str(exc), 409) from exc
             except OSError as exc:
@@ -1211,7 +1310,7 @@ class LightSerial:
                 raise UsbBusy('Could not take exclusive USB ownership; close other serial monitors.') from exc
             raise OSError('Could not open the USB controller.') from exc
 
-    def _connect_locked(self, port, *, expected):
+    def _connect_locked(self, port, *, expected, verify_light=False):
         try:
             self._serial = self._open_checked(port, expected)
             self._require_usb_identity(expected, port)
@@ -1221,12 +1320,19 @@ class LightSerial:
         except OSError as exc:
             raise self._lost(exc) from exc
         try:
+            if verify_light:
+                self._serial.reset_input_buffer()
+                caps = self._version()
+                if (caps.get('TARGET') not in LIGHT_TARGETS or caps.get('SERIAL') != '8'
+                        or not re.fullmatch(r'[1-9][0-9]{0,9}', caps.get('VERSION', ''))):
+                    raise OSError('The USB device did not identify as a supported FanARGB Light controller.')
             self._handshake()
             self._poll_zones()
             self._require_usb_identity(expected, port)
         except OSError as exc:
             raise self._lost(exc) from exc
         self._port, self._session, self._error = port, token_hex(16), None
+        self._heartbeat_at = time.monotonic() + HEARTBEAT_SECONDS
         self._diagnostics.record('usb_recovered' if not self._auto_paused else 'usb_connected')
 
     def _handshake(self):
@@ -1266,7 +1372,7 @@ class LightSerial:
                 return f'USB connected · {self._port}'
             if self._error:
                 return 'USB connection lost or unavailable'
-            return 'Waiting for USB' if self._auto_armed() else 'USB disconnected'
+            return 'Waiting for controller' if self._auto_armed() else 'USB disconnected'
         finally:
             self._lock.release()
 
@@ -1289,6 +1395,6 @@ class LightSerial:
                         port=None if self._firmware['active'] else self._port,
                         session=session, usb_session=session,
                         auto_connect=dict(enabled=self._auto_enabled, remembered=self._remembered_usb is not None,
-                                          armed=self._auto_armed()),
+                                          armed=self._auto_armed(), ambiguous=self._auto_ambiguous),
                         journal=list(self._diagnostics.journal),
                         channels=zones, ports=ports, error=self._error or error, firmware=self._firmware.copy())

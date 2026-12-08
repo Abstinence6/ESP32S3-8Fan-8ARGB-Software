@@ -346,6 +346,10 @@ dialog::backdrop { background: #0009; }
 
 /* Shared LAN form controls. */
 .lan-discovery-row { grid-template-columns: minmax(0, 1fr) auto; }
+.pc-sense-form { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; }
+.pc-sense-form label { flex: 1 1 220px; min-width: 0; }
+.pc-sense-form select { width: 100%; min-width: 0; }
+.pc-sense-form .ui-status { flex-basis: 100%; }
 #lan-usb-setup { display: grid; gap: 16px; }
 #lan-receiver-readback { white-space: pre-line; line-height: 1.8; }
 #lan-settings-feedback { color: var(--green); }
