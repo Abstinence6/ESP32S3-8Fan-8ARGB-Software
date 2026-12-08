@@ -1179,49 +1179,6 @@ const groupLayoutLabels = ['Послідовно', 'Паралельно', 'Зс
   'Простір · діагональ ↙', 'Простір · радіальна хвиля', 'Простір · обертання', 'Простір · ромб', 'Простір · 2D сітка', 'Простір · спіраль',
   'Простір · хрест', 'Простір · хвиля з кута', 'Простір · шахове поле', 'Простір · орбіта', 'Простір · обертальна площина'];
 // Legacy case_layout.py GROUP_PRESETS: preserve wire layout and mode IDs.
-const groupPresets = [
-  ["Група · біг по кільцях", 8, 4],
-  ["Група · чергування кольорів", 9, 1],
-  ["Група · пульс від центру", 10, 2],
-  ["Група · комета по ланцюгу", 0, 5],
-  ["Група · хвиля зі зсувом фази", 2, 2],
-  ["Група · синхронне дихання", 1, 3],
-  ["Простір · горизонтальна веселка", 11, 7],
-  ["Простір · вертикальна хвиля", 12, 2],
-  ["Простір · діагональна комета ↘", 13, 5],
-  ["Простір · діагональний сканер ↙", 14, 6],
-  ["Простір · радіальна хвиля", 15, 2],
-  ["Простір · кільцева веселка", 16, 7],
-  ["Простір · обертальний промінь", 16, 4],
-  ["Простір · ромбова хвиля", 17, 2],
-  ["Простір · 2D плазма", 18, 8],
-  ["Простір · вертикальний дощ", 12, 11],
-  ["Група · хвиля по ланцюгу", 0, 2],
-  ["Група · подвійна комета", 0, 19],
-  ["Група · зустрічні промені", 0, 20],
-  ["Група · потяг імпульсів", 8, 21],
-  ["Група · кольорові смуги", 2, 22],
-  ["Група · театральний біг", 0, 23],
-  ["Група · плавне мерехтіння", 1, 24],
-  ["Група · світлячки", 0, 25],
-  ["Група · метеорний дощ", 0, 26],
-  ["Група · океан", 2, 27],
-  ["Група · неоновий шлейф", 8, 28],
-  ["Група · зміна кольору", 1, 29],
-  ["Група · інтерференція", 0, 30],
-  ["Простір · спіральна веселка", 19, 7],
-  ["Простір · спіральні комети", 19, 19],
-  ["Простір · неоновий хрест", 20, 28],
-  ["Простір · імпульси з кута", 21, 21],
-  ["Простір · шахові смуги", 22, 22],
-  ["Простір · орбітальний градієнт", 23, 1],
-  ["Простір · обертальні смуги", 24, 22],
-  ["Простір · обертальна хвиля", 24, 2],
-  ["Простір · вертикальні метеори", 12, 26],
-  ["Простір · зустрічні промені", 11, 20],
-  ["Простір · радіальна інтерференція", 15, 30],
-  ["Простір · світлячки на сітці", 18, 25],
-];
 const nativeModes = ['Gradient', 'Wave', 'Breathe', 'Chase', 'Comet', 'Scanner', 'Rainbow drift', 'Plasma', 'Fire', 'Sparkle', 'Rain', 'Gradient flow',
   'Ripple', 'Starfield', 'Color wipe', 'Lava', 'Aurora', 'Noise', 'Dual comet', 'Collision', 'Pulse train', 'Color bands', 'Theater chase', 'Twinkle fade',
   'Fireflies', 'Meteor shower', 'Ocean', 'Neon trail', 'Color shift', 'Interference'];
@@ -1304,8 +1261,6 @@ function renderCaseGroup() {
   byId('case-effect-panel').hidden = !!group;
   if (!group) return;
   byId('case-group-name').value = draft.group_names[caseGroup] || groupFallback(caseGroup);
-  const preset = groupPresets.findIndex(([, layout, mode]) => layout === group.layout && mode === group.mode);
-  byId('case-group-preset').value = preset < 0 ? '' : preset;
   byId('case-group-boot').checked = group.boot;
   for (const key of Object.keys(groupRanges)) byId(`case-group-${key}`).value = group[key];
   for (const key of ['primary', 'secondary']) byId(`case-group-${key}`).value = rgbHex(group[key]);
@@ -1375,12 +1330,6 @@ function bindCaseGroups() {
   });
   setOptions('case-group-layout', groupLayoutLabels.map((label, i) => [i, label]));
   setOptions('case-group-mode', nativeModes.map((label, i) => [i + 1, label]));
-  setOptions('case-group-preset', [['', 'Власні налаштування'], ...groupPresets.map(([label], i) => [i, label])]);
-  byId('case-group-preset').addEventListener('change', (event) => {
-    if (!event.target.value) return;
-    const [, layout, mode] = groupPresets[Number(event.target.value)];
-    editCase(() => Object.assign(draft.groups[caseGroup], {layout, mode}));
-  });
   byId('case-new-group').addEventListener('click', () => {
     const free = draft.groups.findIndex((_, i) => !visibleGroup(i));
     if (free >= 0) editCase(() => { caseGroup = free; draft.group_names[free] = groupFallback(free); caseGroupNote = ''; });
@@ -2268,8 +2217,7 @@ function restartCasePreview() {
   const visible = paneOpen('lighting-workspace', 'lighting-control') && !document.hidden;
   if (!visible) return;
   const group = draft.groups[caseGroup];
-  const enabled = byId('case-map-preview').checked;
-  const plans = enabled ? previewPlans(group) : new Map();
+  const plans = previewPlans(group);
   const active = [];
   for (const dots of document.querySelectorAll('.preview-leds')) {
     const ch = Number(dots.dataset.previewChannel);
@@ -2285,7 +2233,7 @@ function restartCasePreview() {
   }
   const sampled = active.some(({count}) => count > 32);
   const unknown = active.some(({ch}) => !stripPreviewReadback(ch));
-  setText('case-preview-note', !enabled ? 'Передперегляд вимкнено · стан LED не вимірюється.' : !active.length ?
+  setText('case-preview-note', !active.length ?
     'Немає доступної чернетки для передперегляду.' : `Локальний передперегляд · без запису в ESP32.${
       unknown ? ' Якщо кількість LED невідома, показано умовні точки.' : sampled ? ' До 32 зразків на зону.' : ''}`);
   const animated = !previewMotion.matches && active.some(({scene}) => scene.bright > 0 &&
@@ -2409,7 +2357,6 @@ function bindCaseEffects() {
     renderCaseReadback();
     restartCasePreview();
   });
-  byId('case-map-preview').addEventListener('change', restartCasePreview);
   byId('case-effect-form').querySelector('.case-scope').addEventListener('change', () => {
     renderCaseReadback();
     restartCasePreview();
@@ -2938,8 +2885,8 @@ function currentGpio() {
 }
 
 const gpioLabel = (pin) => pin == null || pin === -1 ? '—' : `GPIO ${pin}`;
-const gpioRoles = [['PWR_SW', 'Вихід'], ['PWR_LED', 'Вхід']];
-const gpioAssignments = (pins, key) => [...pins[key], ...(pins[`pc_${key}`] ?? [])];
+const gpioRoles = [['PWR_SW', 'Вихід'], ['PWR_LED', 'Вхід'], ['STATUS_LED', 'Індикація ESP32']];
+const gpioAssignments = (pins, key) => [...pins[key], ...(pins[`pc_${key}`] ?? []), ...(pins[`status_${key}`] ?? [])];
 const gpioMapDraft = (pins) => gpioAssignments(pins, 'configured').map((pin, index) => gpioPinDrafts.get(index) ?? pin);
 
 function renderGpio() {
@@ -2959,7 +2906,7 @@ function renderGpio() {
   let mapInvalid = false;
   for (const [index, row] of gpioRows.entries()) {
     if (row.role) {
-      if (!pins?.pc_configured) {
+      if (!pins?.pc_configured || (row.role === 'STATUS_LED' && !pins.status_configured)) {
         row.node.remove();
         continue;
       }
@@ -2973,12 +2920,13 @@ function renderGpio() {
     const dirtyCount = countDraft && countDraft.value !== String(observedCount);
     const countTargetChanged = dirtyCount && countDraft.gpio !== effective;
     const duplicate = pin >= 0 && draft.filter((value) => value === pin).length > 1;
-    const notAllowed = pin >= 0 && !pins.allowed.includes(pin);
+    const allowed = row.role === 'STATUS_LED' ? pins?.status_allowed : pins?.allowed;
+    const notAllowed = pin >= 0 && !allowed?.includes(pin);
     const owner = pin >= 0 ? active.indexOf(pin) : -1;
     const liveConflict = owner !== -1 && owner !== index && Math.max(index, owner) >= channelIds.length;
     mapInvalid ||= duplicate || notAllowed || liveConflict;
     if (row.readback !== pins) {
-      const options = pins ? [[-1, '—'], ...pins.allowed.map((value) => [value, String(value)])] : [['', '—']];
+      const options = pins ? [[-1, '—'], ...(allowed ?? []).map((value) => [value, String(value)])] : [['', '—']];
       if (notAllowed) options.push([pin, String(pin)]);
       row.pin.replaceChildren(...options.map(([value, label]) => new Option(label, value)));
       row.readback = pins;
@@ -3038,6 +2986,8 @@ function acceptGpio(data, port, action = 'read', payload = null, previous = null
     (['pc_configured', 'pc_effective', 'pwr_led_level'].every((key) => !Object.hasOwn(data, key)) ||
       tuple(data.pc_configured, 2, -1, 30) && tuple(data.pc_effective, 2, -1, 30) &&
       (data.pc_effective[1] === -1 ? data.pwr_led_level === null : [null, 0, 1].includes(data.pwr_led_level))) &&
+    ( ['status_configured', 'status_effective', 'status_allowed'].every((key) => !Object.hasOwn(data, key)) ||
+      tuple(data.status_configured, 1, -1, 30) && tuple(data.status_effective, 1, -1, 30) && Array.isArray(data.status_allowed)) &&
     (action !== 'map' || data.pending && same(gpioAssignments(data, 'configured'), payload.pins) &&
       same(gpioAssignments(data, 'effective'), gpioAssignments(previous, 'effective'))) &&
     (action !== 'count' || !data.pending && same(gpioAssignments(data, 'configured'), gpioAssignments(previous, 'configured')) &&
@@ -3218,7 +3168,6 @@ function renderSettings() {
     `облікові дані ${mqtt.auth ? 'задані' : 'не задані'}`,
     `виявлення HA ${mqtt.discovery ? 'увімкнено' : 'вимкнено'}`, mqtt.topic
   ].join(' · ') : readbackStatus('mqtt'));
-  renderLightingDiagnostics();
   renderDiagnosticConsole();
   drawSensorGraph();
 }

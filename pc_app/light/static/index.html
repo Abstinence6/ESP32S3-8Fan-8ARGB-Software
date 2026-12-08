@@ -219,7 +219,7 @@
     <div id="lighting-workspace">
     <section id="usb-lighting" aria-labelledby="lighting-title">
       <h2 class="workspace-title" id="lighting-title">Підсвітка</h2>
-      <nav class="workspace-tabs" aria-label="Робоча область підсвітки">
+      <nav class="workspace-tabs lighting-side-tabs" aria-label="Робоча область підсвітки">
         <button type="button" data-pane="lighting-control" aria-controls="lighting-control" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#icon-rgb"></use></svg>Керування</button>
         <button type="button" data-pane="lighting-network" aria-controls="lighting-network" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#icon-wifi"></use></svg>OpenRGB / мережа</button>
         <button type="button" data-pane="lighting-channels" aria-controls="lighting-channels" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#icon-layers"></use></svg>Канали ARGB</button>
@@ -239,7 +239,6 @@
             <section class="panel case-panel" aria-labelledby="case-title">
               <h3 id="case-title"><svg class="icon" aria-hidden="true"><use href="#icon-case"></use></svg><span id="case-title-label">Vinga Elegant · mATX</span></h3>
               <div class="case-actions case-map-toolbar">
-                <label class="preview-check"><input id="case-map-preview" type="checkbox" checked> Передперегляд ефекту</label>
                 <select id="case-view" aria-label="Проєкція корпусу">
                   <option value="side">Збоку</option><option value="iso">Ізометрія</option>
                   <option value="front">Спереду</option><option value="top">Зверху</option>
@@ -390,7 +389,6 @@
               <h3 id="case-group-title">Груповий світловий ефект</h3>
               <form class="case-form" id="case-group-form">
                 <label for="case-group-name">Назва групи</label><input id="case-group-name" maxlength="48" required>
-                <label for="case-group-preset">Шаблон групи</label><select id="case-group-preset"></select>
                 <label for="case-group-layout">Схема · LED</label><select id="case-group-layout"></select>
                 <label for="case-group-mode">Ефект групи</label><select id="case-group-mode"></select>
                 <div class="case-axes">
@@ -619,22 +617,6 @@
         <p class="case-help">Команди можуть змінювати налаштування або стан ПК. Перед кожним надсиланням потрібне підтвердження. Потрібна прошивка з підтримкою синхронізації консолі; команди не повторюються автоматично. Не вводьте секрети, якщо хтось бачить екран.</p>
         <pre id="console-output" role="status" aria-live="polite"></pre>
         <p id="diagnostic-result" role="status"></p>
-        <h3>Діагностика підсвітки</h3>
-        <p class="case-help">Лише зчитування через USB. Налаштування і підсвітка не змінюються.</p>
-        <p id="lighting-diagnostics-state" role="status"></p>
-        <div id="lighting-diagnostics-results" class="panel case-panel" hidden>
-          <h4>Вбудований LED</h4>
-          <p id="status-led-readback"></p>
-          <p id="status-led-evidence" class="case-help" hidden>Успішний TX означає, що драйвер повідомив про завершення передачі та звільнення ресурсів. Це не підтверджує, що світлодіод світився.</p>
-          <h4 id="argb-diagnostics-title">Виходи ARGB</h4>
-          <p id="argb-pin-readback"></p>
-          <p id="argb-count-readback"></p>
-          <table id="argb-diagnostics-table" class="settings-table" aria-labelledby="argb-diagnostics-title" hidden>
-            <thead><tr><th scope="col">Канал</th><th scope="col">Активний GPIO</th><th scope="col">Кількість LED</th></tr></thead>
-            <tbody id="argb-diagnostics-rows"></tbody>
-          </table>
-          <p class="case-help">Кількість LED повідомляє прошивка. Це не вимірювання підключених LED чи світіння стрічки.</p>
-        </div>
         <h3 id="diagnostic-journal-title">Журнал діагностики</h3>
         <p id="diagnostic-journal-empty" class="case-help">Подій ще немає.</p>
         <ol id="diagnostic-journal" aria-labelledby="diagnostic-journal-title" tabindex="0" hidden></ol>

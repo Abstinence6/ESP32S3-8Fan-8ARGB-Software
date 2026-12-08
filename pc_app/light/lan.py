@@ -381,7 +381,7 @@ class LightLan:
             return {'supported': False}
         offer, self._gpio_offer = self._gpio_offer, None
         try:
-            current = gpio.read_pins(wire, wire.capabilities.get('PC_GPIO') == '1')
+            current = gpio.read_pins(wire, wire.capabilities.get('PC_GPIO') == '1', wire.capabilities.get('STATUS_GPIO') == '1')
             counts = wire._led_counts()
             count = None
             if action == 'count':
@@ -389,7 +389,7 @@ class LightLan:
                         or time.monotonic() >= offer[3]):
                     raise RequestError('GPIO readback expired or changed; read the controller again.', 409)
                 counts = gpio.save_count(wire, current, value['channel'], value['count'])
-                if gpio.configuration(gpio.read_pins(wire, wire.capabilities.get('PC_GPIO') == '1')) != gpio.configuration(current):
+                if gpio.configuration(gpio.read_pins(wire, wire.capabilities.get('PC_GPIO') == '1', wire.capabilities.get('STATUS_GPIO') == '1')) != gpio.configuration(current):
                     raise RequestError('GPIO changed; the LED count could not be confirmed.', 409)
                 count = counts[value['channel'] - 1]
                 self._channels = wire._read_zones()

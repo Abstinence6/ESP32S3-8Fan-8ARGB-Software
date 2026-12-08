@@ -133,15 +133,15 @@ def _parse_led_counts(line):
 def _read_status_led(wire):
     line = wire._record("STATUSLED?", "STATUS_LED ")
     record = re.fullmatch(
-        r"STATUS_LED GPIO=8 TX=(WAIT|OK|ERROR|HALTED) ATTEMPTS=([0-9]{1,10}) "
+        r"STATUS_LED GPIO=(-1|0|1|2|3|8|18|19|20|21|22|23) TX=(WAIT|OK|ERROR|HALTED|DISABLED) ATTEMPTS=([0-9]{1,10}) "
         r"OK=([0-9]{1,10}) FAIL=([0-9]{1,10}) "
         r"LAST_FAIL_STAGE=(NONE|INIT|ENCODER|ENABLE|WRITE|WAIT|DISABLE|RELEASE|FREE_ENCODER) "
         r"LAST_FAIL_ERR=(-?[0-9]{1,10})", line)
     if record:
-        tx, attempts, ok, fail, stage, error = record.groups()
+        gpio, tx, attempts, ok, fail, stage, error = record.groups()
         attempts, ok, fail, error = map(int, (attempts, ok, fail, error))
         if max(attempts, ok, fail) <= 0xffffffff and -(1 << 31) <= error < (1 << 31):
-            return dict(gpio=8, tx=tx, attempts=attempts, ok=ok, fail=fail,
+            return dict(gpio=int(gpio), tx=tx, attempts=attempts, ok=ok, fail=fail,
                         last_fail_stage=stage, last_fail_err=error)
     raise OSError("Invalid STATUS_LED readback.")
 
@@ -986,7 +986,7 @@ class LightSerial:
                 caps = self._version()
                 if caps.get('TARGET') != 'ESP32C6_LIGHT' or caps.get('PC_PULSE') != '1':
                     raise RequestError('Controller firmware does not support PC power pulse.', 409)
-                pins = read_pins(self, True)
+                pins = read_pins(self, True, caps.get("STATUS_GPIO") == "1")
                 if pins['pending'] or pins.get('pc_effective', [-1])[0] < 0:
                     raise RequestError('Configure and activate the PC power GPIO first.', 409)
                 self._write('PC FORCE' if action == 'force' else 'PC PRESS')
@@ -1011,7 +1011,7 @@ class LightSerial:
                         raise RequestError("Firmware does not advertise C6 GPIO setup.", 409)
                     return {"supported": False}
                 identity = gpio_identity(caps)
-                current = read_pins(self, caps.get("PC_GPIO") == "1")
+                current = read_pins(self, caps.get("PC_GPIO") == "1", caps.get("STATUS_GPIO") == "1")
                 count = counts = None
                 if body is not None:
                     if identity is None or offer != (body["revision"], identity, configuration(current)):

@@ -337,3 +337,16 @@ dialog::backdrop { background: #0009; }
 @media (max-width: 1300px) { #channel-scroll-help { display: block; } }
 @media (max-width: 755px) { #gpio-scroll-help { display: block; } }
 @media (max-width: 35rem) { .angle-label { grid-column: 1 / -1; } #case-angle-slider { grid-column: 1 / 3; } }
+
+/* Lighting sub-navigation: left on desktop, stacked on narrow screens. */
+#usb-lighting { display: grid; grid-template-columns: minmax(150px, 185px) minmax(0, 1fr); gap: 12px; align-items: start; }
+#usb-lighting > .workspace-title { grid-column: 1 / -1; }
+#usb-lighting > .lighting-side-tabs { grid-column: 1; grid-row: 2; flex-direction: column; border-bottom: 0; padding-bottom: 0; }
+#usb-lighting > .lighting-side-tabs button { justify-content: flex-start; border-bottom: 0; border-left: 2px solid transparent; text-align: left; }
+#usb-lighting > .lighting-side-tabs button[aria-pressed='true'] { border-left-color: var(--accent); }
+#usb-lighting > :is(#lighting-control, #lighting-network, #lighting-channels) { grid-column: 2; grid-row: 2; min-width: 0; }
+@media (max-width: 755px) {
+  #usb-lighting { grid-template-columns: minmax(0, 1fr); }
+  #usb-lighting > .lighting-side-tabs { grid-column: 1; grid-row: auto; flex-direction: row; }
+  #usb-lighting > :is(#lighting-control, #lighting-network, #lighting-channels) { grid-column: 1; grid-row: auto; }
+}
