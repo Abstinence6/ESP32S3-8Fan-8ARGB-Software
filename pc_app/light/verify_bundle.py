@@ -217,7 +217,10 @@ def smoke_restart(executable: Path, replacement: Path | None = None) -> None:
 
         def launch(path, *args):
             env = {**os.environ, 'LOCALAPPDATA': str(profile), 'PYINSTALLER_RESET_ENVIRONMENT': '1'}
-            process = subprocess.Popen([str(path), *args], cwd=root, env=env)
+            # A one-file child can briefly retain its working-directory handle
+            # after termination on Windows. Keep cwd outside the scratch tree
+            # being deleted; the executable and all update stages remain inside it.
+            process = subprocess.Popen([str(path), *args], cwd=root.parent, env=env)
             processes.append(process)
             return process
 
