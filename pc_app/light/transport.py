@@ -139,9 +139,10 @@ def _read_status_led(wire):
         r"LAST_FAIL_ERR=(-?[0-9]{1,10})", line)
     if record:
         gpio, tx, attempts, ok, fail, stage, error = record.groups()
-        attempts, ok, fail, error = map(int, (attempts, ok, fail, error))
-        if max(attempts, ok, fail) <= 0xffffffff and -(1 << 31) <= error < (1 << 31):
-            return dict(gpio=int(gpio), tx=tx, attempts=attempts, ok=ok, fail=fail,
+        gpio, attempts, ok, fail, error = map(int, (gpio, attempts, ok, fail, error))
+        if ((gpio == -1) == (tx == "DISABLED")
+                and max(attempts, ok, fail) <= 0xffffffff and -(1 << 31) <= error < (1 << 31)):
+            return dict(gpio=gpio, tx=tx, attempts=attempts, ok=ok, fail=fail,
                         last_fail_stage=stage, last_fail_err=error)
     raise OSError("Invalid STATUS_LED readback.")
 

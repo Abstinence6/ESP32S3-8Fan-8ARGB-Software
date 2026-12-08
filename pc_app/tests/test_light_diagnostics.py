@@ -110,9 +110,20 @@ class DiagnosticsHttpTest(unittest.TestCase):
                 self.assertEqual(data['status_led'], dict(state='readback', gpio=8, tx=tx, attempts=attempts,
                                                          ok=ok, fail=fail, last_fail_stage=stage, last_fail_err=error))
 
+    def test_configurable_status_gpio_and_disabled_output_readback(self):
+        for pin, tx in ((0, 'OK'), (23, 'OK'), (-1, 'DISABLED')):
+            with self.subTest(pin=pin):
+                self.wire.replies[b'STATUSLED?\n'] = (f'STATUS_LED GPIO={pin} TX={tx} ATTEMPTS=0 OK=0 '
+                    'FAIL=0 LAST_FAIL_STAGE=NONE LAST_FAIL_ERR=0\n').encode('ascii')
+                status, data = self.request()
+                self.assertEqual(status, 200, data)
+                self.assertEqual((data['status_led']['gpio'], data['status_led']['tx']), (pin, tx))
+
     def test_missing_terminator_or_malformed_reply_publishes_no_evidence_and_closes(self):
         valid = self.wire.replies[b'STATUSLED?\n']
         for reply in (valid.rstrip(), valid.replace(b'TX=OK', b'TX=UNKNOWN'),
+                      valid.replace(b'GPIO=8', b'GPIO=12'), valid.replace(b'GPIO=8', b'GPIO=-1'),
+                      valid.replace(b'TX=OK', b'TX=DISABLED'),
                       valid.replace(b'FAIL=1', b'FAIL=4294967296')):
             with self.subTest(reply=reply):
                 self.wire.replies[b'STATUSLED?\n'] = reply
@@ -203,7 +214,7 @@ class DiagnosticsHttpTest(unittest.TestCase):
             page.goto(self.server.origin)
             page.locator('[data-workspace="controller-workspace"]').click()
             page.locator('[data-controller="settings-console"]').click()
-            expect(page.locator('#lighting-diagnostics-results')).to_be_visible()
+            expect(page.locator('#lighting-diagnostics-results')).to_have_count(0)
             expect(page.locator('#diagnostic-journal')).to_contain_text('USB підключено')
             with page.expect_request('**/api/diagnostics/console') as request:
                 page.locator('#diagnostic-led_counts').click()

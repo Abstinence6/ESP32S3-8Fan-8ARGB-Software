@@ -2,7 +2,7 @@ name: FanARGB Light Windows release assets
 
 on:
   push:
-    branches: [light, 'chatgpt/light-status-autosave']
+    branches: [light]
   workflow_dispatch:
     inputs:
       version:
@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   release-assets:
-    if: github.repository == 'Abstinence6/ESP32S3-8Fan-8ARGB-Software' && (github.ref == 'refs/heads/light' || github.ref == 'refs/heads/chatgpt/light-status-autosave')
+    if: github.repository == 'Abstinence6/ESP32S3-8Fan-8ARGB-Software' && github.ref == 'refs/heads/light'
     # The pinned NWinfo source requires the Visual Studio C++ v145 toolset.
     runs-on: windows-2025-vs2026
     steps:

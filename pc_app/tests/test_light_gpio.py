@@ -21,6 +21,9 @@ class PinWire(ControllerWire):
         self.pc_roles = False
         self.pc_configured = self.pc_effective = [-1, -1]
         self.pwr_led_level = 'NA'
+        self.status_roles = False
+        self.status_configured = self.status_effective = [8]
+        self.status_allowed = '0,1,2,3,8,18,19,20,21,22,23'
 
     def write(self, payload):
         command = payload.decode('ascii').strip()
@@ -29,21 +32,31 @@ class PinWire(ControllerWire):
             reply = f'FW VERSION=13 TARGET={self.target} PINCFG=1 USB=CDC USB_MAC={self.mac}'
             if self.pc_roles:
                 reply += ' PC_GPIO=1'
-        elif command == 'PINCFG?' or (command == 'PINCFG FULL?' and self.pc_roles):
-            full = command == 'PINCFG FULL?'
-            pending = self.configured != self.effective or (full and self.pc_configured != self.pc_effective)
-            reply = (f'PINCFG STATE={"VALID" if self.saved else "EMPTY"} '
+            if self.status_roles:
+                reply += ' STATUS_GPIO=1 STATUS_LED=1'
+        elif (command == 'PINCFG?' or (command == 'PINCFG FULL?' and self.pc_roles)
+              or (command == 'PINCFG ALL?' and self.status_roles)):
+            full, status = command != 'PINCFG?', command == 'PINCFG ALL?'
+            pending = (self.configured != self.effective or (full and self.pc_configured != self.pc_effective)
+                       or (status and self.status_configured != self.status_effective))
+            valid = self.saved or (status and self.status_configured != [-1])
+            reply = (f'PINCFG STATE={"VALID" if valid else "EMPTY"} '
                      f'PENDING={int(pending)} ALLOWED={self.allowed} '
                      f'CONFIGURED={pins(self.configured)} EFFECTIVE={pins(self.effective)}')
             if full:
                 reply += (f' PC_CONFIGURED={pins(self.pc_configured)} PC_EFFECTIVE={pins(self.pc_effective)}'
                           f' PWR_LED_LEVEL={self.pwr_led_level}')
-        elif command.startswith(('PINCFG SET ', 'PINCFG SETROLES ')):
+            if status:
+                reply += (f' STATUS_CONFIGURED={pins(self.status_configured)}'
+                          f' STATUS_EFFECTIVE={pins(self.status_effective)} STATUS_ALLOWED={self.status_allowed}')
+        elif command.startswith(('PINCFG SET ', 'PINCFG SETROLES ', 'PINCFG SETALL ')):
             if not self.false_ack and not self.busy:
                 values = list(map(int, command.split()[2:]))
                 self.configured = values[:8]
-                if len(values) == 10:
-                    self.pc_configured = values[8:]
+                if len(values) >= 10:
+                    self.pc_configured = values[8:10]
+                if len(values) == 11:
+                    self.status_configured = values[10:]
                 self.saved = True
             reply = 'ERR PINCFG OTA busy' if self.busy else 'OK PINCFG_SAVED'
         elif command == 'PINCFG REBOOT':
@@ -164,6 +177,113 @@ class LightGpioTest(unittest.TestCase):
         self.wire.pc_configured = self.wire.pc_effective = [0, -1]
         self.assertEqual(self.api()[0], 503)
         self.assertFalse(any(command.startswith('PINCFG SET') for command in self.wire.commands))
+
+    def test_status_gpio_default_custom_pin_and_reboot_verification(self):
+        self.wire.pc_roles = self.wire.status_roles = True
+        status, original = self.api()
+        self.assertEqual(status, 200)
+        self.assertEqual((original['state'], original['status_configured'], original['status_effective']),
+                         ('VALID', [8], [8]))
+        self.assertIn(8, original['status_allowed'])
+        self.assertNotIn(8, original['allowed'])
+        self.assertIn('PINCFG ALL?', self.wire.commands)
+        status, saved = self.api('/api/gpio/map', dict(
+            revision=original['revision'], pins=[-1] * 10 + [0], confirm=True))
+        self.assertEqual(status, 200, saved)
+        self.assertEqual((saved['status_configured'], saved['status_effective'], saved['pending']), ([0], [8], True))
+        self.assertIn('PINCFG SETALL -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 0', self.wire.commands)
+        self.assertEqual(self.api('/api/gpio/reboot', dict(revision=saved['revision'], confirm=True))[0], 200)
+        self.assertEqual(self.api('/api/connect', {'port': 'COM7'})[0], 200)
+        self.assertEqual(self.api()[1]['verification'], 'unconfirmed')
+        self.api('/api/disconnect', {})
+        self.wire.status_effective = [0]
+        self.assertEqual(self.api('/api/connect', {'port': 'COM7'})[0], 200)
+        self.assertEqual(self.api()[1]['verification'], 'applied')
+
+    def test_argb_only_and_ten_role_saves_preserve_status_gpio(self):
+        self.wire.pc_roles = self.wire.status_roles = self.wire.saved = True
+        self.wire.pc_configured = self.wire.pc_effective = [18, 23]
+        self.wire.status_configured = self.wire.status_effective = [8]
+        status, saved = self.save(self.api()[1]['revision'])
+        self.assertEqual(status, 200, saved)
+        self.assertEqual(saved['pc_configured'], [18, 23])
+        self.assertEqual(saved['status_configured'], [8])
+        self.assertIn('PINCFG SETALL 0 -1 -1 -1 -1 -1 -1 -1 18 23 8', self.wire.commands)
+        self.wire.effective = self.wire.configured.copy()
+        status, saved = self.api('/api/gpio/map', dict(
+            revision=self.api()[1]['revision'], pins=[1] + [-1] * 7 + [18, 23], confirm=True))
+        self.assertEqual(status, 200, saved)
+        self.assertEqual(saved['status_configured'], [8])
+        self.assertIn('PINCFG SETALL 1 -1 -1 -1 -1 -1 -1 -1 18 23 8', self.wire.commands)
+
+    def test_status_gpio_rejects_collisions_and_requires_reboot_before_role_transfer(self):
+        self.wire.pc_roles = self.wire.status_roles = self.wire.saved = True
+        self.wire.status_configured = self.wire.status_effective = [23]
+        for rejected in ([8] + [-1] * 9 + [23], [-1] * 10 + [12],
+                         [0] + [-1] * 9 + [0], [-1] * 8 + [18, -1, 18],
+                         [23] + [-1] * 10, [-1] * 8 + [23, -1, -1]):
+            with self.subTest(pins=rejected):
+                status, _ = self.api('/api/gpio/map', dict(
+                    revision=self.api()[1]['revision'], pins=rejected, confirm=True))
+                self.assertEqual(status, 409)
+        self.assertFalse(any(command.startswith('PINCFG SET') for command in self.wire.commands))
+        status, disabled = self.api('/api/gpio/map', dict(
+            revision=self.api()[1]['revision'], pins=[-1] * 11, confirm=True))
+        self.assertEqual(status, 200, disabled)
+        self.assertEqual((disabled['status_configured'], disabled['status_effective']), ([-1], [23]))
+        self.assertEqual(self.api('/api/gpio/map', dict(
+            revision=disabled['revision'], pins=[23] + [-1] * 10, confirm=True))[0], 409)
+        self.assertEqual(self.api('/api/gpio/reboot', dict(
+            revision=self.api()[1]['revision'], confirm=True))[0], 200)
+        self.wire.status_effective = [-1]
+        self.assertEqual(self.api('/api/connect', {'port': 'COM7'})[0], 200)
+        status, saved = self.save(self.api()[1]['revision'], pin=23)
+        self.assertEqual(status, 200, saved)
+        self.assertEqual((saved['configured'][0], saved['status_configured']), (23, [-1]))
+
+    def test_status_gpio_save_requires_matching_readback_and_current_revision(self):
+        self.wire.pc_roles = self.wire.status_roles = self.wire.saved = True
+        original = self.api()[1]
+        self.wire.status_configured = self.wire.status_effective = [23]
+        self.assertEqual(self.api('/api/gpio/map', dict(
+            revision=original['revision'], pins=[-1] * 11, confirm=True))[0], 409)
+        self.assertFalse(any(command.startswith('PINCFG SET') for command in self.wire.commands))
+        self.wire.false_ack = True
+        status, result = self.api('/api/gpio/map', dict(
+            revision=self.api()[1]['revision'], pins=[-1] * 11, confirm=True))
+        self.assertEqual(status, 409, result)
+        self.assertIn('did not confirm', result['error'])
+
+    def test_status_gpio_malformed_and_colliding_readback_closes_connection(self):
+        self.wire.pc_roles = self.wire.status_roles = self.wire.saved = True
+        cases = (
+            {'status_allowed': '0,8,12'}, {'status_allowed': '0,8,8'},
+            {'status_configured': [12]}, {'status_effective': [12]},
+            {'status_configured': [8, 23]}, {'status_effective': []},
+            {'configured': [0] + [-1] * 7, 'status_configured': [0]},
+            {'pc_effective': [18, -1], 'status_effective': [18]},
+        )
+        for changes in cases:
+            with self.subTest(changes=changes):
+                original = {key: getattr(self.wire, key) for key in changes}
+                for key, value in changes.items():
+                    setattr(self.wire, key, value)
+                self.assertEqual(self.api()[0], 503)
+                self.assertFalse(self.api('/api/state')[1]['connected'])
+                for key, value in original.items():
+                    setattr(self.wire, key, value)
+                self.assertEqual(self.api('/api/connect', {'port': 'COM7'})[0], 200)
+        self.assertFalse(any(command.startswith('PINCFG SET') for command in self.wire.commands))
+
+    def test_old_firmware_rejects_status_role_writes_without_sending_new_commands(self):
+        for pc_roles in (False, True):
+            with self.subTest(pc_roles=pc_roles):
+                self.wire.pc_roles = pc_roles
+                status, _ = self.api('/api/gpio/map', dict(
+                    revision=self.api()[1]['revision'], pins=[-1] * 10 + [8], confirm=True))
+                self.assertEqual(status, 409)
+        self.assertFalse(any(command.startswith('PINCFG SET') for command in self.wire.commands))
+        self.assertNotIn('PINCFG ALL?', self.wire.commands)
 
     def test_stale_and_invalid_selections_do_not_write(self):
         self.wire.target = 'ESP32C3_LIGHT'

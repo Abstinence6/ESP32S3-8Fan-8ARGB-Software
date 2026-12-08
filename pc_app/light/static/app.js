@@ -26,7 +26,6 @@ const gpioRows = [];
 const gpioPinDrafts = new Map();
 const gpioCountDrafts = new Map();
 let lightingDiagnostics = null;
-let renderedLightingDiagnostics = null;
 let diagnosticResult = null;
 let renderedDiagnosticJournal = '';
 let lastDeviceSession = null;
@@ -3058,50 +3057,6 @@ function renderWifi() {
   if (!settingPassword) byId('wifi-password').value = '';
   byId('wifi-off').disabled = busy || !wifi?.enabled;
   byId('wifi-form').querySelector('button[type="submit"]').disabled = busy;
-}
-
-function renderLightingDiagnostics() {
-  const result = usbSession() ? lightingDiagnostics : null;
-  const data = result?.data ?? null;
-  setText('lighting-diagnostics-state', data ? `Зчитано через USB о ${result.time} · VERSION?: ${data.version}` : readbackStatus('diagnostics'));
-  if (renderedLightingDiagnostics === data) return;
-  renderedLightingDiagnostics = data;
-  byId('lighting-diagnostics-results').hidden = !data;
-  if (!data) {
-    for (const id of ['status-led-readback', 'argb-pin-readback', 'argb-count-readback']) setText(id, '');
-    byId('argb-diagnostics-rows').replaceChildren();
-    return;
-  }
-
-  const {status_led: led, pincfg: pins, argb} = data;
-  const txLabel = {WAIT: 'очікування першої передачі', OK: 'успіх драйвера', ERROR: 'помилка драйвера', HALTED: 'передачі зупинено'};
-  setText('status-led-readback', led.state === 'readback' ? [
-    `GPIO ${led.gpio} · TX=${led.tx} (${txLabel[led.tx]}).`,
-    `Спроби: ${led.attempts} · успішні: ${led.ok} · невдалі: ${led.fail}.`,
-    `Остання помилка: ${led.last_fail_stage} · ${led.last_fail_err}.`,
-  ].join(' ') : led.state === 'unsupported' ? 'Не підтримується цією прошивкою: STATUS_LED=1 не заявлено.' :
-    'Контролер відхилив STATUSLED?; стан невідомий.');
-  byId('status-led-evidence').hidden = led.state !== 'readback';
-
-  const effective = pins.state === 'readback' ? pins.effective : null;
-  const counts = argb.state === 'readback' ? argb.counts : null;
-  setText('argb-pin-readback', effective ? `PINCFG? · стан збереження: ${pins.storage_state}${pins.pending ?
-    ' · збережені зміни ще не застосовано' : ''}.` : pins.state === 'unsupported' ?
-    'Читання активних GPIO не підтримується: PINCFG=1 не заявлено.' : 'Контролер відхилив PINCFG?; активні GPIO невідомі.');
-  setText('argb-count-readback', counts ? 'Кількість LED зчитано з контролера (LEDCOUNTS).' :
-    'Контролер відхилив LEDS; кількість LED невідома.');
-  byId('argb-diagnostics-table').hidden = !effective && !counts;
-  byId('argb-diagnostics-rows').replaceChildren(...(!effective && !counts ? [] : channelIds.map((channel, index) => {
-    const row = document.createElement('tr');
-    const label = document.createElement('th');
-    label.scope = 'row';
-    label.textContent = String(channel);
-    row.append(label);
-    const gpio = effective?.[index];
-    row.insertCell().textContent = gpio === undefined ? unknown : gpio === -1 ? 'Не призначено' : `GPIO ${gpio}`;
-    row.insertCell().textContent = counts?.[index] ?? unknown;
-    return row;
-  })));
 }
 
 const diagnosticOperations = ['version', 'led_counts'];
