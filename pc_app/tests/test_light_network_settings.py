@@ -109,10 +109,16 @@ class NetworkTest(unittest.TestCase):
 
     def post(self, path, body=None, *, origin=None, session=None):
         with closing(http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=2)) as client:
-            client.request('POST', '/api/' + path, json.dumps({} if body is None else body), headers={
-                'Content-Type': 'application/json', 'Origin': self.server.origin if origin is None else origin,
-                **({'X-Light-USB-Session': session} if session else {}),
-            })
+            # Send this small fixture request as one frame: a stale-session header
+            # is rejected before reading JSON, and a later body send can otherwise
+            # race the Windows socket close instead of exposing the HTTP response.
+            chunks = []
+            with patch.object(client, 'send', side_effect=chunks.append):
+                client.request('POST', '/api/' + path, json.dumps({} if body is None else body), headers={
+                    'Content-Type': 'application/json', 'Origin': self.server.origin if origin is None else origin,
+                    **({'X-Light-USB-Session': session} if session else {}),
+                })
+            client.send(b''.join(chunks))
             response = client.getresponse()
             self.assertEqual(response.getheader('Cache-Control'), 'no-store')
             return response.status, json.loads(response.read())

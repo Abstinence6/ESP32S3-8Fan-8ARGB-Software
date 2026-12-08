@@ -609,9 +609,33 @@ class FirmwareHttpTest(unittest.TestCase):
                 raise TimeoutError
 
         self.flash.side_effect = pause_flash
+        initial_session = self.server.controller.state()['session']
         with sync_playwright() as playwright, playwright.chromium.launch() as browser:
             page = browser.new_page(viewport={'width': 360, 'height': 780})
             errors, posts = [], []
+
+            def update_posts(allowed_sessions):
+                # Only these exact, session-bound hydration reads may interleave
+                # with the update flow. A lighting write must never be filtered.
+                read_payloads = {
+                    self.server.origin + '/api/lighting': {'action': 'channel_get', 'value': {'channel': 1}},
+                    self.server.origin + '/api/receivers/read': {},
+                }
+                result, seen_reads, update_sent = [], set(), False
+                for request in tuple(posts):
+                    if request.url in read_payloads:
+                        self.assertEqual(request.post_data_json, read_payloads[request.url])
+                        session = request.all_headers().get('x-light-usb-session')
+                        self.assertIn(session, allowed_sessions)
+                        self.assertNotIn((request.url, session), seen_reads)
+                        seen_reads.add((request.url, session))
+                        self.assertFalse(update_sent and session == initial_session,
+                                         'No automatic read may use the loaned update session.')
+                    else:
+                        result.append(request)
+                        update_sent |= request.url == self.server.origin + '/api/firmware/usb'
+                return result
+
             page.on('pageerror', lambda error: errors.append(str(error)))
             page.on('request', lambda req: posts.append(req) if req.method == 'POST' else None)
             response = page.goto(self.server.origin)
@@ -644,7 +668,8 @@ class FirmwareHttpTest(unittest.TestCase):
                 expect(page.locator('#firmware-progress')).to_have_text('Запис прошивки…', timeout=5500)
                 expect(update).to_be_disabled()
                 page.get_by_role('button', name='Wi-Fi / LAN', exact=True).click()
-                self.assertEqual([r.url for r in posts], [self.server.origin + path for path in paths_before_reconnect])
+                self.assertEqual([r.url for r in update_posts({initial_session})],
+                                 [self.server.origin + path for path in paths_before_reconnect])
                 with page.expect_response('**/api/wifi/read'):
                     release.set()
             finally:
@@ -652,11 +677,17 @@ class FirmwareHttpTest(unittest.TestCase):
             page.get_by_role('button', name='Прошивка', exact=True).click()
             expect(page.locator('#firmware-progress')).to_have_text('Оновлено · версія 14', timeout=5500)
             self.assertEqual(errors, [])
-            self.assertEqual([r.url for r in posts], [self.server.origin + path for path in
+            current_session = self.server.controller.state()['session']
+            update_requests = update_posts({initial_session, current_session})
+            self.assertEqual([r.url for r in update_requests], [self.server.origin + path for path in
                              [*paths_before_reconnect, '/api/wifi/read']])
-            self.assertEqual(posts[0].post_data_json['session'], posts[1].post_data_json['session'])
-            self.assertNotEqual(posts[0].post_data_json['session'], posts[-1].post_data_json['session'])
-            update_headers = posts[-2].all_headers()
+            self.assertEqual(update_requests[0].post_data_json['session'], initial_session)
+            self.assertEqual(update_requests[1].post_data_json['session'], initial_session)
+            self.assertEqual(update_requests[-1].post_data_json['session'], current_session)
+            self.assertNotEqual(initial_session, current_session)
+            update_headers = update_requests[-2].all_headers()
             self.assertEqual(update_headers['origin'], self.server.origin)
             self.assertEqual(update_headers['x-light-image-sha256'], self.headers['X-Light-Image-SHA256'])
+            self.flash.assert_called_once()
+            self.send_ota.assert_not_called()
             self.assertEqual(self.flash.call_args.args[2].data, self.raw)
