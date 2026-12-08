@@ -61,6 +61,8 @@ GET returns `{ "supported": true, "writable": true, "revision": "<64 lowercase h
 
 POST accepts `{ "revision": "<revision from GET>", "layout": {…editable subset…} }` (up to 16 KiB). Only supplied fields are edited. In `geometry`, supply any of `dimensions`, `fans`, `strips`; fan records use `plane`, `xyz`, `rotation`, and may echo unchanged `airflow`. Draft `groups` are metadata only; this does not start an effect. Light merges against a fresh full snapshot, preserves unrelated metadata (including cooling and unknown fields), honors the firmware's console/web compare-and-swap protocol, and returns the same shape as GET only after exact byte readback. Reload after a conflict; no automatic retry or overwrite. Position and physical geometry edits are independent; submit both when both are intended to change.
 
+The browser's 3D editor also stores optional `geometry.components` offsets and per-fan `led_counts: {ring, hub}` locally. These are visual metadata and are excluded from `/api/layout` writes. The fan count sum uses the existing `channel_set` action with `count` only (1–170), leaving any unrelated brightness/reversal draft intact. Restoring an ESP layout preserves these local visual fields. No firmware schema change is required.
+
 Legacy draft group: `{channels:[1,2],layout:0,gap:0,reverse:0,mode:2,speed:3,bright:64,direction:0,fade:1200,primary:[20,160,255],secondary:[255,50,140],boot:false}`. `channels` is ordered, unique, 1–8; it can be empty for a draft. `reverse` is a channel-bit mask limited to members. Layout 0–24 (spatial from 11), mode 1–30, speed 1–10, gap 0–64, brightness 0–255, direction 0/1, fade 0–10000 ms; firmware may advertise lower maxima.
 
 ## PC power pulse: `POST /api/pc-power`

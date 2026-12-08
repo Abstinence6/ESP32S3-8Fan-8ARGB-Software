@@ -338,11 +338,13 @@ class AutoConnectTest(unittest.TestCase):
             page.goto(server.origin)
             preference = page.get_by_role("checkbox", name="Автопідключення USB")
             expect(preference).to_be_checked()
-            expect(page.locator("#connection-note")).to_have_text("Порт: COM12")
-            expect(page.locator("#settings-wifi-state")).to_contain_text("192.0.2.10")
+            expect(page.locator("#connection-note")).to_have_text("COM12 · USB")
+            expect(page.locator("#settings-wifi-state")).to_have_text("Підключено")
+            self.assertIn("192.0.2.10", page.locator("#settings-wifi-state").get_attribute("title"))
             self.assertEqual(self.wire.commands[:4], ["PING", "ARGBSTATE?", "LEDS", "ARGBSTATE?"])
             expect(page.locator('#controller-summary')).to_contain_text('Прошивка: 13')
-            self.assertEqual([cmd for cmd in self.wire.commands if cmd not in {"ARGBSTATE?", "VERSION?"}],
+            self.assertEqual([cmd for cmd in self.wire.commands if cmd not in
+                              {"ARGBSTATE?", "VERSION?", "STRIPCFG? 1", "ARGBSTATUS"}],
                              ["PING", "LEDS", "WIFI CONFIG?"])
             with page.expect_request("**/api/auto-connect") as request:
                 preference.uncheck()

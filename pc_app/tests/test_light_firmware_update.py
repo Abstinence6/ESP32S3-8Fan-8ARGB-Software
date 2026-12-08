@@ -576,8 +576,9 @@ class FirmwareHttpTest(unittest.TestCase):
             page.goto(self.server.origin)
             page.get_by_role('button', name='Налаштування', exact=True).click()
             page.get_by_role('button', name='Прошивка', exact=True).click()
-            page.get_by_text('Розширене обслуговування', exact=False).click()
-            expect(page.locator('#firmware-inspection')).to_contain_text('COM7')
+            page.get_by_text('Встановлення з файла', exact=True).click()
+            expect(page.locator('#firmware-inspection')).to_have_text('Сумісність підтверджено')
+            self.assertIn('COM7', page.locator('#firmware-inspection').get_attribute('title'))
             page.locator('#firmware-file').set_input_files({'name': 'fixture.bin', 'mimeType': 'application/octet-stream',
                                                            'buffer': self.raw})
             page.locator('#firmware-sha').fill(self.headers['X-Light-Image-SHA256'])
@@ -588,7 +589,7 @@ class FirmwareHttpTest(unittest.TestCase):
             expect(ota).to_be_enabled()
             self.send_ota.assert_not_called()
             ota.click()
-            expect(page.locator('#firmware-progress')).to_contain_text('Версію 14 підтверджено', timeout=5500)
+            expect(page.locator('#firmware-progress')).to_have_text('Оновлено · версія 14', timeout=5500)
             self.assertIn(self.server.origin + '/api/firmware/ota/local', requests)
             self.assertTrue(all(url.startswith(self.server.origin + '/') for url in requests))
             self.send_ota.assert_called_once()
@@ -616,16 +617,17 @@ class FirmwareHttpTest(unittest.TestCase):
             response = page.goto(self.server.origin)
             self.assertIn("default-src 'self'", response.headers['content-security-policy'])
             expect(page.locator('#settings-wifi-state')).to_contain_text('Не вдалося оновити стан Wi-Fi')
+            page.get_by_role('button', name='Налаштування', exact=True).click()
             with page.expect_response('**/api/wifi/read'):
-                page.get_by_role('button', name='Налаштування', exact=True).click()
+                page.get_by_role('button', name='Wi-Fi / LAN', exact=True).click()
             page.get_by_role('button', name='Прошивка', exact=True).click()
 
             update = page.locator('#firmware-write')
             expect(update).to_be_hidden()
             expect(update).to_be_disabled()
-            page.get_by_text('Розширене обслуговування', exact=False).click()
-            expect(page.locator('#firmware-inspection')).to_contain_text('COM7')
-            expect(page.locator('#firmware-inspection')).to_contain_text('COM7')
+            page.get_by_text('Встановлення з файла', exact=True).click()
+            expect(page.locator('#firmware-inspection')).to_have_text('Сумісність підтверджено')
+            self.assertIn('COM7', page.locator('#firmware-inspection').get_attribute('title'))
             page.locator('#firmware-file').set_input_files({'name': 'fixture.bin', 'mimeType': 'application/octet-stream',
                                                            'buffer': self.raw})
             page.locator('#firmware-sha').fill(self.headers['X-Light-Image-SHA256'])
@@ -637,16 +639,16 @@ class FirmwareHttpTest(unittest.TestCase):
             try:
                 update.click()
                 self.assertTrue(entered.wait(2))
-                expect(page.locator('#firmware-progress')).to_contain_text('Запис застосунку', timeout=5500)
+                expect(page.locator('#firmware-progress')).to_have_text('Запис прошивки…', timeout=5500)
                 expect(update).to_be_disabled()
-                page.get_by_role('button', name='Wi-Fi', exact=True).click()
+                page.get_by_role('button', name='Wi-Fi / LAN', exact=True).click()
                 self.assertEqual([r.url for r in posts], [self.server.origin + path for path in paths_before_reconnect])
                 with page.expect_response('**/api/wifi/read'):
                     release.set()
             finally:
                 release.set()
             page.get_by_role('button', name='Прошивка', exact=True).click()
-            expect(page.locator('#firmware-progress')).to_contain_text('Версію 14 підтверджено', timeout=5500)
+            expect(page.locator('#firmware-progress')).to_have_text('Оновлено · версія 14', timeout=5500)
             self.assertEqual(errors, [])
             self.assertEqual([r.url for r in posts], [self.server.origin + path for path in
                              [*paths_before_reconnect, '/api/wifi/read']])

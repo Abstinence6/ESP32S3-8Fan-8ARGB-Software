@@ -253,7 +253,7 @@ class NativeProfileTest(unittest.TestCase):
                 response = page.goto(server.origin)
                 assert response is not None
                 self.assertIn("default-src 'self'", response.headers['content-security-policy'])
-                expect(page.locator('#controller-summary')).to_contain_text('випуск OTA: 11')
+                expect(page.locator('#controller-summary')).to_contain_text('OTA: 11')
                 page.locator('#argb-profile-select').select_option('action:manage')
                 dialog = page.locator('#argb-profile-dialog')
                 before = len(commands)
@@ -271,7 +271,7 @@ class NativeProfileTest(unittest.TestCase):
                     dialog.get_by_role('button', name='Застосувати', exact=True).click()
                 self.assertEqual(reply.value.request.all_headers()['x-light-usb-session'], session)
                 self.assertEqual(reply.value.json(), {'verified': [1, 2]})
-                expect(page.locator('#argb-profile-status')).to_contain_text('підтверджено зчитуванням ESP32')
+                expect(page.locator('#argb-profile-status')).to_contain_text('Застосовано')
                 browser.close()
             finally:
                 server.shutdown()
@@ -283,7 +283,7 @@ class NativeProfileTest(unittest.TestCase):
             self.assertIn('FX SET 1 30 1 2 3 4 5 6 6 81 1', affected)
             self.assertIn('FXGROUP SET 3 24 0 0 0 30 20 160 255 255 50 140 3 64 0 2 2 1 ', affected[4])
             self.assertEqual([line for line in commands[before:] if line.split()[0] not in
-                              {'VERSION?', 'ARGBSTATE?', 'OTA?', 'FX?', 'FXGROUP?', 'WIFI?', 'LEDS'}], affected[4:6])
+                              {'VERSION?', 'ARGBSTATE?', 'OTA?', 'FX?', 'FXGROUP?', 'WIFI?', 'LEDS', 'STRIPCFG?'}], affected[4:6])
             scene = controller.argb_profile(session, [1, 2], 3)
             self.assertEqual(scene['groups'][0]['positions'], pos)
             self.assertEqual(scene['groups'][0]['active'], 2)

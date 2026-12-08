@@ -6,6 +6,8 @@
   <meta name="theme-color" content="#101318">
   <title>Light — ARGB і датчики</title>
   <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/case-3d.css">
+  <script src="/case-3d.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -143,53 +145,30 @@
       <section class="side-profiles" aria-labelledby="argb-profiles-title">
         <h2 id="argb-profiles-title" class="nav-label">Профілі</h2>
         <label for="argb-profile-select"><svg class="icon" aria-hidden="true"><use href="#icon-rgb"></use></svg> Підсвітка</label>
-        <select id="argb-profile-select" aria-label="Профіль підсвітки" aria-describedby="argb-profile-note" disabled>
+        <select id="argb-profile-select" aria-label="Профіль підсвітки" disabled>
           <option value="">Власні налаштування</option>
         </select>
-        <small id="argb-profile-note">Для видимих доступних каналів ARGB.</small>
         <small id="argb-profile-status" role="status" hidden></small>
       </section>
       <section class="connection" aria-labelledby="connection-title">
         <div class="connection-heading">
-          <h2 id="connection-title" tabindex="-1">Контролер</h2>
+          <h2 id="connection-title" tabindex="-1">Підключення</h2>
           <span class="status" id="status" role="status" data-state="unknown">Стан невідомий</span>
         </div>
-        <p id="connection-note">Очікуємо дані з локального сервера.</p>
+        <p id="connection-note" hidden></p>
         <p id="controller-summary" role="status" hidden></p>
         <form id="connect-form" class="connect-form" hidden>
-          <label for="port">Послідовний порт</label>
+          <label for="port">Порт або IP</label>
           <div class="control-pair">
-            <select id="port" required><option value="">Оберіть порт</option></select>
+            <select id="port" required><option value="">Оберіть підключення</option></select>
             <button id="connect" type="submit" disabled>Підключити</button>
           </div>
         </form>
         <button id="disconnect" type="button" hidden>Відключити</button>
         <p id="auto-connect-setting" hidden>
           <label><input id="auto-connect" type="checkbox" aria-describedby="auto-connect-note"> Автопідключення USB</label>
-          <br><small id="auto-connect-note"></small>
+          <small id="auto-connect-note"></small>
         </p>
-        <details id="lan-settings" hidden>
-          <summary>LAN / Wi-Fi · ESP32-C6</summary>
-          <p class="case-help">Лише довірена локальна мережа. З’єднання не шифрується і не автентифікує пристрій.</p>
-          <form id="lan-connect-form" class="connect-form">
-            <button id="lan-search" type="button">Знайти контролери</button>
-            <label for="lan-candidate">Знайдені контролери</label>
-            <select id="lan-candidate"><option value="">Ввести IPv4 вручну</option></select>
-            <label for="lan-ip">Локальна IPv4-адреса</label>
-            <input id="lan-ip" type="text" inputmode="decimal" maxlength="15" placeholder="192.168.1.42" autocomplete="off" spellcheck="false">
-            <button id="lan-connect" type="submit">Підключити через LAN</button>
-          </form>
-          <button id="lan-disconnect" type="button" hidden>Відключити LAN</button>
-          <p id="lan-status" role="status"></p>
-          <div id="lan-usb-setup" hidden>
-            <p class="case-help">Підключіть Wi-Fi через USB. Тривалість дозволу залежить від версії прошивки і показується під час увімкнення.</p>
-            <p id="lan-receiver-readback" role="status"></p>
-            <div class="case-actions">
-              <button id="receiver-lan" type="button" disabled>Дозволити LAN</button>
-              <button id="receiver-rgb" type="button" disabled>Дозволити прямий RGB</button>
-            </div>
-          </div>
-        </details>
         <p id="operation" role="status" hidden></p>
       </section>
     </aside>
@@ -197,7 +176,7 @@
     <p id="error" class="notice" role="alert" hidden></p>
     <section id="lan-panel" class="panel" aria-labelledby="lan-title" hidden>
       <h2 id="lan-title">Підсвітка через LAN</h2>
-      <p class="case-help" id="lan-expanded-note" hidden>У робочій області доступні ефекти, групи й канали. Для призначення GPIO, підключення джерел ПК, мережевих облікових даних і підготовки оновлення потрібен USB.</p>
+      <p id="lan-expanded-note" hidden></p>
       <p id="lan-lighting-status" role="status"></p>
       <form id="lan-lighting-form" class="case-form" hidden>
         <label for="lan-channel">Канал ARGB</label>
@@ -221,10 +200,8 @@
       <h2 class="workspace-title" id="lighting-title">Підсвітка</h2>
       <div id="lighting-control">
         <div class="case-targets">
-          <div class="editor-target"><strong>Редактор:</strong> <span id="case-target">ARGB 01</span></div>
           <div class="case-actions">
             <nav id="case-group-chips" aria-label="Групи ARGB"></nav>
-            <button type="button" id="case-size-open"><svg class="icon" aria-hidden="true"><use href="#icon-case"></use></svg>Контур корпусу</button>
             <button id="case-new-group" type="button">+ Група</button>
             <button id="case-channel-return" type="button" hidden>Повернутись до каналу</button>
           </div>
@@ -232,56 +209,103 @@
         <div class="case-workspace">
           <div class="case-column">
             <section class="panel case-panel" aria-labelledby="case-title">
-              <h3 id="case-title"><svg class="icon" aria-hidden="true"><use href="#icon-case"></use></svg><span id="case-title-label">Vinga Elegant · mATX</span></h3>
-              <div class="case-actions case-map-toolbar">
-                <select id="case-view" aria-label="Проєкція корпусу">
-                  <option value="side">Збоку</option><option value="iso">Ізометрія</option>
-                  <option value="front">Спереду</option><option value="top">Зверху</option>
-                </select>
+              <h3 id="case-title"><svg class="icon" aria-hidden="true"><use href="#icon-case"></use></svg><span id="case-title-label">Vinga Elegant · mATX</span><span id="case-source" class="case-help" role="status" hidden></span></h3>
+              <div class="case-actions case-map-toolbar case-3d-toolbar">
+                <div class="case-view-controls">
+                  <select id="case-view" aria-label="Ракурс корпусу" title="Ракурс корпусу">
+                    <option value="iso">Ізометрія</option>
+                    <option value="left">Зліва</option>
+                    <option value="right">Справа</option>
+                    <option value="front">Спереду</option>
+                    <option value="back">Ззаду</option>
+                    <option value="top">Зверху</option>
+                    <option value="bottom">Знизу</option>
+                    <option value="free">Вільний огляд</option>
+                  </select>
+                  <button type="button" id="case-size-open"><svg class="icon" aria-hidden="true"><use href="#icon-case"></use></svg>Контур корпусу</button>
+                </div>
+                <div class="case-grid-controls" role="group" aria-label="Сітка корпусу">
+                  <label for="case-grid-enabled"><input id="case-grid-enabled" type="checkbox" checked> Сітка</label>
+                  <select id="case-grid-step" aria-label="Крок сітки, мм" title="Крок сітки">
+                    <option value="5">5 мм</option>
+                    <option value="10" selected>10 мм</option>
+                    <option value="20">20 мм</option>
+                    <option value="50">50 мм</option>
+                  </select>
+                </div>
+                <div class="case-3d-nav" role="group" aria-label="Масштаб корпусу">
+                  <button type="button" id="case-3d-fit" aria-label="Умістити корпус" title="Умістити корпус">
+                    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M7 3H3v4m10-4h4v4M3 13v4h4m10-4v4h-4"/><rect x="6.5" y="6.5" width="7" height="7" rx=".75"/></svg>
+                  </button>
+                  <button type="button" id="case-3d-zoom-in" aria-label="Наблизити корпус" title="Наблизити (+)">
+                    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>
+                  </button>
+                  <button type="button" id="case-3d-zoom-out" aria-label="Віддалити корпус" title="Віддалити (−)">
+                    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M4 10h12"/></svg>
+                  </button>
+                </div>
                 <button type="button" id="case-copy-xy" hidden>XY з макета</button>
                 <button type="button" id="case-reset-xy" hidden>Скинути ARGB XY</button>
               </div>
-              <figure class="case-figure">
+              <figure class="case-figure case-3d-figure">
                 <figcaption id="case-caption"></figcaption>
-                <svg id="case-drawing" viewBox="0 0 560 420" aria-label="Інтерактивний макет корпусу"></svg>
-                <p id="case-axis"></p>
+                <div class="case-3d-viewport">
+                  <canvas id="case-3d" tabindex="0" role="application" aria-roledescription="3D-перегляд" aria-label="Тривимірний корпус" aria-describedby="case-3d-controls-help" title="Перетягування компонента — переміщення; порожнього місця — обертання; коліщатко або +/− — масштаб; Shift або права кнопка — переміщення огляду; Esc — скасувати; Home — ізометрія."></canvas>
+                  <div id="case-3d-labels" role="group" aria-label="Зони підсвітки"></div>
+                  <p id="case-3d-status" role="status" hidden></p>
+                </div>
+                <span id="case-3d-controls-help" hidden>Перетягуйте компонент або його номер, щоб перемістити зону; порожнє місце — щоб обертати огляд. Коліщатко або клавіші + і − змінюють масштаб. Shift із перетягуванням або права кнопка переміщують огляд. Esc скасовує переміщення зони. Стрілки обертають, Shift зі стрілками переміщує огляд. Home повертає ізометрію; клавіші 1–8 вибирають зону.</span>
+                <svg id="case-drawing" viewBox="0 0 560 420" aria-hidden="true" hidden></svg>
+                <p id="case-axis" hidden></p>
               </figure>
-              <p id="case-preview-note" class="case-help">Локальний передперегляд · без запису в ESP32.</p>
-              <p id="case-physical-key" class="case-help" hidden>IN — вдув · OUT — видув. Стрілки показують орієнтацію на макеті, не роботу вентилятора.</p>
-              <div class="case-actions case-meta">
-                <button id="case-identify" type="button" disabled>Блимнути ARGB 01</button>
-                <button id="case-calibrate" type="button" disabled>Калібрування LED</button>
+              <p id="case-preview-note" class="case-help" role="status" hidden></p>
+              <button id="case-preview-zones" type="button" hidden>Обрати зони</button>
+              <p id="case-physical-key" class="case-help" hidden></p>
+              <div class="case-footer-actions">
+                <div class="case-actions case-meta">
+                  <button id="case-identify" type="button" disabled>Блимнути ARGB 01</button>
+                  <button id="case-calibrate" type="button" disabled>Калібрування LED</button>
+                </div>
+                <div class="case-actions case-save-actions">
+                  <button id="case-use-esp" type="button" title="Завантажити збережений макет; поточний можна повернути кнопкою «Попередній»." hidden>Відновити з ESP</button>
+                  <button id="case-save-esp" type="button" disabled>Зберегти в ESP</button>
+                  <button id="case-previous" type="button" disabled>Попередній</button>
+                </div>
               </div>
               <p id="case-action-status" class="case-help" role="status"></p>
-              <p id="case-source" class="case-help" role="status">Макет: локальна чернетка браузера</p>
-              <div class="case-actions">
-                <button id="case-use-esp" type="button" hidden>Використати копію ESP локально</button>
-                <button id="case-save-esp" type="button" disabled>Зберегти в ESP</button>
-                <button id="case-previous" type="button" disabled>Попередній</button>
-              </div>
             </section>
             <section class="panel case-panel" id="case-order-panel" aria-labelledby="case-order-title" hidden>
               <h3 id="case-order-title">Порядок LED у групі</h3>
               <label class="preview-check"><input id="case-show-route" type="checkbox" checked> Показати маршрут LED</label>
-              <ol id="case-order" aria-describedby="case-order-help"></ol>
-              <p id="case-order-help" class="case-help">Перетягніть рядок або скористайтеся ↑ ↓. З клавіатури: Alt + ↑/↓, Delete.</p>
-              <div class="control-pair"><select id="case-member" aria-label="Канал для групи"></select><button id="case-add-member" type="button">+ Додати</button></div>
+              <ol id="case-order" aria-label="Канали за порядком LED"></ol>
+              <p id="case-order-help" class="case-help" hidden></p>
+              <div class="control-pair case-member-picker"><select id="case-member" aria-label="Канал для групи"></select><button id="case-add-member" type="button">+ Додати</button></div>
             </section>
           </div>
           <div class="case-column">
-            <section class="panel case-panel" aria-labelledby="case-inspector-title">
+            <section id="case-pc-inspector" class="panel case-panel" aria-labelledby="case-pc-label" hidden>
+              <div class="case-inspector-heading">
+                <h3 id="case-pc-label">Компонент ПК</h3>
+                <select id="case-pc-component" aria-label="Компонент ПК"></select>
+              </div>
+              <div class="case-axes">
+                <label>X <input id="case-pc-x" type="number" min="0" step="0.5" aria-label="X · глибина, мм" title="Глибина, мм"></label>
+                <label>Y <input id="case-pc-y" type="number" min="0" step="0.5" aria-label="Y · ширина, мм" title="Ширина, мм"></label>
+                <label>Z <input id="case-pc-z" type="number" min="0" step="0.5" aria-label="Z · висота, мм" title="Висота, мм"></label>
+              </div>
+              <div class="case-actions">
+                <button id="case-pc-reset" type="button">Початкове положення</button>
+                <button id="case-pc-return" type="button">До підсвітки</button>
+              </div>
+            </section>
+            <section id="case-zone-inspector" class="panel case-panel" aria-labelledby="case-inspector-title">
               <div class="case-inspector-heading">
                 <h3 id="case-inspector-title"><svg class="icon" aria-hidden="true"><use href="#icon-rgb"></use></svg><span id="case-inspector-label">ARGB 01</span></h3>
                 <select id="case-channel" aria-label="Зона макета"></select>
               </div>
               <div class="case-ring-row">
                 <svg id="case-ring" viewBox="0 0 80 80" aria-label="Локальний перегляд LED"></svg>
-                <div class="case-inspector-info"><strong id="case-zone-description"></strong><p id="case-effect-readback" class="case-help"></p><p class="case-help">Чернетка · локально, не вимір LED</p></div>
-              </div>
-              <div class="case-form">
-                <label class="angle-label" for="case-angle-slider">Поворот LED</label>
-                <input id="case-angle-slider" type="range" min="0" max="359">
-                <input id="case-angle" type="number" min="0" max="359" aria-label="Поворот LED, градуси">
+                <div class="case-inspector-info"><strong id="case-zone-description"></strong><p id="case-effect-readback" class="case-help"></p></div>
               </div>
               <div id="case-group-member-tools" class="case-actions" hidden>
                 <label class="preview-check"><input id="case-member-reverse" type="checkbox"> Реверс вибраної зони</label>
@@ -290,15 +314,32 @@
               <details class="placement-details">
                 <summary>Геометрія зони</summary>
                 <div class="case-form" id="case-placement">
-                  <label for="case-kind">Тип ARGB</label><select id="case-kind"><option value="ring">Кільце / FAN</option><option value="strip">ARGB-планка</option></select>
+                  <div class="case-form">
+                    <label class="angle-label" for="case-angle-slider">Поворот LED</label>
+                    <input id="case-angle-slider" type="range" min="0" max="359">
+                    <input id="case-angle" type="number" min="0" max="359" aria-label="Поворот LED, градуси">
+                  </div>
+                  <label for="case-kind">Тип ARGB</label><select id="case-kind"><option value="ring">Вентилятор</option><option value="strip">ARGB-планка</option></select>
+                  <div id="case-fan-leds" class="case-form case-fan-leds">
+                    <div class="case-axes">
+                      <label for="case-led-ring">LED по колу <input id="case-led-ring" type="number" min="0" max="170" step="1" inputmode="numeric" required aria-describedby="case-led-total case-led-error"></label>
+                      <label for="case-led-hub">LED у центрі <input id="case-led-hub" type="number" min="0" max="170" step="1" inputmode="numeric" required aria-describedby="case-led-total case-led-error"></label>
+                    </div>
+                    <div class="case-actions case-led-summary">
+                      <output id="case-led-total" for="case-led-ring case-led-hub" aria-live="polite"></output>
+                      <span id="case-led-esp" role="status" hidden></span>
+                      <button id="case-led-save" type="button" hidden>Зберегти LED</button>
+                    </div>
+                    <p id="case-led-error" role="status" hidden></p>
+                  </div>
                   <label for="case-part" id="case-part-label" hidden>Об’єкт макета</label><select id="case-part" hidden><option value="argb">ARGB-планка</option><option value="fan">Вентилятор</option></select>
                   <label id="case-size-label" for="case-size">Розмір вентилятора</label><select id="case-size"></select>
                   <label id="case-length-label" for="case-length" hidden>Довжина планки, мм</label><input id="case-length" type="number" min="1" max="1000" hidden>
                   <label for="case-mount" id="case-mount-label">Кріплення</label><select id="case-mount"></select>
                   <div class="case-axes">
-                    <label>X <input id="case-x" aria-label="X, мм" type="number" min="0"></label>
-                    <label>Y <input id="case-y" aria-label="Y, мм" type="number" min="0"></label>
-                    <label>Z <input id="case-z" aria-label="Z, мм" type="number" min="0"></label>
+                    <label>X <input id="case-x" aria-label="X · глибина, мм" title="Глибина, мм" type="number" min="0"></label>
+                    <label>Y <input id="case-y" aria-label="Y · ширина, мм" title="Ширина, мм" type="number" min="0"></label>
+                    <label>Z <input id="case-z" aria-label="Z · висота, мм" title="Висота, мм" type="number" min="0"></label>
                   </div>
                   <div class="case-axes" id="case-rotation" hidden>
                     <label>RX° <input id="case-rx" aria-label="Обертання навколо X" type="number" min="0" max="359"></label>
@@ -316,7 +357,7 @@
             </section>
             <section class="panel case-panel" id="case-effect-panel" aria-labelledby="case-effect-title">
               <h3 id="case-effect-title"><svg class="icon" aria-hidden="true"><use href="#icon-rgb"></use></svg>Налаштування ефекту</h3>
-              <div class="effect-target"><strong id="case-effect-target">ARGB 01</strong><small>Локальна чернетка</small></div>
+              <div class="effect-target"><strong id="case-effect-target">ARGB 01</strong></div>
               <form id="case-effect-form" class="case-form">
                 <label for="case-effect">Ефект</label><select id="case-effect"></select>
                 <div id="case-static-controls" class="case-axes">
@@ -343,7 +384,7 @@
                 <div id="case-audio-controls" class="case-axes case-input-grid" hidden>
                   <label>Відображення <select id="case-audio-style"><option value="1">VU</option><option value="2">Спектр</option><option value="3">Бас</option><option value="4">Хвиля</option></select></label>
                   <label>Підсилення, % <input id="case-audio-gain" type="number" min="1" max="200" value="100" disabled required></label>
-                  <p class="case-help">Захоплення звуку ПК вмикається лише тут. Дозвіл діє до зупинки, від’єднання USB або виходу з Light. До ESP32 надсилаються лише чотири рівні, не аудіо.</p>
+
                   <button id="case-audio-start" type="button">Дозволити захоплення звуку ПК</button>
                   <button id="case-audio-stop" type="button">Зупинити захоплення</button>
                   <button id="case-audio-refresh" type="button">Зчитати стан захоплення</button>
@@ -366,12 +407,12 @@
                   <p id="case-studio-preset" class="case-help" role="status"></p>
                 </div>
                 <div class="case-scope"><label><input type="radio" name="case-scope" value="one" checked> Ця зона</label><label><input type="radio" name="case-scope" value="all"> Усі зони</label></div>
-                <p id="case-effect-note" class="case-help"></p>
+                <p id="case-effect-note" class="case-help" role="status"></p>
                 <button id="case-apply-effect" type="submit" disabled>Застосувати ефект</button>
                 <div id="case-scene-storage" class="case-actions" hidden>
                   <button id="case-scene-read" type="button">Зчитати сцену</button>
-                  <label><input id="case-scene-boot" type="checkbox"> Запускати при ввімкненні ESP32</label>
-                  <button id="case-scene-save" type="button" disabled>Зберегти сцену цієї зони</button>
+                  <label title="Запускати збережену сцену після ввімкнення ESP32"><input id="case-scene-boot" type="checkbox"> Автозапуск</label>
+                  <button id="case-scene-save" type="button" disabled>Зберегти сцену</button>
                 </div>
                 <div id="case-studio-actions" class="case-actions" hidden>
                   <button id="case-studio-start" type="submit" disabled>Запустити Studio</button>
@@ -381,7 +422,7 @@
               </form>
             </section>
             <section class="panel case-panel" id="case-group-panel" aria-labelledby="case-group-title" hidden>
-              <h3 id="case-group-title">Груповий світловий ефект</h3>
+              <h3 id="case-group-title">Ефект групи</h3>
               <form class="case-form" id="case-group-form">
                 <label for="case-group-name">Назва групи</label><input id="case-group-name" maxlength="48" required>
                 <label for="case-group-layout">Схема · LED</label><select id="case-group-layout"></select>
@@ -399,13 +440,13 @@
                   <label>Перехід, мс <input id="case-group-fade" type="number" min="0" max="10000" required></label>
                   <label>Напрям <select id="case-group-direction"><option value="0">Прямий</option><option value="1">Зворотний</option></select></label>
                 </div>
-                <p><label><input id="case-group-boot" type="checkbox"> Увімкнути групу після запуску ESP32</label></p>
+                <p><label title="Запускати збережену групу після ввімкнення ESP32"><input id="case-group-boot" type="checkbox"> Автозапуск</label></p>
                 <div class="case-actions">
-                  <button id="case-group-use" type="button" hidden>Використати групу ESP локально</button>
-                  <button id="case-group-apply" type="submit" disabled>Застосувати групу</button>
-                  <button id="case-group-start" type="button" disabled>Запустити групу ESP</button>
-                  <button id="case-group-save" type="button" disabled>Зберегти застосовану групу в ESP</button>
-                  <button id="case-group-stop" type="button" disabled>Зупинити групу</button>
+                  <button id="case-group-use" type="button" title="Відновити останній зчитаний стан групи" hidden>Відновити з ESP</button>
+                  <button id="case-group-apply" type="submit" disabled>Застосувати</button>
+                  <button id="case-group-start" type="button" disabled>Запустити</button>
+                  <button id="case-group-save" type="button" disabled>Зберегти</button>
+                  <button id="case-group-stop" type="button" disabled>Зупинити</button>
                 </div>
                 <p id="case-group-note" class="case-help" role="status"></p>
               </form>
@@ -420,7 +461,7 @@
             <h4>OpenRGB SDK → USB</h4>
             <p id="rgb-owner" class="case-readback" role="status"></p>
             <div class="effect-target"><span>Локальний сервер</span><code id="rgb-sdk-address">127.0.0.1:6743/TCP</code></div>
-            <p class="case-help">Запустіть Light із <code>--openrgb-sdk</code>, підключіть ESP32 і натисніть «Запустити SDK». В OpenRGB підключіть SDK-клієнт до локальної адреси; USB лишається в Light.</p>
+
             <div class="case-actions">
               <button id="rgb-sdk-start" type="button" disabled>Запустити SDK</button>
               <button id="rgb-stop" type="button" disabled>Зупинити RGB-потік</button>
@@ -428,12 +469,12 @@
           </section>
           <section class="case-panel panel">
             <h4>Мережеві кадри</h4>
-            <p class="case-help">E1.31 → USB: <code>--openrgb</code>. В OpenRGB додайте E1.31 Devices: 127.0.0.1, UDP 5568, universe 1–8, стартовий канал 1. SDK та E1.31 потребують підтримки USB RGB.</p>
+
             <div class="case-actions"><button id="rgb-e131-start" type="button" disabled>Увімкнути міст E1.31</button></div>
-            <p id="lighting-network-status" class="case-help">Стан Wi-Fi ESP32 не зчитано.</p>
-            <p class="case-help">Прямий RGB надходить на IPv4 контролера: DDP · UDP 4048 / E1.31 · UDP 5568. Дозвіл надається окремо через USB; стан Wi-Fi не підтверджує кадри.</p><button id="lighting-wifi-settings" type="button">Налаштування Wi-Fi…</button>
+            <p id="lighting-network-status" class="ui-status" role="status" hidden></p>
+            <button id="lighting-wifi-settings" type="button">Налаштування мережі</button>
           </section>
-          <section class="case-panel panel"><h4>Ігрова синхронізація</h4><p class="case-help">Захоплення відео / ігор у Light недоступне.</p></section>
+
         </div>
       </section>
       <section id="lighting-channels" class="panel" aria-labelledby="argb-title" hidden>
@@ -444,8 +485,7 @@
         <section class="case-panel panel channel-settings" aria-labelledby="channel-settings-title">
           <h3 id="channel-settings-title">Канали ARGB</h3>
           <p id="channel-summary" class="case-help"></p>
-          <p id="channel-scroll-help" class="case-help table-scroll-help">Прокрутіть таблицю праворуч, щоб побачити всі стовпці.</p>
-          <div class="settings-table-scroll" role="region" aria-labelledby="channel-settings-title" aria-describedby="channel-scroll-help" tabindex="0">
+          <div class="settings-table-scroll" role="region" aria-labelledby="channel-settings-title" title="Прокрутіть горизонтально, щоб переглянути всі стовпці" tabindex="0">
             <table id="channel-table" class="settings-table" aria-labelledby="channel-settings-title">
               <thead><tr><th scope="col">Канал</th><th scope="col">Назва</th><th scope="col">Видимість</th><th scope="col">LED, шт.</th><th scope="col">Реверс</th><th scope="col">Яскравість, %</th><th scope="col">Стан виходу</th><th scope="col">Керування</th></tr></thead>
               <tbody></tbody>
@@ -460,71 +500,116 @@
               <td><input data-reverse type="checkbox" disabled></td>
               <td><div class="strip-brightness"><input data-brightness type="range" min="0" max="100" step="1" disabled><span data-percent>—</span></div></td>
               <td class="case-help" data-output></td>
-              <td><div class="case-actions"><button data-power type="button" disabled>Увімкнути</button><button data-save type="button" disabled hidden>Зберегти</button><button data-advanced type="button" aria-controls="case-effect-panel">Розширені ефекти…</button></div></td>
+              <td><div class="case-actions"><button data-power type="button" disabled>Увімкнути</button><button data-save type="button" disabled hidden>Зберегти</button></div></td>
             </tr>
           </template>
-          <p id="channel-budget" class="case-help">Бюджет 5 В: — · усі 8 ARGB</p>
-          <details class="case-panel">
-            <summary>Спільний ліміт струму C6</summary>
-            <form id="channel-budget-form" class="case-actions">
-              <label>Ліміт, мА <input id="channel-budget-ma" type="number" min="100" max="20000" required></label>
-              <button id="channel-budget-read" type="button">Зчитати</button>
-              <button id="channel-budget-save" type="submit" disabled>Зберегти ліміт</button>
-            </form>
-            <p id="channel-budget-status" class="case-help" role="status">Оцінка прошивки, не вимір струму і не електричний захист.</p>
-          </details>
-          <p class="case-help">Колір, ефекти та групи налаштовуються у вкладці «Підсвітка».</p>
-          <p class="case-help">Назва й видимість зберігаються в локальному макеті, а не в налаштуваннях виходу ESP32. Зміна кількості LED чи реверсу може вимкнути вихід і вилучити його з групи.</p>
+
+
           <div class="case-actions"><button id="channel-names-save" type="button">Зберегти назви</button>
             <button id="channel-save-all" type="button" disabled>Зберегти ARGB у ESP32</button></div>
           <p id="channel-save-status" role="status" hidden></p>
         </section>
         <p id="channel-note" class="placeholder" role="status">Дані про канали недоступні.</p>
-        <button id="channel-connect" type="button" hidden>Перейти до USB-підключення</button>
-        <button id="channel-gpio" type="button" aria-controls="settings-gpio" hidden>Відкрити налаштування GPIO</button>
+        <button id="channel-connect" type="button" hidden>Обрати підключення</button>
+        <button id="channel-gpio" type="button" aria-controls="settings-gpio" hidden>Налаштувати GPIO</button>
       </section>
     </section>
     </div>
     <section id="sensors-workspace" aria-labelledby="sensors-title" hidden>
       <h2 class="workspace-title" id="sensors-title">Датчики</h2>
       <div class="panel case-panel sensors-panel">
-      <p id="sensor-note" class="placeholder">Дані датчиків недоступні.</p>
-      <p id="sensor-error" class="notice" role="status" hidden></p>
+      <div id="sensor-empty" class="sensor-empty-state" hidden>
+        <p id="sensor-note" class="ui-status">Немає показників</p>
+        <button id="sensor-settings-open" type="button">Налаштувати датчики</button>
+      </div>
+      <p id="sensor-error" class="ui-status" role="status" hidden></p>
         <dl id="sensors" class="sensors" aria-label="Покази датчиків"></dl>
       </div>
     </section>
     <section id="controller-workspace" aria-labelledby="controller-title" hidden>
       <h2 class="workspace-title" id="controller-title">Налаштування</h2>
       <nav class="workspace-tabs" aria-label="Налаштування">
-        <button type="button" data-controller="settings-wifi" aria-controls="settings-wifi" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#icon-wifi"></use></svg>Wi-Fi</button>
+        <button type="button" data-controller="settings-windows" aria-controls="settings-windows" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#icon-windows"></use></svg>Windows</button>
+        <button type="button" data-controller="settings-network" aria-controls="settings-network" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#icon-wifi"></use></svg>Wi-Fi / LAN</button>
         <button type="button" data-controller="settings-mqtt" aria-controls="settings-mqtt" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#icon-link"></use></svg>MQTT / HA</button>
         <button type="button" data-controller="settings-gpio" aria-controls="settings-gpio" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#icon-chip"></use></svg>GPIO</button>
-        <button type="button" data-controller="settings-console" aria-controls="settings-console" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#icon-terminal"></use></svg>Консоль</button>
         <button type="button" data-controller="settings-firmware" aria-controls="settings-firmware" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#icon-chip"></use></svg>Прошивка</button>
-        <button type="button" data-controller="settings-windows" aria-controls="settings-windows" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#icon-windows"></use></svg>Windows</button>
         <button type="button" data-controller="settings-graphs" aria-controls="settings-graphs" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#icon-graph"></use></svg>Графіки</button>
+        <button type="button" data-controller="settings-console" aria-controls="settings-console" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#icon-terminal"></use></svg>Консоль</button>
       </nav>
-      <section id="settings-wifi" class="panel case-panel" aria-labelledby="settings-wifi-title">
-        <h3 id="settings-wifi-title">Wi-Fi ESP32</h3>
-        <p id="settings-wifi-state" class="case-readback" role="status"></p>
-        <p class="case-help">Лише через USB на ESP32-C6 Light з підтримкою NETCFG. Збереження не означає, що ESP32 уже підключився. Пароль не зчитується.</p>
-        <form id="wifi-form" class="case-form" autocomplete="off" hidden>
-          <label for="wifi-ssid">SSID</label><input id="wifi-ssid" maxlength="32" required>
-          <label for="wifi-password-mode">Дія з паролем Wi-Fi</label>
-          <select id="wifi-password-mode" required>
-            <option value="">Виберіть дію</option><option value="keep">Залишити чинний</option>
-            <option value="set">Задати новий</option><option value="open">Відкрита мережа</option>
-          </select>
-          <label for="wifi-password">Новий пароль Wi-Fi</label><input id="wifi-password" type="password" maxlength="64" autocomplete="new-password" disabled>
-          <div class="case-actions"><button type="submit">Зберегти Wi-Fi</button>
-            <button id="wifi-off" type="button">Вимкнути і стерти Wi-Fi</button></div>
-        </form>
-        <p id="wifi-feedback" role="status"></p>
+      <section id="settings-network" class="settings-page network-settings" aria-labelledby="settings-network-title" hidden>
+        <h3 id="settings-network-title" class="settings-page-heading">Wi-Fi / LAN</h3>
+        <div class="network-settings-grid">
+          <section id="settings-wifi" class="settings-card case-panel" aria-labelledby="settings-wifi-title" tabindex="-1">
+            <h4 id="settings-wifi-title" class="settings-card-title">Wi-Fi</h4>
+            <p id="settings-wifi-state" class="settings-feedback" role="status"></p>
+            <form id="wifi-form" class="case-form" autocomplete="off" hidden>
+              <label for="wifi-ssid">Назва мережі (SSID)</label>
+              <input id="wifi-ssid" maxlength="32" required>
+              <label for="wifi-password-mode">Пароль</label>
+              <select id="wifi-password-mode" required>
+                <option value="">Виберіть дію</option><option value="keep">Залишити чинний</option>
+                <option value="set">Задати новий</option><option value="open">Відкрита мережа</option>
+              </select>
+              <label for="wifi-password">Новий пароль</label>
+              <input id="wifi-password" type="password" maxlength="64" autocomplete="new-password" disabled>
+              <div class="case-actions">
+                <button type="submit">Зберегти Wi-Fi</button>
+                <button id="wifi-off" type="button">Вимкнути й стерти</button>
+              </div>
+            </form>
+            <p id="wifi-feedback" class="settings-feedback" role="status"></p>
+          </section>
+          <section id="settings-lan" class="settings-card case-panel" aria-labelledby="settings-lan-title" tabindex="-1">
+            <h4 id="settings-lan-title" class="settings-card-title">LAN</h4>
+            <p id="settings-lan-state" class="settings-feedback" role="status" hidden></p>
+            <div id="lan-settings" class="network-lan-body">
+              <form id="lan-connect-form" class="case-form">
+                <label for="lan-candidate">Контролер</label>
+                <div class="control-pair lan-discovery-row">
+                  <select id="lan-candidate"><option value="">Ввести IPv4 вручну</option></select>
+                  <button id="lan-search" type="button">Знайти</button>
+                </div>
+                <label for="lan-ip">IPv4-адреса</label>
+                <input id="lan-ip" type="text" inputmode="decimal" maxlength="15" placeholder="192.168.1.42" autocomplete="off" spellcheck="false">
+                <div class="case-actions">
+                  <button id="lan-save" type="button" disabled>Зберегти</button>
+                  <button id="lan-connect" type="submit" disabled>Підключити</button>
+                </div>
+              </form>
+              <p id="lan-status" class="settings-feedback" role="status"></p>
+              <p id="lan-settings-feedback" class="settings-feedback" role="status"></p>
+              <button id="lan-disconnect" type="button" hidden>Відключити LAN</button>
+              <div class="network-receivers">
+                <div class="network-receivers-heading">
+                  <h5>Доступ до контролера</h5>
+                  <button id="lan-wifi-settings" type="button">Налаштувати Wi-Fi</button>
+                </div>
+                <p id="lan-usb-required" class="settings-feedback" role="status">Потрібен USB</p>
+                <div id="lan-usb-setup" hidden>
+                  <div class="network-receiver-row">
+                    <div><strong>LAN</strong><p id="lan-receiver-readback" class="settings-feedback" role="status"></p></div>
+                    <button id="receiver-lan" type="button" disabled>Увімкнути LAN</button>
+                  </div>
+                  <div class="network-receiver-row">
+                    <div><strong>Прямий RGB</strong><p id="rgb-receiver-readback" class="settings-feedback" role="status"></p></div>
+                    <button id="receiver-rgb" type="button" disabled>Увімкнути прямий RGB</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
       </section>
       <section id="settings-mqtt" class="panel case-panel" aria-labelledby="settings-mqtt-title" hidden>
         <h3 id="settings-mqtt-title">MQTT / Home Assistant</h3>
-        <p id="settings-mqtt-state" class="case-readback" role="status"></p>
-        <p class="case-help">Налаштування через USB на ESP32-C6 Light (NETCFG). MQTT використовує незашифрований TCP: лише для довіреної локальної мережі та брокера з ACL.</p>
+        <p id="settings-mqtt-state" class="ui-status" role="status"></p>
+        <dl id="mqtt-meta" class="compact-properties" hidden>
+          <div><dt>Тема</dt><dd id="mqtt-topic"></dd></div>
+          <div><dt>Авторизація</dt><dd id="mqtt-auth-state"></dd></div>
+          <div><dt>Home Assistant</dt><dd id="mqtt-discovery-state"></dd></div>
+        </dl>
+
         <div id="mqtt-controls" class="network-forms" hidden>
           <form id="mqtt-broker-form" class="case-form" autocomplete="off">
             <label for="mqtt-broker">Брокер MQTT</label><input id="mqtt-broker" maxlength="63" spellcheck="false" required>
@@ -536,11 +621,11 @@
             <label for="mqtt-password">Пароль MQTT</label><input id="mqtt-password" type="password" maxlength="63" autocomplete="new-password">
             <div class="case-actions"><button type="submit">Зберегти облікові дані MQTT</button>
               <button id="mqtt-auth-off" type="button">Стерти облікові дані MQTT</button></div>
-            <p class="case-help">Під час збереження порожній пароль означає вхід лише з іменем користувача. ESP32 не повертає пароль; успішний вхід перевіряється окремо за станом з’єднання.</p>
+
           </form>
           <div class="case-actions"><button id="mqtt-discovery" type="button">Увімкнути виявлення Home Assistant</button>
             <button id="mqtt-enabled" type="button">Увімкнути MQTT</button></div>
-          <p class="case-help">Щоб видалити старі сутності, вимкніть виявлення, поки ESP32 підключений до старого брокера. Зчитаний параметр виявлення не підтверджує, що Home Assistant отримав повідомлення. Виявляються лише налаштовані виходи.</p>
+
         </div>
         <p id="mqtt-feedback" role="status"></p>
       </section>
@@ -548,9 +633,9 @@
         <h3 id="settings-gpio-title">GPIO</h3>
         <p id="gpio-state" class="case-readback" role="status">Підключіть ESP32-C6 через USB, щоб зчитати GPIO.</p>
         <button id="lan-gpio-refresh" type="button" hidden>Оновити зчитування GPIO через LAN</button>
-        <p class="case-help">Призначення і активний GPIO зчитано з ESP32. Кількість LED налаштовано, а не виміряно.</p>
-        <p id="gpio-scroll-help" class="case-help table-scroll-help">Прокрутіть таблицю праворуч, щоб побачити всі стовпці.</p>
-        <div class="settings-table-scroll" role="region" aria-labelledby="settings-gpio-title" aria-describedby="gpio-scroll-help" tabindex="0">
+
+        <span id="gpio-scroll-help" hidden>Таблицю можна прокрутити горизонтально.</span>
+        <div class="settings-table-scroll" role="region" aria-labelledby="settings-gpio-title" aria-describedby="gpio-scroll-help" title="Горизонтальна прокрутка" tabindex="0">
           <table id="gpio-table" class="settings-table" aria-labelledby="settings-gpio-title" aria-describedby="gpio-state">
             <thead><tr><th scope="col">Канал / роль</th><th scope="col">Призначення GPIO</th><th scope="col">Активний GPIO</th><th scope="col">Кількість LED</th><th scope="col">Стан</th></tr></thead>
             <tbody></tbody>
@@ -566,125 +651,184 @@
             <td class="case-help" data-status>—</td>
           </tr>
         </template>
-        <p id="gpio-pc-help" class="case-help" hidden>PWR_SW: низький рівень у спокої, високий імпульс 0,5 с або 2 с. Потрібна опторозв'язка та незалежне апаратне обмеження імпульсу. PWR_LED — лише рівень входу, а не підтверджений стан ПК.</p>
         <div class="case-actions"><button id="pc-power-press" type="button" disabled>Натиснути кнопку ПК · 0,5 с</button><button id="pc-power-force" type="button" disabled>Примусове натискання · 2 с</button></div><p id="pc-power-status" class="case-help" role="status"></p>
-        <p id="gpio-count-help" class="case-help" hidden>Вкажіть фактичну кількість LED (1–170) і збережіть її в потрібному рядку. Зміна зупинить поточний ефект лише цього каналу.</p>
         <form id="gpio-form" class="case-form" hidden>
-          <p class="case-help">Оберіть GPIO за схемою вашої плати. Збереження не перемикає активні виходи: для цього потрібен окремий перезапуск.</p>
-          <p><label><input id="gpio-confirm" type="checkbox" required> Я перевірив підключення за схемою моєї плати.</label></p>
+
           <button id="gpio-save" type="submit" disabled>Зберегти призначення GPIO</button>
         </form>
         <form id="gpio-reboot-form" class="case-form" hidden>
-          <p class="case-help">Після перезапуску знову підключіть той самий ESP32-C6. Light автоматично перевірить активні GPIO.</p>
+
           <p><label><input id="gpio-reboot-confirm" type="checkbox" required> Я перевірив збережені призначення і готовий застосувати їх.</label></p>
           <button id="gpio-reboot" type="submit" disabled>Перезапустити ESP32-C6</button>
         </form>
 
         <p id="gpio-feedback" role="status"></p>
       </section>
-      <section id="settings-console" class="panel case-panel" aria-labelledby="settings-console-title" hidden>
-        <h3 id="settings-console-title">Діагностика зв’язку</h3>
-        <p id="settings-console-state" class="case-readback" role="status"></p>
-        <div class="case-actions" role="group" aria-label="Команди зчитування через USB">
-          <button id="diagnostic-version" type="button" disabled>Зчитати версію (VERSION?)</button>
-          <button id="diagnostic-led_counts" type="button" disabled>Зчитати кількість LED (LEDS)</button>
+      <section id="settings-console" class="case-panel settings-page console-settings" aria-labelledby="settings-console-title" hidden>
+        <div class="settings-card-head console-heading">
+          <h3 id="settings-console-title" class="settings-page-heading">Консоль</h3>
+          <p id="settings-console-state" class="ui-status" role="status"></p>
         </div>
-        <form id="console-command-form" class="case-form">
-          <label for="console-command">USB-команда ESP32</label>
-          <input id="console-command" type="text" maxlength="192" autocomplete="off" spellcheck="false" placeholder="Наприклад, VERSION?" required disabled>
-          <button id="console-send" type="submit" disabled>Надіслати команду</button>
-        </form>
-        <p class="case-help">Команди можуть змінювати налаштування або стан ПК. Перед кожним надсиланням потрібне підтвердження. Потрібна прошивка з підтримкою синхронізації консолі; команди не повторюються автоматично. Не вводьте секрети, якщо хтось бачить екран.</p>
-        <pre id="console-output" role="status" aria-live="polite"></pre>
-        <p id="diagnostic-result" role="status"></p>
-        <h3 id="diagnostic-journal-title">Журнал діагностики</h3>
-        <p id="diagnostic-journal-empty" class="case-help">Подій ще немає.</p>
-        <ol id="diagnostic-journal" aria-labelledby="diagnostic-journal-title" tabindex="0" hidden></ol>
-        <div class="case-actions">
-          <a id="diagnostics-export" href="/api/diagnostics/export" download>Експорт діагностики (JSON)</a>
-          <a id="diagnostics-zip" href="/api/diagnostics/support.zip" download>Пакет підтримки (ZIP)</a>
+        <div class="console-terminal">
+          <div class="console-toolbar">
+            <span class="console-caption">USB Terminal</span>
+            <div class="console-tools">
+              <label class="console-autoscroll"><input id="console-autoscroll" type="checkbox" checked> Автопрокрутка</label>
+              <button id="console-copy" type="button" disabled>Копіювати</button>
+              <button id="console-download" type="button" disabled>Зберегти .txt</button>
+              <button id="console-clear" type="button" disabled>Очистити</button>
+            </div>
+          </div>
+          <div class="console-shortcuts" role="group" aria-label="Швидкі команди зчитування">
+            <button id="diagnostic-version" type="button" data-console-command="VERSION?" title="Версія та можливості прошивки" disabled>VERSION?</button>
+            <button id="diagnostic-led_counts" type="button" data-console-command="LEDS" title="Кількість LED" disabled>LEDS</button>
+            <button type="button" data-console-command="ARGBSTATE?" title="Стан усіх каналів ARGB" disabled>ARGBSTATE?</button>
+            <button type="button" data-console-command="PINCFG?" title="Призначення GPIO" disabled>PINCFG?</button>
+            <button type="button" data-console-command="HELP" title="Доступні команди" disabled>HELP</button>
+          </div>
+          <div class="console-screen">
+            <p id="console-empty" class="console-empty">Підключіть контролер через USB.</p>
+            <div id="console-output" class="console-output" role="log" aria-label="Історія команд і відповідей USB" aria-live="polite" aria-relevant="additions text" tabindex="0"></div>
+          </div>
+          <form id="console-command-form" class="console-command-form">
+            <label for="console-command" class="console-prompt" aria-label="Команда">&gt;</label>
+            <input id="console-command" type="text" maxlength="192" autocomplete="off" autocapitalize="off" spellcheck="false" list="console-command-list" placeholder="Введіть команду або HELP" aria-label="USB-команда ESP32" title="↑ ↓ — історія команд · Enter — надіслати" aria-keyshortcuts="ArrowUp ArrowDown Enter" required disabled>
+            <button id="console-send" type="submit" disabled>Надіслати</button>
+          </form>
+          <div class="console-footer">
+            <span id="console-run-state" role="status"></span>
+          </div>
         </div>
-        <p class="case-help">Останні спостереження, не поточні вимірювання. Експорт не містить облікових даних або сирого журналу USB.</p>
+        <datalist id="console-command-list">
+          <option value="PING">Перевірка зв’язку</option>
+          <option value="VERSION?">Версія прошивки</option>
+          <option value="LEDS">Кількість LED</option>
+          <option value="ARGBSTATE?">Стан ARGB</option>
+          <option value="PINCFG?">Призначення GPIO</option>
+          <option value="PINCFG FULL?">Повні призначення GPIO</option>
+          <option value="RGBBUDGET?">Струм підсвітки</option>
+          <option value="WIFI STATUS?">Стан Wi-Fi</option>
+          <option value="STATUSLED?">Статус індикатора</option>
+          <option value="STRIPCFG? 1">Налаштування каналу 1</option>
+          <option value="HELP">Довідка команд</option>
+        </datalist>
+        <p id="diagnostic-result" class="ui-status console-feedback" role="status" hidden></p>
       </section>
-      <section id="settings-firmware" class="panel case-panel" aria-labelledby="settings-firmware-title" hidden>
-        <h3 id="settings-firmware-title">Прошивка ESP32</h3>
-        <p id="settings-firmware-port" role="status"></p>
-        <p id="firmware-version" class="case-help" role="status"></p>
-        <p>USB · лише застосунок ESP32-C6 Light для цього роз’єму. NVS і таблиця розділів не записуються. Повний BIN — лише для окремого відновлення.</p>
-        <p id="firmware-release-state" class="case-help" role="status"></p>
-        <p id="firmware-check-feedback" role="status"></p>
-        <div class="case-actions">
-          <button id="firmware-release-check" type="button">Перевірити оновлення прошивки</button>
-          <button id="firmware-release-ota" type="button" disabled>Оновити через LAN (OTA)</button>
-          <button id="firmware-release-usb" type="button" disabled>Оновити через USB</button>
+      <section id="settings-firmware" class="case-panel settings-page firmware-settings" aria-labelledby="settings-firmware-title" hidden>
+        <h3 id="settings-firmware-title" class="settings-page-heading">Прошивка ESP32</h3>
+        <div class="settings-card firmware-release-card">
+          <div class="firmware-current">
+            <div class="settings-card-head">
+              <h4 class="settings-card-title">Поточна прошивка</h4>
+              <p id="settings-firmware-port" class="settings-badge" role="status"></p>
+            </div>
+            <p id="firmware-version" class="firmware-current-version" role="status"></p>
+          </div>
+          <div class="settings-card-head firmware-update-heading">
+            <h4 class="settings-card-title">Оновлення</h4>
+            <button id="firmware-release-check" type="button">Перевірити оновлення</button>
+          </div>
+          <p id="firmware-release-state" class="settings-meta" role="status"></p>
+          <div class="settings-actions firmware-update-actions">
+            <button id="firmware-release-ota" type="button" disabled>Оновити через LAN</button>
+            <button id="firmware-release-usb" type="button" disabled>Оновити через USB</button>
+          </div>
+          <p id="firmware-check-feedback" class="settings-feedback" role="status"></p>
+          <p id="firmware-progress" class="settings-feedback firmware-progress" role="status" aria-live="polite"></p>
         </div>
-        <p id="firmware-inspection" class="case-help" role="status"></p>
-        <details>
-        <summary>Розширене обслуговування · файл із довіреної збірки</summary>
-        <form id="firmware-usb-form" class="case-form" hidden>
-          <label for="firmware-file">BIN застосунку (.bin)</label><input id="firmware-file" type="file" accept=".bin,application/octet-stream" required>
-          <label for="firmware-sha">SHA-256 із довіреної збірки</label><input id="firmware-sha" type="text" maxlength="64" pattern="[0-9A-Fa-f]{64}" spellcheck="false" autocomplete="off" required>
-          <p><label><input id="firmware-confirm" type="checkbox" required> Підтверджую запис цього BIN на перевірений контролер. Arduino Serial Monitor та інші програми, що відкривають COM, закриті.</label></p>
-          <button id="firmware-write" type="submit" value="usb" disabled>Записати через USB</button>
-          <fieldset class="case-form">
-            <legend>LAN · локальне оновлення без підпису</legend>
-            <p id="firmware-ota-reason" class="case-help" role="status"></p>
-            <button id="firmware-ota" type="submit" value="ota" aria-describedby="firmware-ota-reason" disabled>Оновити вибраний BIN через LAN</button>
-          </fieldset>
-        </form>
+        <details class="settings-details firmware-manual">
+          <summary>Встановлення з файла</summary>
+          <div class="settings-details-body">
+            <p id="firmware-inspection" class="settings-meta" role="status"></p>
+            <form id="firmware-usb-form" class="settings-form" hidden>
+              <div class="firmware-inputs">
+                <div class="settings-field">
+                  <label for="firmware-file">BIN застосунку</label>
+                  <input id="firmware-file" type="file" accept=".bin,application/octet-stream" required>
+                </div>
+                <div class="settings-field">
+                  <label for="firmware-sha">SHA-256 збірки</label>
+                  <input id="firmware-sha" type="text" maxlength="64" pattern="[0-9A-Fa-f]{64}" spellcheck="false" autocomplete="off" placeholder="64 символи" required>
+                </div>
+              </div>
+              <label class="settings-confirmation"><input id="firmware-confirm" type="checkbox" required><span>Підтверджую запис вибраного BIN. COM-порт вільний.</span></label>
+              <div class="settings-actions">
+                <button id="firmware-write" type="submit" value="usb" disabled>Записати через USB</button>
+                <button id="firmware-ota" type="submit" value="ota" aria-describedby="firmware-ota-reason" disabled>Записати через LAN</button>
+              </div>
+              <p id="firmware-ota-reason" class="settings-meta" role="status"></p>
+            </form>
+          </div>
         </details>
-        <p id="firmware-progress" role="status"></p>
       </section>
-      <section id="settings-windows" class="panel case-panel" aria-labelledby="settings-windows-title" hidden>
-        <h3 id="settings-windows-title">Windows / ПК</h3>
-        <p id="settings-browser"></p><p id="settings-origin"></p>
-        <p id="windows-release-state" class="case-help" role="status"></p>
-        <p id="windows-check-feedback" role="status"></p>
-        <button id="windows-release-check" type="button">Перевірити оновлення програми</button>
-        <fieldset id="pc-sensor-settings" class="case-form">
-          <legend>Датчики ПК</legend>
-          <label for="pc-sensor-interval">Інтервал опитування датчиків ПК</label>
-          <select id="pc-sensor-interval" aria-describedby="pc-sensor-help" disabled>
-            <option value="500">2 Гц · 0,5 с</option><option value="1000">1 Гц · 1 с</option>
-            <option value="1500">0,67 Гц · 1,5 с</option><option value="2000">0,5 Гц · 2 с</option>
-            <option value="3000">0,33 Гц · 3 с</option>
-          </select>
-          <p id="pc-sensor-help" class="case-help">Зберігається на цьому ПК. Це цільовий інтервал CPU/GPU; повільні джерела мають власні обмеження. Браузер відображає останні доступні дані.</p>
-          <button id="pc-sensor-retry" type="button" disabled>Повторити опитування всіх</button>
-          <p id="pc-sensor-feedback" role="status"></p>
-          <p id="pc-sensor-state" role="status"></p>
-          <p id="pc-sensor-last-poll" hidden>Останнє опитування: <time></time></p>
-          <p id="pc-sensor-helper" class="case-help"></p>
-        </fieldset>
-        <fieldset id="windows-host" class="case-form" hidden>
-          <legend>Фоновий режим Windows</legend>
-          <p class="case-help">Закриття браузера не зупиняє Light. Відкрийте або завершіть Light через значок у треї. Завдання входу запускає той самий Light без підвищення прав.</p>
-          <p id="windows-host-logon" role="status"></p>
-          <div class="case-actions">
-            <button type="button" data-windows-host="enable">Увімкнути запуск при вході</button>
-            <button type="button" data-windows-host="test">Перевірити запуск Light</button>
-            <button type="button" data-windows-host="remove">Видалити завдання входу</button>
+      <section id="settings-windows" class="case-panel settings-page windows-settings" aria-labelledby="settings-windows-title">
+        <h3 id="settings-windows-title" class="settings-page-heading">Windows / ПК</h3>
+        <div class="windows-settings-grid">
+          <div id="windows-host" class="windows-host-cards" hidden>
+            <section class="settings-card windows-startup-card" aria-labelledby="windows-startup-title">
+              <div class="settings-card-head">
+                <h4 id="windows-startup-title" class="settings-card-title">Автозапуск Light</h4>
+                <button type="button" data-windows-host="refresh">Перевірити стан</button>
+              </div>
+              <p id="windows-host-logon" class="settings-meta" role="status"></p>
+              <div class="settings-actions">
+                <button type="button" data-windows-host="enable">Увімкнути автозапуск</button>
+                <button type="button" data-windows-host="test">Перевірити запуск</button>
+                <button type="button" data-windows-host="remove">Вимкнути автозапуск</button>
+              </div>
+            </section>
+            <section class="settings-card windows-helper-card" aria-labelledby="windows-helper-title">
+              <div class="settings-card-head">
+                <h4 id="windows-helper-title" class="settings-card-title">Помічник датчиків</h4>
+              </div>
+              <p id="windows-host-helper" class="settings-meta" role="status"></p>
+              <p id="pc-sensor-helper" class="settings-meta"></p>
+              <div class="settings-actions">
+                <button type="button" data-windows-host="helper_install">Встановити / оновити помічник</button>
+                <button type="button" data-windows-host="helper_remove">Видалити помічник</button>
+              </div>
+            </section>
+            <p id="windows-host-feedback" class="settings-feedback windows-host-feedback" role="status"></p>
           </div>
-          <h4>Привілейований помічник датчиків</h4>
-          <p class="case-help">Спільний з FanARGBControl. Має окреме завдання з підвищеними правами й передає лише вимірювання. Встановлення, оновлення та видалення потребують підтвердження Windows (UAC).</p>
-          <p id="windows-host-helper" role="status"></p>
-          <div class="case-actions">
-            <button type="button" data-windows-host="helper_install">Встановити / оновити помічник</button>
-            <button type="button" data-windows-host="helper_remove">Видалити помічник</button>
-            <button type="button" data-windows-host="refresh">Перевірити завдання Windows</button>
-          </div>
-          <p id="windows-host-feedback" role="status"></p>
-        </fieldset>
+          <section id="pc-sensor-settings" class="settings-card windows-polling-card" aria-labelledby="windows-polling-title">
+            <h4 id="windows-polling-title" class="settings-card-title">Датчики ПК</h4>
+            <div class="windows-polling-controls">
+              <label for="pc-sensor-interval">Інтервал опитування</label>
+              <div class="windows-polling-actions">
+                <select id="pc-sensor-interval" aria-describedby="pc-sensor-help" disabled>
+                  <option value="500">0,5 с</option><option value="1000">1 с</option>
+                  <option value="1500">1,5 с</option><option value="2000">2 с</option>
+                  <option value="3000">3 с</option>
+                </select>
+                <button id="pc-sensor-retry" type="button" disabled>Оновити зараз</button>
+              </div>
+            </div>
+            <span id="pc-sensor-help" hidden>Інтервал оновлення показників.</span>
+            <div class="windows-sensor-status">
+              <p id="pc-sensor-state" role="status"></p>
+              <p id="pc-sensor-last-poll" class="settings-meta" hidden>Оновлено: <time></time></p>
+            </div>
+            <p id="pc-sensor-feedback" class="settings-feedback" role="status"></p>
+          </section>
+          <section class="settings-card windows-update-card" aria-labelledby="windows-update-title">
+            <div class="settings-card-head">
+              <h4 id="windows-update-title" class="settings-card-title">Оновлення Light</h4>
+              <button id="windows-release-check" type="button">Перевірити оновлення</button>
+            </div>
+            <p id="windows-release-state" class="settings-meta" role="status"></p>
+            <p id="windows-check-feedback" class="settings-feedback" role="status"></p>
+          </section>
+        </div>
       </section>
       <section id="settings-graphs" class="panel case-panel" aria-labelledby="settings-graphs-title" hidden>
-        <h3 id="settings-graphs-title">Графіки датчиків ПК</h3>
+        <div class="settings-card-head"><h3 id="settings-graphs-title">Графіки датчиків ПК</h3><span class="ui-status">5 хв</span></div>
         <div class="control-pair graph-control">
           <select id="sensor-graph-select" aria-label="Датчик для графіка" disabled></select>
           <output id="sensor-graph-value">Невідомо</output>
         </div>
         <svg id="sensor-plot" viewBox="0 0 720 250" role="img" aria-label="Історія значень обраного датчика"></svg>
         <p id="sensor-graph-note" class="case-help" role="status"></p>
-        <a id="sensor-csv" href="/api/sensor-history.csv" download hidden>Завантажити CSV за останні 24 години (до 50 000 рядків)</a>
+        <a id="sensor-csv" href="/api/sensor-history.csv" download hidden>Експорт CSV · 24 години</a>
       </section>
     </section>
     <dialog id="argb-profile-dialog" aria-labelledby="argb-profile-dialog-title">
@@ -709,10 +853,10 @@
     <dialog id="case-dimensions" aria-labelledby="case-dimensions-title">
       <form id="case-size-form" class="case-form">
         <h3 id="case-dimensions-title">Контур корпусу</h3>
-        <label for="case-appearance">Вигляд корпусу Vinga</label>
+        <label for="case-appearance">Вигляд корпусу</label>
         <select id="case-appearance"><option value="atx">Vinga Elegant</option><option value="glass">Каркас</option><option value="schematic">Схема</option></select>
         <p><label class="preview-check"><input id="case-snap" type="checkbox"> Прив’язка до сітки</label></p>
-        <p class="case-help">Координати в міліметрах. Схема не перевіряє зазори; виміряйте внутрішні розміри.</p>
+
         <label for="case-depth">Глибина X, мм</label><input id="case-depth" type="number" min="160" max="1000" required>
         <label for="case-width">Ширина Y, мм</label><input id="case-width" type="number" min="160" max="1000" required>
         <label for="case-height">Висота Z, мм</label><input id="case-height" type="number" min="160" max="1000" required>

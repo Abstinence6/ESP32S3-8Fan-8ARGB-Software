@@ -114,7 +114,7 @@ class ProfileBrowserTest(unittest.TestCase):
         self.select.select_option(choice)
         self.dialog.get_by_role('button', name='Застосувати', exact=True).click()
         expect(self.dialog).to_be_hidden()
-        expect(self.page.locator('#argb-profile-status')).to_contain_text('підтверджено зчитуванням ESP32')
+        expect(self.page.locator('#argb-profile-status')).to_contain_text('Застосовано')
         self.assertEqual(self.wire.writes(), ['LED 1 1 2 3'])
         apply, origin, session = self.posts[-1]
         self.assertEqual((origin, session), (self.origin, self.session))
@@ -143,7 +143,7 @@ class ProfileBrowserTest(unittest.TestCase):
         self.dialog.get_by_role('button', name='Застосувати: Яскравість', exact=True).click()
         self.dialog.get_by_role('button', name='Застосувати', exact=True).click()
         expect(self.dialog.get_by_role('alert')).to_contain_text('не підтвердив')
-        expect(self.page.locator('#argb-profile-status')).not_to_contain_text('підтверджено зчитуванням ESP32')
+        expect(self.page.locator('#argb-profile-status')).not_to_contain_text('Застосовано')
         self.assertEqual([post['action'] for post, _, _ in self.posts], ['create', 'apply'])
         self.assertEqual(self.wire.writes(), ['BRIGHT 1 70'])
         self.assertEqual(self.page_errors, [])

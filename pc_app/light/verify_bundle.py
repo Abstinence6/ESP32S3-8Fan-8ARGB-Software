@@ -37,7 +37,9 @@ REQUIRED_MODULES = IPC_MODULES | LIGHT_MODULES | LIGHT_PROTOCOL_MODULES | {
     "cryptography.hazmat.primitives.asymmetric.ec", "pefile", "soundcard", "soundcard.mediafoundation", "zeroconf", "ifaddr",
 }
 ASSETS = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css"),
-          "/app.js": ("app.js", "text/javascript")}
+          "/app.js": ("app.js", "text/javascript"),
+          "/case-3d.css": ("case-3d.css", "text/css"),
+          "/case-3d.js": ("case-3d.js", "text/javascript")}
 REQUIRED_FILES = {f"pc_app/light/static/{name}" for name, _ in ASSETS.values()} | {
     "esptool/targets/stub_flasher/1/esp32c6.json", "pc_app/light/light-build.json",
     "soundcard/mediafoundation.py.h",
@@ -80,6 +82,7 @@ def verify_contents(modules: set[str], entries: dict[str, str]) -> None:
         raise ValueError(f"Expected only light_entry as the application entry, found {sorted(scripts)}")
     unexpected.update(name for name in names if (
         name.rsplit("/", 1)[-1] in {"sensorhelper.exe", "gnwinfo.exe", "gnwinfox86.exe", "nwinfox86.exe"}
+        or (name.startswith("pc_app/light/static/demo-") and name.endswith(".js"))
         or (name.rsplit("/", 1)[-1].startswith("qt6") and name.endswith(".dll")
             and name.rsplit("/", 1)[-1] not in REQUIRED_NATIVE | {'qt6svg.dll'})
         or (name.startswith("pyside6/qt") and name.endswith(".pyd")

@@ -2,6 +2,7 @@
 import http.client
 from io import BytesIO
 import json
+from pathlib import Path
 from threading import Thread
 import unittest
 from zipfile import ZipFile
@@ -19,7 +20,7 @@ class DiagnosticsWire(ControllerWire):
     def __init__(self):
         super().__init__()
         self.replies = {
-            b'VERSION?\n': b'FW VERSION=13 SERIAL=8 TARGET=ESP32C6_LIGHT PINCFG=1 STATUS_LED=1 USB=CDC OTA=1\r\n',
+            b'VERSION?\n': b'FW VERSION=13 SERIAL=8 TARGET=ESP32C6_LIGHT PINCFG=1 STATUS_LED=1 USB=CDC OTA=1 CONSOLE_SYNC=1\r\n',
             b'OTA?\n': b'OTA TARGET=FANARGB-OTA-V1:ESP32C6-LIGHT-CDC VERSION=7\r\n',
             b'STATUSLED?\n': b'STATUS_LED GPIO=8 TX=OK ATTEMPTS=3 OK=2 FAIL=1 LAST_FAIL_STAGE=WAIT LAST_FAIL_ERR=263\r\n',
             b'PINCFG?\n': b'PINCFG STATE=VALID PENDING=1 ALLOWED=0,1,2,3,18,19,20,21,22,23 '
@@ -28,6 +29,10 @@ class DiagnosticsWire(ControllerWire):
         }
 
     def write(self, payload):
+        if payload.startswith(b'CONSOLE_SYNC '):
+            self.commands.append(payload.decode('ascii').strip())
+            self.out.append(payload.rstrip(b'\r\n') + b'\r\n')
+            return len(payload)
         if payload not in self.replies:
             return super().write(payload)
         self.commands.append(payload[:-1].decode('ascii'))
@@ -202,7 +207,7 @@ class DiagnosticsHttpTest(unittest.TestCase):
                          (200, {'counts': [30] + [0] * 7}))
         self.assertEqual(self.wire.commands, ['VERSION?', 'LEDS'])
 
-    def test_chromium_console_downloads_and_read_only_journal_at_narrow_width(self):
+    def test_chromium_terminal_history_download_and_disconnect_at_narrow_width(self):
         try:
             from playwright.sync_api import expect, sync_playwright  # pyright: ignore[reportMissingImports]
         except ImportError:
@@ -215,28 +220,31 @@ class DiagnosticsHttpTest(unittest.TestCase):
             page.locator('[data-workspace="controller-workspace"]').click()
             page.locator('[data-controller="settings-console"]').click()
             expect(page.locator('#lighting-diagnostics-results')).to_have_count(0)
-            expect(page.locator('#diagnostic-journal')).to_contain_text('USB підключено')
-            with page.expect_request('**/api/diagnostics/console') as request:
+            expect(page.locator('#diagnostics-export, #diagnostics-zip, #diagnostic-journal')).to_have_count(0)
+            expect(page.locator('#console-output')).to_contain_text('USB підключено')
+            with page.expect_request('**/api/diagnostics/command') as request:
                 page.locator('#diagnostic-led_counts').click()
-            self.assertEqual(request.value.post_data_json, {'operation': 'led_counts'})
+            self.assertEqual(request.value.post_data_json, {'command': 'LEDS', 'confirm': True})
             self.assertEqual(request.value.headers['x-light-usb-session'], self.session)
-            expect(page.locator('#diagnostic-result')).to_contain_text('30, 0, 0, 0, 0, 0, 0, 0')
-            expect(page.locator('#diagnostic-journal')).to_contain_text('Зчитано кількість LED')
-            for link, filename in (('#diagnostics-export', 'fanargb-light-diagnostics.json'),
-                                   ('#diagnostics-zip', 'fanargb-light-support.zip')):
-                with page.expect_download() as download:
-                    page.locator(link).click()
-                self.assertEqual(download.value.suggested_filename, filename)
-                if filename.endswith('.zip'):
-                    with ZipFile(download.value.path()) as bundle:
-                        saved = json.loads(bundle.read('diagnostics.json'))
-                else:
-                    saved = json.loads(download.value.path().read_bytes())
-                self.assertEqual(saved['journal'][-1]['event'], 'console_led_counts')
+            expect(page.locator('#console-output')).to_contain_text('LEDCOUNTS 30 0 0 0 0 0 0 0')
+            command = page.locator('#console-command')
+            expect(command).to_be_enabled()
+            command.press('ArrowUp')
+            expect(command).to_have_value('LEDS')
+            command.press('ArrowDown')
+            expect(command).to_have_value('')
+            with page.expect_download() as download:
+                page.locator('#console-download').click()
+            self.assertRegex(download.value.suggested_filename, r'^light-console-.*\.txt$')
+            saved = Path(download.value.path()).read_text(encoding='utf-8')
+            self.assertIn('> LEDS', saved)
+            self.assertIn('< LEDCOUNTS 30 0 0 0 0 0 0 0', saved)
             page.locator('#disconnect').click()
             expect(page.locator('#diagnostic-led_counts')).to_be_disabled()
             expect(page.locator('#diagnostic-version')).to_be_disabled()
+            expect(command).to_be_disabled()
             expect(page.locator('#diagnostic-result')).to_be_empty()
-            expect(page.locator('#diagnostics-zip')).to_be_visible()
+            expect(page.locator('#console-output')).to_contain_text('LEDCOUNTS 30 0 0 0 0 0 0 0')
+            expect(page.locator('#console-download')).to_be_enabled()
             self.assertTrue(page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
             self.assertEqual(errors, [])

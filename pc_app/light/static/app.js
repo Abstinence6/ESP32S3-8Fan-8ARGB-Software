@@ -23,12 +23,11 @@ let renderedPorts = '';
 let renderedSensors = '';
 let gpioReadback = null;
 let gpioFeedback = '';
+let gpioFeedbackTone = 'muted';
 const gpioRows = [];
 const gpioPinDrafts = new Map();
 const gpioCountDrafts = new Map();
 let lightingDiagnostics = null;
-let diagnosticResult = null;
-let renderedDiagnosticJournal = '';
 let lastDeviceSession = null;
 const usbSession = (state = snapshot) => state?.connected && !state.firmware?.active ? state.session ?? null : null;
 const lanSession = (state = snapshot) => state?.lan?.advanced && !state.firmware?.active ? state.lan.session ?? null : null;
@@ -42,6 +41,17 @@ const hostRequest = (path) => path === '/api/pc-sensors' || path.startsWith('/ap
 function setText(id, text) {
   const node = byId(id);
   if (node.textContent !== text) node.textContent = text;
+}
+
+function setUiStatus(id, label, tone = 'muted', detail = '') {
+  const node = byId(id);
+  if (!node) return;
+  if (node.textContent !== label) node.textContent = label;
+  node.classList.add('ui-status');
+  node.dataset.tone = tone;
+  node.hidden = !label;
+  if (detail) node.title = detail;
+  else node.removeAttribute('title');
 }
 
 function showBrightnessPercent(id) {
@@ -74,36 +84,44 @@ function hasPort(port) {
     snapshot.ports.some((entry) => entry.device === port);
 }
 
+function configuredLanConnection(value) {
+  const target = normalizeLanTarget(rememberedLanTarget);
+  return target && value === `lan:${target.ip}` ? target : null;
+}
+
 function updateConnectButton() {
-  byId('connect').disabled = busy || !hasPort(byId('port').value);
+  const value = byId('port').value;
+  byId('connect').disabled = busy || !(hasPort(value) || canConnectLan() && configuredLanConnection(value));
 }
 
 function renderPorts() {
   const ports = snapshot?.ports ?? [];
+  const lanTarget = normalizeLanTarget(rememberedLanTarget);
+  const connections = ports.map(({device, label}) => ({value: device,
+    label: nonempty(label) && label !== device ? `${device} · ${label}` : device}));
+  if (lanTarget) connections.push({value: `lan:${lanTarget.ip}`, label: `${lanTarget.ip} · LAN`});
   const select = byId('port');
-  const portKey = JSON.stringify(ports);
+  const portKey = JSON.stringify(connections);
   if (portKey !== renderedPorts) {
     const previous = select.value;
-    select.replaceChildren(new Option(ports.length ? 'Оберіть порт' : 'Порти не знайдено', ''),
-      ...ports.map(({device, label}) => new Option(nonempty(label) && label !== device ? `${device} · ${label}` : device, device)));
-    if (hasPort(previous)) select.value = previous;
+    select.replaceChildren(new Option(connections.length ? 'Оберіть підключення' : 'Підключень не знайдено', ''),
+      ...connections.map(({value, label}) => new Option(label, value)));
+    if (connections.some(({value}) => value === previous)) select.value = previous;
     renderedPorts = portKey;
   }
   byId('connect-form').hidden = snapshot?.connected !== false || snapshot.firmware?.active === true || snapshot.lan?.reserved === true;
-  select.disabled = busy || !ports.length;
+  select.disabled = busy || !connections.length;
   updateConnectButton();
   const auto = snapshot?.auto_connect;
-  const connected = snapshot?.connected === true;
+  const connected = snapshot?.connected === true || snapshot?.lan?.reserved === true;
   byId('disconnect').hidden = !connected && auto?.armed !== true;
-  byId('disconnect').disabled = busy;
+  byId('disconnect').disabled = busy || snapshot?.firmware?.active === true;
   setText('disconnect', connected ? 'Відключити' : 'Зупинити автопідключення');
   byId('auto-connect-setting').hidden = typeof auto?.enabled !== 'boolean';
   if (!busy) byId('auto-connect').checked = auto?.enabled === true;
   byId('auto-connect').disabled = busy || snapshot?.firmware?.active === true || snapshot?.lan?.reserved === true;
-  setText('auto-connect-note', !auto?.enabled ? 'Автопідключення вимкнено.' :
-    !auto.remembered ? 'Підключіть контролер з унікальним USB-серійним номером вручну один раз.' :
-    auto.armed ? 'Після запуску або втрати зв’язку Light шукає лише запам’ятований контролер.' :
-    'Призупинено. Підключіть контролер вручну.');
+  setUiStatus('auto-connect-note', !auto?.enabled || auto.armed ? '' :
+    !auto.remembered ? 'Потрібен USB' : 'Призупинено', 'muted');
 }
 
 function controllerAddressKnown() {
@@ -129,31 +147,26 @@ function renderChannelAvailability() {
   byId('channel-connect').hidden = !disconnected;
   byId('channel-gpio').hidden = !noLeds || pins?.supported === false;
   if (available) return;
-  let note = 'Дані про канали недоступні.';
-  if (snapshot?.firmware?.active) note = 'Триває оновлення прошивки. Дочекайтеся відновлення USB-зв’язку.';
-  else if (disconnected) note = nonempty(snapshot.error) ?
-    'Зв’язок із контролером через USB не встановлено. Перевірте кабель і порт та підключіться знову.' :
-    'Підключіть контролер через USB, щоб зчитати канали ARGB.';
-  else if (unconfigured) note = pins.pending ? 'Призначення GPIO збережено, але ще не застосовано. На контролері немає активних виходів ARGB.' :
-    'На контролері немає налаштованих каналів ARGB. Перевірте призначення виходів у розділі GPIO.';
-  else if (noLeds && pins?.supported && !pins.pending && pins.effective.some((pin) => pin !== -1)) {
-    note = 'GPIO вже активні, але контролер повідомляє 0 LED на всіх каналах ARGB.' +
-      (pins.writable ? ' Вкажіть кількість LED для підключеної стрічки в налаштуваннях GPIO.' : '');
-  } else if (noLeds) note = 'Контролер повідомляє 0 LED на всіх каналах ARGB.';
-  else if (lanSession() && channels.some((row) => row.effect === 'external')) note = 'Виходами керує зовнішній RGB-потік.';
-  setText('channel-note', note);
+  const note = snapshot?.firmware?.active ? 'Оновлення прошивки…' :
+    disconnected ? (snapshot.error || 'Підключіть контролер') :
+    unconfigured ? (pins.pending ? 'Потрібен перезапуск' : 'Налаштуйте виходи GPIO') :
+    noLeds ? 'Вкажіть кількість LED' :
+    lanSession() && channels.some((row) => row.effect === 'external') ? 'Зовнішнє керування' : 'Канали недоступні';
+  setUiStatus('channel-note', note, snapshot?.error ? 'error' : 'muted');
 }
+
 
 function renderSensors() {
   const sensors = snapshot?.sensors ?? [];
   const error = nonempty(snapshot?.sensor_error) ? snapshot.sensor_error : '';
   renderPcSensorSettings(sensors.length, error);
-  byId('sensor-error').hidden = !error;
-  setText('sensor-error', error);
+  setUiStatus('sensor-error', error, 'error');
+  byId('sensor-empty').hidden = sensors.length > 0;
+  setUiStatus('sensor-note', sensors.length ? '' : snapshot?.pc_sensors?.supported === false ?
+    'Потрібен Windows' : snapshot?.pc_sensors?.last_poll_ms === null ? 'Очікуємо показники…' : 'Немає показників');
   const key = JSON.stringify(sensors);
   if (key === renderedSensors) return;
   renderedSensors = key;
-  byId('sensor-note').hidden = sensors.length > 0;
   byId('sensors').replaceChildren(...sensors.map(({name, value, unit}) => {
     const row = document.createElement('div');
     const label = document.createElement('dt');
@@ -172,17 +185,20 @@ let pcSensorAction = false;
 const pcSensorInterval = byId('pc-sensor-interval');
 const pcSensorRetry = byId('pc-sensor-retry');
 const pcSensorTime = byId('pc-sensor-last-poll').querySelector('time');
-const pcSensorClock = new Intl.DateTimeFormat('uk-UA', {dateStyle: 'short', timeStyle: 'medium'});
+const pcSensorClock = new Intl.DateTimeFormat('uk-UA', {timeStyle: 'medium'});
+
 
 function renderPcSensorSettings(count, error) {
   const status = snapshot?.pc_sensors;
   pcSensorInterval.disabled = pcSensorAction || !status?.supported;
   pcSensorRetry.disabled = pcSensorAction || !status?.running;
   if (!pcSensorAction) pcSensorInterval.value = status?.supported ? String(status.interval_ms) : '';
-  const state = !status ? 'Стан опитування невідомий.' : !status.supported ? 'Датчики ПК доступні лише у Windows.' :
-    status.stale || !status.running ? 'Опитування недоступне.' : status.last_poll_ms === null ? 'Очікуємо перше опитування…' :
-    count ? `Доступні показання: ${number.format(count)}.` : 'Доступних показань поки немає.';
-  setText('pc-sensor-state', [state, error].filter(Boolean).join(' '));
+  const state = !status ? 'Стан невідомий' : !status.supported ? 'Лише Windows' :
+    status.stale || !status.running ? 'Опитування недоступне' : status.last_poll_ms === null ? 'Очікуємо показники…' :
+    count ? `${number.format(count)} датчиків` : 'Немає показників';
+  const healthy = status?.supported && status.running && !status.stale && count > 0;
+  setUiStatus('pc-sensor-state', error || state, error ? 'error' : healthy ? 'success' :
+    status?.supported && (!status.running || status.stale) ? 'warning' : 'muted');
   const observed = Number.isFinite(status?.last_poll_ms);
   byId('pc-sensor-last-poll').hidden = !observed;
   if (observed) {
@@ -190,18 +206,19 @@ function renderPcSensorSettings(count, error) {
     if (pcSensorTime.dateTime !== date.toISOString()) {
       pcSensorTime.dateTime = date.toISOString();
       pcSensorTime.textContent = pcSensorClock.format(date);
+      pcSensorTime.title = date.toLocaleString('uk-UA');
     }
   }
   const helper = status?.helper_connected;
-  setText('pc-sensor-helper', !status?.supported ? '' : `Привілейований помічник: ${
-    helper === true ? 'на зв’язку.' : helper === false ? 'зв’язку немає.' : 'стан не підтверджено.'}`);
+  setUiStatus('pc-sensor-helper', !status?.supported ? '' : helper === true ? 'На зв’язку' :
+    helper === false ? 'Немає зв’язку' : 'Стан зв’язку невідомий', helper === true ? 'success' : helper === false ? 'warning' : 'muted');
 }
 
 async function savePcSensorAction(action, payload) {
   if (pcSensorAction) return;
   pcSensorAction = true;
   renderSensors();
-  setText('pc-sensor-feedback', '');
+  setUiStatus('pc-sensor-feedback', '');
   try {
     await request(`/api/pc-sensors/${action}`, payload);
     await reading;
@@ -210,9 +227,9 @@ async function savePcSensorAction(action, payload) {
     if (action === 'interval' && result?.pc_sensors?.interval_ms !== payload.interval_ms) {
       throw new Error('Збережений інтервал не підтверджено.');
     }
-    setText('pc-sensor-feedback', action === 'interval' ? 'Інтервал опитування збережено.' : 'Повторне опитування заплановано.');
+    setUiStatus('pc-sensor-feedback', action === 'interval' ? 'Інтервал збережено' : 'Опитування заплановано', action === 'interval' ? 'success' : 'muted');
   } catch (error) {
-    setText('pc-sensor-feedback', messageFor(error));
+    setUiStatus('pc-sensor-feedback', messageFor(error), 'error');
   } finally {
     pcSensorAction = false;
     renderSensors();
@@ -233,14 +250,15 @@ function render() {
   setText('status', snapshot?.firmware?.active ? 'Оновлення USB' :
     lan?.session ? 'Підключено через LAN' :
     {connected: 'Підключено', disconnected: 'Не підключено', unknown: 'Стан невідомий'}[state]);
-  setText('connection-note', lan?.session ? `LAN: ${lan.identity.ip} · ${lan.identity.device_id}` :
-    state === 'connected' ? `Порт: ${nonempty(snapshot.port) ? snapshot.port : unknown}` :
-    state === 'disconnected' ? 'Підключіть контролер, щоб керувати підсвіткою.' : 'Немає актуальних даних з локального сервера.');
+  setText('connection-note', lan?.session ? `${lan.identity.ip} · LAN` :
+    state === 'connected' ? `${nonempty(snapshot.port) ? snapshot.port : unknown} · USB` : '');
+  byId('connection-note').hidden = state !== 'connected';
+  byId('connection-note').title = lan?.session ? lan.identity.device_id || '' : '';
   byId('operation').hidden = !busy;
   setText('operation', busy ? 'Очікуємо відповідь контролера…' : '');
   showError([...new Set([actionError, readError].filter(Boolean))].join(' '));
-  renderPorts();
   renderLan();
+  renderPorts();
   renderChannelAvailability();
   renderSensors();
   renderCaseReadback();
@@ -305,9 +323,8 @@ async function readState() {
       channelDevices.clear();
       channelDrafts.clear();
       sceneReadbacks.clear();
-      inputReadback = budgetReadback = null;
+      inputReadback = null;
       byId('case-scene-boot').checked = false;
-      byId('channel-budget-form').reset();
       showSensorChoices();
       networkSettings.mqtt = null;
       mqttBrokerDirty = false;
@@ -316,7 +333,6 @@ async function readState() {
       setText('mqtt-feedback', '');
       if (gpioReadback || session) gpioFeedback = '';
       gpioReadback = firmwareIdentity = firmwareCompatibility = lightingDiagnostics = receiverReadback = null;
-      diagnosticResult = null;
       gpioPinDrafts.clear();
       gpioCountDrafts.clear();
       byId('gpio-form').reset();
@@ -376,10 +392,16 @@ byId('channel-connect').addEventListener('click', () => {
 byId('connect-form').addEventListener('submit', (event) => {
   event.preventDefault();
   const port = byId('port').value;
-  runAction('/api/connect', {port}, () => hasPort(port));
+  const target = configuredLanConnection(port);
+  if (target) {
+    runAction('/api/lan/connect', target, () => canConnectLan() && !!configuredLanConnection(port),
+      () => rememberLanTarget(target, 'connected'));
+  } else runAction('/api/connect', {port}, () => hasPort(port));
 });
 byId('disconnect').addEventListener('click', () => {
-  runAction('/api/disconnect', {}, () => !snapshot?.firmware?.active &&
+  if (snapshot?.lan?.reserved) {
+    runAction('/api/lan/disconnect', {}, () => !snapshot?.firmware?.active && snapshot?.lan?.reserved === true);
+  } else runAction('/api/disconnect', {}, () => !snapshot?.firmware?.active &&
     (snapshot?.connected === true || snapshot?.auto_connect?.armed === true));
 });
 byId('auto-connect').addEventListener('change', (event) => {
@@ -400,33 +422,88 @@ const canConnectLan = () => Boolean(snapshot?.lan && !snapshot.connected && !sna
 const currentLanChannel = () => snapshot?.lan?.session && snapshot.lan.channels.find(
   (row) => row.available && row.channel === Number(lanChannel.value));
 
+const lanTargetStorageKey = 'light.lan.target.v1';
+const validLanIp = (value) => typeof value === 'string' && /^(?:\d{1,3}\.){3}\d{1,3}$/.test(value) &&
+  value.split('.').every((part) => Number(part) <= 255);
+const normalizeLanTarget = (value) => validLanIp(value?.ip) ? {ip: value.ip,
+  device_id: nonempty(value.device_id) ? value.device_id : null, target: nonempty(value.target) ? value.target : null} : null;
+let rememberedLanTarget = null;
+try {
+  const stored = JSON.parse(localStorage.getItem(lanTargetStorageKey));
+  const target = normalizeLanTarget(stored);
+  if (target) rememberedLanTarget = {...target, source: ['manual', 'connected', 'receiver'].includes(stored.source) ? stored.source : 'manual'};
+} catch { /* This page still works without storage. */ }
+let lanTargetEdited = false;
+if (rememberedLanTarget) lanIp.value = rememberedLanTarget.ip;
+
+function rememberLanTarget(value, source = 'manual') {
+  const target = normalizeLanTarget(value);
+  if (!target || source === 'receiver' && rememberedLanTarget && rememberedLanTarget.source !== 'receiver') return;
+  const next = {...target, source};
+  if (JSON.stringify(next) === JSON.stringify(rememberedLanTarget)) return;
+  rememberedLanTarget = next;
+  try { localStorage.setItem(lanTargetStorageKey, JSON.stringify(next)); } catch { /* Session-local fallback. */ }
+  if (!lanTargetEdited && !lanCandidate.value) lanIp.value = target.ip;
+}
+
+// Refresh only receiver-derived LAN targets when Wi-Fi changes.
+function forgetReceiverLanTarget() {
+  if (rememberedLanTarget?.source !== 'receiver') return;
+  const previousIp = rememberedLanTarget.ip;
+  rememberedLanTarget = null;
+  try { localStorage.removeItem(lanTargetStorageKey); } catch { /* Session-local fallback. */ }
+  // Keep anything explicitly typed or selected by the user.
+  if (!lanTargetEdited && !lanCandidate.value && lanIp.value === previousIp) lanIp.value = '';
+}
+
+function invalidateReceiverReadback() {
+  receiverReadback = null;
+  readbacks.delete('receivers');
+  forgetReceiverLanTarget();
+}
+
+function currentLanTarget() {
+  if (lanCandidate.value) {
+    try { return normalizeLanTarget(JSON.parse(lanCandidate.value)); } catch { return null; }
+  }
+  return normalizeLanTarget({ip: lanIp.value.trim()});
+}
+
 function renderLan() {
   const lan = snapshot?.lan;
   byId('lan-settings').hidden = !lan;
+  byId('settings-lan-state').hidden = Boolean(lan);
+  setUiStatus('settings-lan-state', lan ? '' : 'LAN недоступний', 'muted');
   renderReceivers();
-  byId('lan-panel').hidden = !lan?.reserved;
+  if (lan?.session) rememberLanTarget(lan.identity, 'connected');
+  byId('lan-panel').hidden = !lan?.reserved || !!lanSession();
   byId('usb-lighting').hidden = lan?.reserved === true && !lanSession();
-  byId('lan-expanded-note').hidden = !lanSession();
+  byId('lan-expanded-note').hidden = true;
   if (!lan) return;
   const candidateKey = JSON.stringify(lan.candidates);
   if (candidateKey !== lanCandidateKey) {
     const previous = lanCandidate.value;
     lanCandidate.replaceChildren(new Option('Ввести IPv4 вручну', ''), ...lan.candidates.map(({ip, device_id, target}) =>
-      new Option(`${device_id} · ${ip} · ${target.split('-').at(-1)}`, JSON.stringify({ip, device_id, target}))));
+      new Option(`${device_id} · ${ip}`, JSON.stringify({ip, device_id, target}))));
     if ([...lanCandidate.options].some((option) => option.value === previous)) lanCandidate.value = previous;
     lanCandidateKey = candidateKey;
   }
   byId('lan-connect-form').hidden = lan.reserved;
   byId('lan-search').disabled = busy || lan.searching;
-  lanCandidate.disabled = busy || lan.searching || !lan.candidates.length;
+  lanCandidate.disabled = busy || lan.searching;
   lanIp.disabled = busy || Boolean(lanCandidate.value);
-  byId('lan-connect').disabled = busy || !canConnectLan() || !(lanCandidate.value || lanIp.value);
+  const selection = currentLanTarget();
+  byId('lan-save').disabled = busy || !selection;
+  byId('lan-connect').disabled = busy || !canConnectLan() || !selection;
   byId('lan-disconnect').hidden = !lan.reserved;
   byId('lan-disconnect').disabled = busy;
-  setText('lan-status', lan.error || lan.search_error || (lan.connecting ? 'Перевірка контролера LAN…' :
-    lan.session ? `Підтверджений варіант: ${lan.identity.target.split('-').at(-1)}${lan.release ? ` · випуск ${lan.release}` : ''}.` :
-    lan.searching ? 'Пошук контролерів…' : snapshot.connected ? 'Спочатку відключіть USB.' :
-    lan.candidates.length ? `Знайдено: ${lan.candidates.length}.` : ''));
+  const lanError = lan.error || lan.search_error;
+  setUiStatus('lan-status', lanError || (lan.connecting ? 'Підключення…' :
+    lan.session ? `Підключено · ${lan.identity.ip}` : lan.searching ? 'Пошук…' :
+    snapshot.connected ? 'USB активний' : rememberedLanTarget ? 'Готово до підключення' :
+    lan.candidates.length ? `Знайдено: ${lan.candidates.length}` : 'Не налаштовано'),
+    lanError ? 'error' : lan.session ? 'success' : snapshot.connected ? 'warning' : 'muted',
+    snapshot.connected && !lanError ? 'Відключіть USB, щоб підключитися через LAN.' : '');
 
   const channels = lan.channels.filter((row) => row.available).map((row) => row.channel);
   const channelKey = JSON.stringify([lan.session, channels]);
@@ -445,8 +522,8 @@ function renderLan() {
     lanColorDirty = false;
   }
   byId('lan-lighting-form').hidden = !lan.session || !channels.length;
-  setText('lan-lighting-status', !lan.session ? 'Немає підтвердженого з’єднання LAN.' :
-    channels.length ? 'Стан каналів зчитано з контролера.' : 'Контролер не повідомляє активних каналів ARGB.');
+  setText('lan-lighting-status', !lan.session ? 'LAN не підключено.' :
+    channels.length ? '' : 'Немає активних каналів ARGB.');
   setText('lan-channel-state', row ? `${row.count} LED · ${effectLabels[row.effect] ?? unknown} · ${row.color ?? unknown}` : 'Оберіть канал.');
   if (!lanColorDirty) lanColor.value = validColor(row?.color) ? row.color : '#ffffff';
   lanChannel.disabled = busy;
@@ -457,18 +534,26 @@ function renderLan() {
 function renderReceivers() {
   const session = usbSession();
   byId('lan-usb-setup').hidden = !snapshot?.lan || !session;
+  byId('lan-usb-required').hidden = Boolean(session);
   if (!session) return;
   const data = receiverReadback;
-  const state = (enabled) => enabled ? 'дозволено' : 'вимкнено';
-  const saved = (item) => data?.persistent ? ` · збережено: ${state(item.stored)}` : ' · лише до перезапуску';
-  setText('lan-receiver-readback', data?.supported === false ? 'Ця прошивка не надає керування приймачами через Light.' :
-    data ? `TCP LAN: ${state(data.lan.enabled)}${saved(data.lan)}${data.lan.active ? ' · є клієнт' : ''} · IPv4: ${data.lan.ip ?? '—'}. ` +
-      `Прямий RGB: ${state(data.rgb.enabled)}${saved(data.rgb)}${data.rgb.listening ? ' · слухає UDP' : ''}.` : readbackStatus('receivers'));
+  if (data?.supported && validLanIp(data.lan.ip) && (data.lan.enabled || data.lan.stored)) {
+    rememberLanTarget({ip: data.lan.ip}, 'receiver');
+  } else if (data?.supported === false || data?.supported === true) {
+    forgetReceiverLanTarget();
+  }
+  const error = readbacks.get('receivers')?.error;
+  for (const [name, id] of [['lan', 'lan-receiver-readback'], ['rgb', 'rgb-receiver-readback']]) {
+    const item = data?.[name];
+    setUiStatus(id, error || (data?.supported === false ? 'Не підтримується' : item ?
+      item.enabled ? 'Увімкнено' : 'Вимкнено' : 'Зчитування…'),
+      error ? 'error' : item?.enabled ? 'success' : 'muted', item && !data.persistent ? 'До перезапуску ESP32' : '');
+  }
   for (const [name, label] of [['lan', 'LAN'], ['rgb', 'прямий RGB']]) {
     const button = byId(`receiver-${name}`);
     const enabled = data?.[name]?.enabled || data?.[name]?.stored;
     button.disabled = busy || !data?.supported || (!enabled && !data.lan.ip);
-    setText(button.id, `${enabled ? 'Вимкнути' : 'Дозволити'} ${label}`);
+    setText(button.id, `${enabled ? 'Вимкнути' : 'Увімкнути'} ${label}`);
   }
 }
 
@@ -497,23 +582,31 @@ for (const receiver of ['lan', 'rgb']) byId(`receiver-${receiver}`).addEventList
     readbacks.set('receivers', {});
   });
 });
-byId('lan-settings').addEventListener('toggle', () => {
-  if (!byId('lan-settings').open || !usbSession()) return;
-  if (!readbacks.get('receivers')?.pending) readbacks.delete('receivers');
-  autoSelectionChanged();
-});
-
-for (const field of [lanCandidate, lanIp, lanChannel]) {
-  field.addEventListener(field === lanIp ? 'input' : 'change', renderLan);
+for (const field of [lanCandidate, lanIp]) {
+  field.addEventListener(field === lanIp ? 'input' : 'change', () => {
+    lanTargetEdited = true;
+    setUiStatus('lan-settings-feedback', '');
+    renderLan();
+  });
 }
+lanChannel.addEventListener('change', renderLan);
 lanColor.addEventListener('input', () => { lanColorDirty = true; });
 byId('lan-search').addEventListener('click', () => runAction('/api/lan/discover', {}, () => snapshot?.lan && !snapshot.lan.searching));
+byId('lan-save').addEventListener('click', () => {
+  const selection = currentLanTarget();
+  if (busy || !selection) return;
+  rememberLanTarget(selection, 'manual');
+  setUiStatus('lan-settings-feedback', 'Збережено', 'success');
+  renderLan();
+});
 byId('lan-connect-form').addEventListener('submit', (event) => {
   event.preventDefault();
-  const selection = lanCandidate.value ? JSON.parse(lanCandidate.value) : {ip: lanIp.value, device_id: null, target: null};
-  runAction('/api/lan/connect', selection, canConnectLan);
+  const selection = currentLanTarget();
+  if (!selection) return;
+  runAction('/api/lan/connect', selection, canConnectLan, () => rememberLanTarget(selection, 'connected'));
 });
-byId('lan-disconnect').addEventListener('click', () => runAction('/api/lan/disconnect', {}, () => snapshot?.lan?.reserved));
+byId('lan-disconnect').addEventListener('click', () =>
+  runAction('/api/lan/disconnect', {}, () => snapshot?.lan?.reserved));
 
 function applyLan(kind, value) {
   const session = snapshot?.lan?.session;
@@ -533,13 +626,22 @@ byId('lan-off').addEventListener('click', () => applyLan('power', false));
 // Case coordinates are millimetres (rear→front, glass→tray, bottom→top).
 const vingaDimensions = [391, 205, 325];
 const sizes = [80, 92, 120, 140];
+const fanLedLayouts = ['ring', 'hub', 'ring-hub'];
+const validFanLedCounts = (value) => value && !Array.isArray(value) &&
+  [value.ring, value.hub].every((n) => Number.isInteger(n) && n >= 0 && n <= 170) &&
+  value.ring + value.hub >= 1 && value.ring + value.hub <= 170;
 const mounts = {
   front: ['Перед', 0, 1], rear: ['Зад', 0, -1], top: ['Верх', 2, 1], bottom: ['Низ', 2, -1],
   side: ['Бічна панель', 1, -1], tray: ['Панель за платою', 1, 1], cpu: ['Кулер CPU'], free: ['Вільне розміщення'],
 };
 const viewData = {
   vinga: ['Vinga Elegant', '', [[1, 0, 0], [0, 0, -1]]],
-  side: ['Збоку', 'Зад ← X → Перед · Z ↑', [[1, 0, 0], [0, 0, -1]]],
+  side: ['Збоку', 'Бічна панель · X → · Z ↑', [[1, 0, 0], [0, 0, -1]]],
+  left: ['Зліва', 'Бічна панель · X → · Z ↑', [[1, 0, 0], [0, 0, -1]]],
+  right: ['Справа', 'Панель за платою · X ← · Z ↑', [[-1, 0, 0], [0, 0, -1]]],
+  back: ['Ззаду', 'Задня панель · Z ↑', [[0, -1, 0], [0, 0, -1]]],
+  bottom: ['Знизу', 'Нижня панель', [[1, 0, 0], [0, -1, 0]]],
+  free: ['Вільний огляд', 'Перетягування — обертання · колесо — масштаб · Shift — зсув', [[.866, .866, 0], [.5, -.5, -1]]],
   front: ['Спереду', 'Скло ← Y → Плата · Z ↑', [[0, 1, 0], [0, 0, -1]]],
   top: ['Зверху', 'Зад ← X → Перед · Y ↓', [[1, 0, 0], [0, 1, 0]]],
   iso: ['Ізометрія', 'X — глибина · Y — ширина · Z — висота', [[.866, .866, 0], [.5, -.5, -1]]],
@@ -553,18 +655,26 @@ const cap = (value, min, max) => Math.min(max, Math.max(min, Math.round(value)))
 const tuple = (value, length, lo, hi) => Array.isArray(value) && value.length === length &&
   value.every((n) => Number.isInteger(n) && n >= lo && n <= hi);
 const storageKey = 'light.case.v1';
-const caseGrid = 10;
-const snapToCaseGrid = (value) => Math.round(value / caseGrid) * caseGrid;
+const caseGridSteps = [5, 10, 20, 50];
+const caseComponentKeys = ['motherboard', 'gpu', 'psu', 'cpu', 'ram'];
+let caseGridStep = 10;
+const snapToCaseGrid = (value) => Math.round(value / caseGridStep) * caseGridStep;
 const defaultEffectXY = [[400, 40], [275, 40], [514, 165], [514, 290], [514, 415], [150, 40], [41, 185], [278, 453]];
 let caseChannel = 1;
-// Match the main application's 2.5D overview on first open. The v38 Vinga
-// illustration remains available explicitly and existing geometry is untouched.
+let casePcId = null;
+const fanLedInputDrafts = new Map();
+// The 3D camera is independent of physical geometry and device effect coordinates.
 let caseView = 'iso';
 let casePart = 'argb';
 let caseAppearance = 'atx';
 let caseSnap = true;
-try { caseSnap = localStorage.getItem('light.case.snap') !== 'off'; } catch { /* local storage disabled */ }
+try {
+  caseSnap = localStorage.getItem('light.case.snap') !== 'off';
+  const step = Number(localStorage.getItem('light.case.grid-step'));
+  if (caseGridSteps.includes(step)) caseGridStep = step;
+} catch { /* local storage disabled */ }
 let drag = null;
+let case3DDrag = null;
 let caseNote = '';
 let caseStoreNote = '';
 let caseGroup = null;
@@ -597,9 +707,14 @@ function parseCase(value) {
       !value.sizes.every((size) => sizes.includes(size)) || !Array.isArray(value.positions) || value.positions.length !== 8 ||
       !value.positions.every((p) => tuple(p, 3, 0, 515) && p[0] >= 40 && p[1] >= 40 && p[1] <= 453 && p[2] <= 359) ||
       !g.fans.every((fan) => fan && Object.hasOwn(mounts, fan.plane) && ['in', 'out'].includes(fan.airflow) &&
+        (fan.led_layout === undefined || fanLedLayouts.includes(fan.led_layout)) &&
+        (fan.led_counts === undefined || validFanLedCounts(fan.led_counts)) &&
         tuple(fan.xyz, 3, 0, 1000) && tuple(fan.rotation, 3, 0, 359)) ||
       !g.strips.every((strip) => strip === null || (tuple(strip.xyz, 3, 0, 1000) && tuple(strip.rotation, 3, 0, 359) &&
         tuple(strip.size, 3, 1, 1000) && strip.size[1] === 12 && strip.size[2] === 5)) ||
+      (g.components !== undefined && (!g.components || Array.isArray(g.components) || typeof g.components !== 'object' ||
+        !Object.entries(g.components).every(([key, offset]) => caseComponentKeys.includes(key) && Array.isArray(offset) &&
+          offset.length === 3 && offset.every((n) => Number.isFinite(n) && Math.abs(n) <= 1000)))) ||
       !Array.isArray(value.groups) || value.groups.length !== 8 || !value.groups.every(validCaseGroup) ||
       !validNames(value.group_names, 48) || !validNames(value.argb_names, 32) || !isByte(value.argb_mask)) {
     throw new Error('Некоректний формат макета. Поточна чернетка не змінена.');
@@ -630,6 +745,7 @@ function saveCase(previous) {
 }
 
 function editCase(change) {
+  case3DViewer?.cancelDrag();
   const previous = structuredClone(draft);
   change();
   saveCase(previous);
@@ -676,6 +792,7 @@ function refitCase() {
     fitObject(i, draft.geometry.fans[i].xyz, 'fan');
     if (strip) fitObject(i, strip.xyz);
   }
+  refitCaseComponents();
 }
 
 function projectCase() {
@@ -791,7 +908,8 @@ function drawCaseObject(map, point, index, part) {
   const [cx, cy] = point(center);
   const fanOnly = part === 'fan' && draft.geometry.strips[index];
   const g = svgNode('g', {class: 'case-object', 'data-case-channel': ch, 'data-case-part': part, tabindex: 0, role: 'button',
-    'aria-label': `${fanOnly ? 'FAN' : 'ARGB'} ${padId(ch)} · ${label}`, 'aria-pressed': ch === caseChannel && part === casePart});
+    'aria-label': `${fanOnly ? 'FAN' : 'ARGB'} ${padId(ch)} · ${label}${!strip && !xy ? ` · ${fan.airflow === 'in' ? 'Вдув' : 'Видув'}` : ''}`, 'aria-pressed': ch === caseChannel && part === casePart});
+  g.append(svgNode('title', {}, `${zoneTitle(ch)} · ${label}${!strip && !xy ? ` · ${fan.airflow === 'in' ? 'Вдув' : 'Видув'}` : ''}`));
   if (!xy) for (const indices of boxFaces) g.append(poly(indices.map((i) => shapePoint(box[i])), {class: 'map-object'}));
   if (!strip || xy) {
     const ring = Array.from({length: 28}, (_, j) => {
@@ -843,7 +961,7 @@ function drawCaseObject(map, point, index, part) {
       g.append(poly([end, [end[0] - 6*u + 3*v, end[1] - 6*v - 3*u], [end[0] - 6*u - 3*v, end[1] - 6*v + 3*u]], {fill: color}));
     }
   }
-  const tag = xy ? padId(ch) : strip ? `${padId(ch)} LED` : fan.plane === 'cpu' ? `CPU ${padId(ch)}` : `${padId(ch)} ${fan.airflow.toUpperCase()}`;
+  const tag = xy ? padId(ch) : strip ? `${padId(ch)} LED` : fan.plane === 'cpu' ? `CPU ${padId(ch)}` : padId(ch);
   g.append(svgNode('rect', {x: cx - 29, y: cy - 8, width: 58, height: 16, rx: 3, class: 'map-tag'}),
     svgNode('text', {x: cx, y: cy, class: 'map-label'}, tag),
     svgNode('rect', {x: cx - 30, y: cy - 13, width: 60, height: 26, class: 'map-pick'}));
@@ -884,60 +1002,217 @@ function drawVingaMarker(map, index) {
   map.append(g);
 }
 
+// The camera is presentation state only; physical geometry remains in the layout draft.
+let case3DViewer = null;
+
+// PC hardware is visual layout state. Offsets follow the selected case dimensions
+// and remain local, like airflow; they are not part of the ESP lighting protocol.
+function caseComponents() {
+  const definitions = window.LightCase3D?.componentDefinitions?.(draft.geometry.dimensions, caseAppearance) ?? [];
+  return definitions.map((component) => {
+    const offset = draft.geometry.components?.[component.key] ?? [0, 0, 0];
+    return {...component, origin: [...component.position], position: component.position.map((n, i) => n + offset[i])};
+  });
+}
+
+function fitCaseComponent(id, position) {
+  const component = caseComponents().find((item) => item.id === id);
+  if (!component) return null;
+  const actual = draft.geometry.dimensions.map((dimension, i) => {
+    const edge = component.half[i];
+    return dimension < 2 * edge ? dimension / 2 :
+      Math.min(dimension - edge, Math.max(edge, Math.round(position[i] * 2) / 2));
+  });
+  const offset = actual.map((n, i) => n - component.origin[i]);
+  draft.geometry.components ??= {};
+  if (offset.some((n) => n !== 0)) draft.geometry.components[component.key] = offset;
+  else delete draft.geometry.components[component.key];
+  if (!Object.keys(draft.geometry.components).length) delete draft.geometry.components;
+  return actual;
+}
+
+function refitCaseComponents() {
+  for (const component of caseComponents()) {
+    if (draft.geometry.components?.[component.key]) fitCaseComponent(component.id, component.position);
+  }
+}
+
+function caseObjectVisible(id) {
+  return channelIds.includes(id) ? caseChannelShown(id) : caseComponents().some((component) => component.id === id);
+}
+
+function selectCase3DObject(id) {
+  if (caseComponents().some((component) => component.id === id)) {
+    casePcId = id;
+    renderCase();
+  } else if (channelIds.includes(id)) {
+    const wasPc = casePcId !== null;
+    casePcId = null;
+    if (id !== caseChannel || caseGroup !== null) caseSelect(id);
+    else if (wasPc) renderCase();
+  }
+}
+
+function renderCasePcInspector() {
+  const components = caseComponents();
+  const selected = components.find((component) => component.id === casePcId);
+  if (!selected) casePcId = null;
+  const pc = !!selected;
+  byId('case-pc-inspector').hidden = !pc;
+  byId('case-zone-inspector').hidden = pc;
+  byId('case-effect-panel').hidden = pc || caseGroup !== null;
+  byId('case-group-panel').hidden = pc || caseGroup === null;
+  byId('case-order-panel').hidden = pc || caseGroup === null;
+  byId('case-identify').hidden = pc;
+  byId('case-calibrate').hidden = pc;
+  if (!selected) return;
+  setText('case-pc-label', selected.label);
+  const select = byId('case-pc-component');
+  const key = components.map(({id, label}) => `${id}:${label}`).join('|');
+  if (select.dataset.choices !== key) {
+    setOptions('case-pc-component', components.map(({id, label}) => [id, label]));
+    select.dataset.choices = key;
+  }
+  select.value = String(selected.id);
+  for (const [i, axis] of axes.entries()) {
+    const input = byId(`case-pc-${axis}`);
+    input.value = selected.position[i];
+    input.max = draft.geometry.dimensions[i];
+  }
+  byId('case-pc-reset').disabled = !draft.geometry.components?.[selected.key];
+}
+
+function syncCaseGridControls() {
+  byId('case-grid-enabled').checked = caseSnap;
+  byId('case-grid-step').value = String(caseGridStep);
+  byId('case-grid-step').disabled = !caseSnap;
+  byId('case-snap').checked = caseSnap;
+}
+
+function setCaseGrid(enabled, step = caseGridStep) {
+  case3DViewer?.cancelDrag();
+  caseSnap = enabled;
+  if (caseGridSteps.includes(step)) caseGridStep = step;
+  try {
+    localStorage.setItem('light.case.snap', caseSnap ? 'on' : 'off');
+    localStorage.setItem('light.case.grid-step', String(caseGridStep));
+  } catch { /* preference remains in memory */ }
+  syncCaseGridControls();
+  drawCase();
+}
+
+function beginCase3DDrag(ch) {
+  if (drag || case3DDrag || !caseObjectVisible(ch)) return null;
+  case3DDrag = {id: ch, draft, previous: structuredClone(draft)};
+  const component = caseComponents().find((item) => item.id === ch);
+  if (component) {
+    casePcId = ch;
+    renderCase();
+    return {position: [...component.position], fixed: null, step: caseSnap ? caseGridStep : 0};
+  }
+  const wasPc = casePcId !== null;
+  casePcId = null;
+  // Switching channels is a real selection; moving the current one must retain its effect draft.
+  if (caseChannel !== ch) caseSelect(ch, 'argb', true);
+  else if (wasPc) renderCase();
+  const {entry, fixed} = caseObject(ch - 1);
+  return {position: [...entry.xyz], fixed: fixed ?? null, step: caseSnap ? caseGridStep : 0};
+}
+
+function moveCase3DDrag(ch, position) {
+  if (case3DDrag?.id !== ch || case3DDrag.draft !== draft || !caseObjectVisible(ch) ||
+      !Array.isArray(position) || position.length !== 3 || !position.every(Number.isFinite)) return;
+  const component = caseComponents().find((item) => item.id === ch);
+  if (component) {
+    if (position.every((value, axis) => value === component.position[axis])) return [...component.position];
+    const actual = fitCaseComponent(ch, position);
+    if (actual.some((value, axis) => value !== component.position[axis])) renderCase();
+    return actual;
+  }
+  const before = [...caseObject(ch - 1).entry.xyz];
+  fitObject(ch - 1, position);
+  const actual = [...caseObject(ch - 1).entry.xyz];
+  if (actual.some((value, axis) => value !== before[axis])) renderCase();
+  return actual;
+}
+
+function endCase3DDrag(ch, cancelled) {
+  if (case3DDrag?.id !== ch) return;
+  const transaction = case3DDrag;
+  case3DDrag = null;
+  // An authoritative replacement must never be overwritten by a stale gesture.
+  if (transaction.draft !== draft) return;
+  if (cancelled) draft = transaction.previous;
+  else if (!same(draft, transaction.previous)) {
+    // A committed move is the newest layout action, including after an ESP import.
+    priorImport = null;
+    saveCase(transaction.previous);
+  }
+  renderCase();
+}
+
 function drawCase() {
-  const map = byId('case-drawing');
-  const focused = Number(document.activeElement?.dataset.caseChannel);
-  const focusPart = document.activeElement?.dataset.casePart;
-  map.replaceChildren();
-  map.setAttribute('viewBox', caseView === 'vinga' ? '0 0 555 493' : '0 0 560 420');
-  map.dataset.appearance = caseView === 'vinga' ? caseAppearance : '';
-  map.classList.toggle('vinga-grid', caseView === 'vinga' && caseSnap);
-  const {point, scale} = projectCase();
-  if (caseView === 'vinga') map.append(svgNode('use', {href: '#vinga-chassis', 'aria-hidden': 'true'}));
-  else if (caseView === 'xy') {
-    const a = point([40, 40, 0]), b = point([515, 453, 0]);
-    map.append(svgNode('rect', {x: a[0], y: a[1], width: b[0] - a[0], height: b[1] - a[1], fill: '#202e3c', stroke: '#60778e'}));
-    if (caseSnap) {
-      const step = caseGrid * scale;
-      const grid = svgNode('pattern', {id: 'case-xy-grid', patternUnits: 'userSpaceOnUse', x: a[0], y: a[1], width: step, height: step});
-      grid.append(svgNode('path', {d: `M0 ${step}V0H${step}`, class: 'case-xy-grid-line'}));
-      map.append(grid, svgNode('rect', {x: a[0], y: a[1], width: b[0] - a[0], height: b[1] - a[1], fill: 'url(#case-xy-grid)'}));
+  if (!case3DViewer) {
+    if (!window.LightCase3D) {
+      setUiStatus('case-3d-status', 'Не вдалося завантажити 3D-перегляд.', 'error');
+      return;
     }
-  } else drawChassis(map, point);
-  const routeChannels = byId('case-show-route').checked ? draft.groups[caseGroup]?.channels ?? [] : [];
-  const points = routeChannels.filter(caseChannelShown)
-    .map((ch) => caseMarkerPoint(ch - 1, point));
-  if (points.length > 1) {
-    const route = svgNode('g', {class: 'case-route', 'aria-hidden': 'true'});
-    route.append(svgNode('polyline', {points: points.map((p) => p.join(',')).join(' '), 'stroke-dasharray': '4 4'}));
-    points.slice(1).forEach(([x, y], i) => {
-      const [fromX, fromY] = points[i], dx = x - fromX, dy = y - fromY;
-      if (Math.hypot(dx, dy) < 10) return;
-      route.append(svgNode('path', {d: 'M-5 -4L0 0 -5 4', transform:
-        `translate(${fromX + .55 * dx} ${fromY + .55 * dy}) rotate(${180 * Math.atan2(dy, dx) / Math.PI})`}));
+    case3DViewer = window.LightCase3D.create(byId('case-3d'), byId('case-3d-labels'), {
+      onSelect: selectCase3DObject,
+      onDragStart: beginCase3DDrag,
+      onDragMove: moveCase3DDrag,
+      onDragEnd: endCase3DDrag,
+      onViewChange: (view) => {
+        caseView = view;
+        const select = byId('case-view');
+        select.value = view;
+        select.title = viewData[view][1];
+        select.setAttribute('aria-description', viewData[view][1]);
+      },
     });
-    map.append(route);
   }
-  const channels = channelIds.filter((ch) => draft.argb_mask & 1 << (ch - 1));
-  if (caseView === 'vinga' || caseView === 'xy') {
-    // Preserve the existing 2D/Vinga selection layering.
-    for (const ch of channels.filter((value) => value !== caseChannel).concat(channels.includes(caseChannel) ? [caseChannel] : [])) {
-      if (caseView === 'vinga') drawVingaMarker(map, ch - 1);
-      else drawCaseObject(map, point, ch - 1, 'argb');
-    }
-  } else {
-    // Each channel has one visible object: its selected strip or fan.
-    const eye = {side: [0, -1, 0], front: [1, 0, 0], top: [0, 0, 1], iso: [1, -1, 1]}[caseView];
-    const objects = channels.flatMap((ch) => {
-      const i = ch - 1;
-      const part = 'argb';
-      return {i, part, depth: dot(caseObject(i, part).entry.xyz, eye)};
-    });
-    objects.sort((a, b) => a.depth - b.depth);
-    for (const item of objects) drawCaseObject(map, point, item.i, item.part);
-  }
-  if (focused) map.querySelector(`[data-case-channel="${focused}"][data-case-part="${focusPart}"]`)?.focus({preventScroll: true});
+  if (case3DDrag && (case3DDrag.draft !== draft || !caseObjectVisible(case3DDrag.id))) case3DViewer.cancelDrag();
+  case3DViewer.update({
+    dimensions: [...draft.geometry.dimensions],
+    appearance: caseAppearance,
+    selected: casePcId ?? caseChannel,
+    view: caseView,
+    grid: {enabled: caseSnap, step: caseGridStep},
+    components: caseComponents(),
+    route: byId('case-show-route').checked ? [...(draft.groups[caseGroup]?.channels ?? [])] : [],
+    zones: channelIds.filter(caseChannelShown).map((ch) => {
+      const {entry, strip, basis, half, label, fan} = caseObject(ch - 1, 'argb');
+      return {id: ch, position: [...entry.xyz], basis: basis.map((axis) => [...axis]), half: [...half],
+        kind: strip ? 'strip' : 'fan', ledLayout: strip ? 'ring' : fanLedLayout(caseFanLedCounts(ch)),
+        ledCounts: strip ? undefined : caseFanLedCounts(ch), samples: previewSamples(ch), angle: draft.positions[ch - 1][2],
+        label: `${zoneTitle(ch)} · ${label}${strip ? '' : ` · ${fan.airflow === 'in' ? 'вдув' : 'видув'}`}`};
+    }),
+  });
   restartCasePreview();
+}
+
+function paintCase3D(now, plans) {
+  if (!case3DViewer) return;
+  const colors = {};
+  for (const ch of channelIds.filter(caseChannelShown)) {
+    const plan = plans.get(ch), samples = previewSamples(ch);
+    const reverse = stripPreviewReadback(ch)?.reverse;
+    if (plan) {
+      const {scene, count, position} = plan, tick = Math.floor(now / 40) * scene.speed;
+      colors[ch] = Array.from({length: samples}, (_, i) => {
+        const sample = Math.round(i * (count - 1) / Math.max(1, samples - 1));
+        const [index, length] = position(reverse ? count - 1 - sample : sample, tick);
+        const [fill, intensity] = scene.mode ? previewPixel(scene, index, length, tick) : [scene.color || '#000000', 1];
+        const level = Math.max(0, Math.min(1, intensity * scene.bright / 255));
+        return rgbArray(validColor(fill) ? fill : '#000000').map((byte) => byte / 255 * level);
+      });
+    } else {
+      const row = deviceSession() ? liveChannels().find((entry) => entry.channel === ch) : null;
+      const color = row?.on && validColor(row.color) ? rgbArray(row.color).map((byte) => byte / 255 * (row.brightness ?? 0) / 255) : [.025, .035, .045];
+      colors[ch] = Array.from({length: samples}, () => color);
+    }
+  }
+  case3DViewer.setLights(colors);
 }
 
 function setOptions(id, entries) {
@@ -949,6 +1224,7 @@ function toggleCaseFields(ids, hidden) {
 }
 
 function caseSelect(ch, part = 'argb', keepGroup = false) {
+  casePcId = null;
   caseChannel = ch;
   casePart = part;
   caseDraftFor(ch);
@@ -959,6 +1235,7 @@ function caseSelect(ch, part = 'argb', keepGroup = false) {
 }
 
 function renderCase() {
+  syncCaseGridControls();
   const i = caseChannel - 1;
   const dims = draft.geometry.dimensions;
   const vinga = dims.every((n, j) => n === vingaDimensions[j]);
@@ -968,14 +1245,16 @@ function renderCase() {
   casePart = 'argb';
   const {entry, strip, fixed, label, fan, basis, half} = caseObject(i, casePart);
   const group = draft.groups[caseGroup];
-  setText('case-target', group ? draft.group_names[caseGroup] || groupFallback(caseGroup) : zoneTitle(caseChannel));
   setText('case-effect-target', zoneTitle(caseChannel));
   setText('case-inspector-label', `${strip ? 'ПЛАНКА / ' : ''}ARGB ${padId(caseChannel)}`);
   setText('case-zone-description', draft.argb_names[i] || label);
-  setText('case-caption', caseView === 'xy' ? viewData.xy[0] : `${viewData[caseView][0]} · ${dims.join(' × ')} мм`);
-  setText('case-axis', viewData[caseView][1]);
-  setText('case-title-label', caseView === 'vinga' ? 'Vinga Elegant · mATX' : 'Корпус · 2.5D');
-  for (const id of ['case-caption', 'case-axis', 'case-physical-key']) byId(id).hidden = caseView === 'vinga';
+  setText('case-caption', caseView === 'xy' ? '' : `${dims.join(' × ')} мм`);
+  setText('case-axis', '');
+  setText('case-title-label', caseView === 'vinga' ? 'Vinga Elegant · mATX' : 'Корпус');
+  byId('case-caption').hidden = caseView === 'vinga' || caseView === 'xy';
+  byId('case-axis').hidden = byId('case-physical-key').hidden = true;
+  byId('case-view').title = viewData[caseView][1];
+  byId('case-view').setAttribute('aria-description', viewData[caseView][1]);
   byId('case-view').value = caseView;
   toggleCaseFields(['case-copy-xy', 'case-reset-xy'], caseView !== 'xy');
   const options = channelIds.filter((ch) => caseChannelShown(ch) || ch === caseChannel);
@@ -1000,14 +1279,15 @@ function renderCase() {
   for (const [j, name] of axes.entries()) {
     const input = byId(`case-${name}`);
     input.value = entry.xyz[j]; input.max = dims[j]; input.disabled = fixed === j;
+    input.title = fixed === j ? 'Положення визначає вибране кріплення' : `${['Глибина', 'Ширина', 'Висота'][j]}, мм`;
     byId(`case-r${name}`).value = entry.rotation[j];
   }
   byId('case-legacy-x').value = draft.positions[i][0];
   byId('case-legacy-y').value = draft.positions[i][1];
   const oversize = dims.some((d, j) => 2 * caseExtent(basis, half, j) > d);
-  const placementNote = fixed === undefined ? 'Положення та обертання XYZ — лише макет.' : 'Координата нормалі зафіксована на панелі. Потік — орієнтація на макеті.';
-  setText('case-placement-note', oversize ? `Об’єкт виходить за габарити корпусу. ${placementNote}` : placementNote);
+  setUiStatus('case-placement-note', oversize ? 'Не вміщується' : '', 'warning', 'Об’єкт виходить за габарити корпусу.');
   renderCaseGroup();
+  renderCasePcInspector();
   renderCaseReadback();
   drawEffectPreview();
   renderChannelSetup();
@@ -1053,8 +1333,47 @@ function bindCaseEditor() {
   setOptions('case-channel', channelIds.map((ch) => [ch, `ARGB ${padId(ch)}`]));
   setOptions('case-size', sizes.map((size) => [size, `${size} мм`]));
   setOptions('case-mount', Object.entries(mounts).map(([key, [label]]) => [key, label]));
-  byId('case-channel').addEventListener('change', (event) => caseSelect(Number(event.target.value), 'argb', true));
-  byId('case-view').addEventListener('change', (event) => { caseView = event.target.value; renderCase(); });
+  byId('case-channel').addEventListener('change', (event) => {
+    case3DViewer?.cancelDrag();
+    caseSelect(Number(event.target.value), 'argb', true);
+  });
+  byId('case-view').addEventListener('change', (event) => {
+    case3DViewer?.cancelDrag();
+    caseView = event.target.value;
+    renderCase();
+  });
+  byId('case-grid-enabled').addEventListener('change', (event) => setCaseGrid(event.target.checked));
+  byId('case-grid-step').addEventListener('change', (event) => setCaseGrid(caseSnap, Number(event.target.value)));
+  byId('case-pc-component').addEventListener('change', (event) => {
+    case3DViewer?.cancelDrag();
+    selectCase3DObject(Number(event.target.value));
+  });
+  byId('case-pc-return').addEventListener('click', () => {
+    casePcId = null;
+    renderCase();
+  });
+  byId('case-pc-reset').addEventListener('click', () => {
+    const component = caseComponents().find((item) => item.id === casePcId);
+    if (!component) return;
+    editCase(() => {
+      delete draft.geometry.components?.[component.key];
+      if (!Object.keys(draft.geometry.components ?? {}).length) delete draft.geometry.components;
+    });
+  });
+  for (const [axis, name] of axes.entries()) byId(`case-pc-${name}`).addEventListener('change', (event) => {
+    const component = caseComponents().find((item) => item.id === casePcId);
+    const value = event.target.valueAsNumber;
+    if (!component || !Number.isFinite(value) || !event.target.validity.valid) return;
+    editCase(() => {
+      const position = [...component.position];
+      position[axis] = value;
+      fitCaseComponent(component.id, position);
+    });
+  });
+  byId('case-preview-zones').addEventListener('click', () => {
+    document.querySelector('[data-pane="lighting-channels"]')?.click();
+    byId('channel-table')?.querySelector('input:not(:disabled)')?.focus();
+  });
   byId('case-part').addEventListener('change', (event) => {
     casePart = event.target.value;
     if (caseView === 'vinga' && casePart === 'fan') caseView = 'side';
@@ -1068,6 +1387,14 @@ function bindCaseEditor() {
   for (const id of ['case-angle', 'case-angle-slider']) change(id, 'input', (value, i) => { draft.positions[i][2] = value; });
   change('case-size', 'change', (value, i) => { draft.sizes[i] = Number(value); fitObject(i, draft.geometry.fans[i].xyz, 'fan'); });
   change('case-air', 'change', (value, i) => { draft.geometry.fans[i].airflow = value; });
+  for (const id of ['case-led-ring', 'case-led-hub']) {
+    byId(id).addEventListener('input', () => {
+      fanLedInputDrafts.set(caseChannel, {ring: byId('case-led-ring').value, hub: byId('case-led-hub').value});
+      renderFanLedControls();
+    });
+    byId(id).addEventListener('change', () => commitFanLedCounts(caseChannel));
+  }
+  byId('case-led-save').addEventListener('click', saveFanLedCount);
   change('case-kind', 'change', (value, i) => {
     draft.geometry.strips[i] = value === 'strip' ? {xyz: [Math.floor(draft.geometry.dimensions[0] / 2), 15, 15], size: [200, 12, 5], rotation: [0, 0, 0]} : null;
     casePart = 'argb';
@@ -1115,8 +1442,7 @@ function bindCaseEditor() {
   byId('case-size-form').addEventListener('submit', (event) => {
     event.preventDefault();
     caseAppearance = byId('case-appearance').value;
-    caseSnap = byId('case-snap').checked;
-    try { localStorage.setItem('light.case.snap', caseSnap ? 'on' : 'off'); } catch { /* preference remains in memory */ }
+    setCaseGrid(byId('case-snap').checked);
     const dims = dimIds.map((id) => byId(id).valueAsNumber);
     if (dims.some((value, i) => value !== draft.geometry.dimensions[i])) {
       editCase(() => { draft.geometry.dimensions = dims; refitCase(); });
@@ -1126,7 +1452,7 @@ function bindCaseEditor() {
   byId('case-previous').addEventListener('click', () => {
     const previous = priorImport ?? priorCase;
     if (!previous) return;
-    editCase(() => { draft = previous; priorImport = null; caseGroup = null; layoutNote = 'Відновлено локальну копію. ESP32 не змінено.'; });
+    editCase(() => { draft = previous; priorImport = null; caseGroup = null; layoutNote = 'Відновлено'; });
   });
 
   const map = byId('case-drawing');
@@ -1232,7 +1558,7 @@ function groupButton(text, handler, description = '') {
   const button = document.createElement('button');
   button.type = 'button';
   button.textContent = text;
-  if (description) button.setAttribute('aria-label', description);
+  if (description) { button.setAttribute('aria-label', description); button.title = description; }
   button.addEventListener('click', handler);
   return button;
 }
@@ -1256,7 +1582,7 @@ let groupRenderKey = '';
 function renderCaseGroup() {
   const group = draft.groups[caseGroup];
   const member = group?.channels.includes(caseChannel);
-  byId('case-group-member-tools').hidden = !group;
+  byId('case-group-member-tools').hidden = !group?.channels.length;
   byId('case-toggle-member').disabled = !member && !caseChannelShown(caseChannel);
   setText('case-toggle-member', member ? 'Виключити з групи' : 'Додати до групи');
   byId('case-member-reverse').disabled = !member;
@@ -1265,7 +1591,7 @@ function renderCaseGroup() {
   if (key === groupRenderKey) return;
   groupRenderKey = key;
   const chips = [...draft.groups.keys()].filter(visibleGroup).map((i) => {
-    const button = groupButton(draft.group_names[i] || groupFallback(i), () => { caseGroup = i; renderCase(); autoSelectionChanged(); });
+    const button = groupButton(draft.group_names[i] || groupFallback(i), () => { casePcId = null; caseGroup = i; renderCase(); autoSelectionChanged(); });
     button.setAttribute('aria-pressed', caseGroup === i);
     return button;
   });
@@ -1290,6 +1616,8 @@ function renderCaseGroup() {
     item.tabIndex = 0;
     item.draggable = true;
     item.dataset.orderChannel = ch;
+    item.setAttribute('aria-keyshortcuts', 'Alt+ArrowUp Alt+ArrowDown Delete');
+    item.title = 'Перетягнути · Alt + ↑/↓ · Delete';
     item.addEventListener('dragstart', (event) => {
       event.dataTransfer.effectAllowed = 'move';
       event.dataTransfer.setData('application/x-fanargb-order', `${slot}:${ch}`);
@@ -1303,10 +1631,15 @@ function renderCaseGroup() {
       if (sourceSlot === String(slot) && slot === caseGroup) moveGroupChannel(group, group.channels.indexOf(Number(sourceChannel)), i);
     });
     const row = document.createElement('div'); row.className = 'case-order-row';
+    const handle = document.createElement('span'); handle.className = 'case-order-handle';
+    handle.textContent = '⠿'; handle.setAttribute('aria-hidden', 'true');
+    const memberChip = document.createElement('span'); memberChip.className = 'case-member-chip';
+    memberChip.textContent = zoneTitle(ch);
     const reverse = document.createElement('input'); reverse.type = 'checkbox'; reverse.checked = !!(group.reverse & 1 << (ch - 1));
     reverse.setAttribute('aria-label', `Реверс LED ${zoneTitle(ch)}`);
     reverse.addEventListener('change', () => editCase(() => { group.reverse ^= 1 << (ch - 1); }));
-    const label = document.createElement('label'); label.append(reverse, ` Реверс LED · ${zoneTitle(ch)}`);
+    const label = document.createElement('label'); label.className = 'case-reverse-control';
+    label.title = 'Реверс LED'; label.append(reverse, '↶');
     const move = (offset) => moveGroupChannel(group, i, i + offset);
     const removeChannel = () => {
       editCase(() => removeGroupChannel(group, ch));
@@ -1325,14 +1658,17 @@ function renderCaseGroup() {
     const remove = groupButton('×', removeChannel, `Виключити ${zoneTitle(ch)}`);
     const controls = document.createElement('div'); controls.className = 'case-order-controls';
     controls.append(up, down, remove);
-    row.append(label, controls); item.append(row); return item;
+    row.append(handle, memberChip, label, controls); item.append(row); return item;
   }));
-  if (!group.channels.length) {
-    const empty = document.createElement('li'); empty.textContent = 'У групі немає каналів.'; order.append(empty);
-  }
+  order.hidden = !group.channels.length;
+  byId('case-show-route').closest('label').hidden = !group.channels.length;
   const choices = channelIds.filter((ch) => !group.channels.includes(ch) && caseChannelShown(ch));
   setOptions('case-member', choices.map((ch) => [ch, zoneTitle(ch)]));
   byId('case-add-member').disabled = choices.length === 0;
+  byId('case-member').disabled = choices.length === 0;
+  setText('case-add-member', group.channels.length ? '+ Додати' : '+ Додати перший канал');
+  byId('case-add-member').title = choices.length ? 'Додати вибраний канал до групи' :
+    group.channels.length ? 'Усі видимі канали вже додано' : 'Покажіть зони у вкладці «Канали ARGB»';
 }
 
 function bindCaseGroups() {
@@ -1351,7 +1687,7 @@ function bindCaseGroups() {
   setOptions('case-group-mode', nativeModes.map((label, i) => [i + 1, label]));
   byId('case-new-group').addEventListener('click', () => {
     const free = draft.groups.findIndex((_, i) => !visibleGroup(i));
-    if (free >= 0) editCase(() => { caseGroup = free; draft.group_names[free] = groupFallback(free); caseGroupNote = ''; });
+    if (free >= 0) editCase(() => { casePcId = null; caseGroup = free; draft.group_names[free] = groupFallback(free); caseGroupNote = ''; });
   });
   byId('case-channel-return').addEventListener('click', () => caseSelect(caseChannel));
   byId('case-add-member').addEventListener('click', () => {
@@ -1386,7 +1722,6 @@ const inputDraftIds = ['case-reactive-slot', 'case-reactive-style', 'case-reacti
   'case-reactive-pattern', 'case-audio-style', 'case-audio-gain'];
 const sceneReadbacks = new Map();
 let inputReadback = null;
-let budgetReadback = null;
 let espLayout = null;
 let layoutReadyRevision = null;
 let layoutNote = '';
@@ -1490,10 +1825,7 @@ function setSceneReadback(family, channel, row, load = false) {
     if (family === 'audio') for (const key of ['style', 'gain']) set(`audio-${key}`, scene[key]);
     rememberSceneDraft();
   }
-  const fresh = row.fresh === undefined ? '' : row.fresh ?
-    (family === 'reactive' ? ` · дані на час зчитування: ${row.value / 10}` : ' · на час зчитування рівні звуку отримано') :
-    ' · на час зчитування свіжих даних немає';
-  effectNote = `Зчитано ESP32 · ${row.saved ? 'відповідає збереженому стану' : 'є незбережені зміни'}${fresh}.`;
+  effectNote = row.saved ? 'Збережено' : 'Є зміни';
   restartCasePreview();
 }
 
@@ -1525,18 +1857,6 @@ function inputAction(action, value) {
   }, (result) => {
     inputReadback = result;
     showSensorChoices();
-  });
-}
-
-function budgetAction(action) {
-  const input = byId('channel-budget-ma');
-  const values = action === 'budget_set' ? {budget_ma: input.valueAsNumber} : {};
-  workspaceAction(() => action === 'budget_get' ? !!deviceSession() : !!usbSession(), () => requestLighting(action, values), (result) => {
-    requireReadback(tuple([result.budget_ma], 1, 100, 20000) &&
-      tuple([result.requested_ma, result.limited_ma], 2, 0, 82960));
-    budgetReadback = result;
-    input.value = result.budget_ma;
-    for (const row of channelDevices.values()) row.budget_ma = result.budget_ma;
   });
 }
 
@@ -1576,9 +1896,9 @@ function studioPreset(load) {
       studioScope(value.all ? 'all' : 'one').checked = true;
       renderCaseReadback();
     } else localStorage.setItem(studioPresetKey, JSON.stringify(value));
-    setText('case-studio-preset', load ? 'Пресет завантажено локально.' : 'Пресет збережено в цьому браузері.');
+    setUiStatus('case-studio-preset', load ? 'Завантажено' : 'Збережено', 'success');
   } catch (error) {
-    setText('case-studio-preset', messageFor(error));
+    setUiStatus('case-studio-preset', messageFor(error), 'error');
   }
 }
 
@@ -1601,10 +1921,12 @@ function renderRgb(studio, online) {
   setText('rgb-sdk-address', rgb?.sdk_address ? `${rgb.sdk_address.join(':')}/TCP` : '127.0.0.1:6743/TCP');
   const label = owner === 'studio' ? `Studio · ARGB ${rgb.channels.map(padId).join(', ')}` :
     owner === 'sdk' ? 'OpenRGB SDK активний' :
-    owner === 'e131' ? `E1.31 · ${rgb.e131_address.join(':')}/UDP` : 'Передавання RGB не активне';
+    owner === 'e131' ? `E1.31 · ${rgb.e131_address.join(':')}/UDP` : 'Зупинено';
   const status = [label, rgb?.error].filter(Boolean).join(' · ');
-  setText('rgb-owner', status);
-  setText('case-studio-status', status);
+  setUiStatus('rgb-owner', status, rgb?.error ? 'error' : owner ? 'success' : 'muted');
+  setUiStatus('case-studio-status', !studio ? '' : rgb?.error ||
+    (owner === 'studio' ? 'Працює' : owner === 'sdk' ? 'Керує OpenRGB' : owner === 'e131' ? 'Керує E1.31' : 'Зупинено'),
+    rgb?.error ? 'error' : owner === 'studio' ? 'success' : 'muted');
 }
 
 function layoutEdits(base, target) {
@@ -1635,19 +1957,30 @@ function readLayoutResponse(data) {
 
 function useEspLayout() {
   if (!espLayout || !usbSession() || busy) return;
+  case3DViewer?.cancelDrag();
   const before = structuredClone(draft);
-  // Fan airflow is local-only, never a value reported by the ESP.
+  // Fan airflow and LED placement are local appearance settings, not ESP values.
   const layout = structuredClone(espLayout.layout);
-  layout.geometry.fans.forEach((fan, i) => { fan.airflow = before.geometry.fans[i].airflow; });
+  layout.geometry.fans.forEach((fan, i) => {
+    const local = before.geometry.fans[i];
+    fan.airflow = local.airflow;
+    if (local.led_layout === undefined) delete fan.led_layout;
+    else fan.led_layout = local.led_layout;
+    if (local.led_counts === undefined) delete fan.led_counts;
+    else fan.led_counts = {...local.led_counts};
+  });
+  if (before.geometry.components) layout.geometry.components = structuredClone(before.geometry.components);
   layoutReadyRevision = espLayout.revision;
-  layoutNote = 'Макет зчитано з ESP. Попередню чернетку можна відновити.';
+  layoutNote = '';
   editCase(() => {
     if (!same(before, layout)) priorImport = before;
     draft = layout;
+    refitCaseComponents();
   });
 }
 
 function saveEspLayout() {
+  case3DViewer?.cancelDrag();
   const before = structuredClone(draft);
   const baseline = espLayout;
   const changes = baseline && layoutEdits(baseline.layout, before);
@@ -1662,7 +1995,7 @@ function saveEspLayout() {
     espLayout = current;
     layoutReadyRevision = current.revision;
     readbacks.set('layout', {});
-    layoutNote = 'Збереження підтверджено зчитуванням ESP32. Потік лишається локальним.';
+    layoutNote = 'Збережено';
   });
 }
 
@@ -1675,8 +2008,7 @@ function overlayAction(isCalibration) {
     requireReadback(result.channel === channel && result.acknowledged === true && (!isCalibration || result.enabled === enabled));
     if (isCalibration) calibration = enabled ? {channel, port, until: Date.now() + 60000} : null;
     if (caseChannel !== channel) return;
-    const label = isCalibration ? (enabled ? 'Калібрування LED прийнято (до 60 с)' : 'Зупинку калібрування LED прийнято') : 'Команду блимання прийнято';
-    caseNote = `${label} · ARGB ${padId(channel)}; фізичне світло не вимірюється.`;
+    caseNote = isCalibration ? (enabled ? 'Калібрування' : 'Зупинено') : 'Блимання надіслано';
   });
 }
 
@@ -1699,9 +2031,9 @@ function validateGroupReadback(value, slot) {
 }
 
 function confirmGroupReadback(value) {
-  const {slot, group: read} = value;
+  const {slot} = value;
   confirmedGroup = {slot, value};
-  caseGroupNote = `Зчитано ESP32 · група ${padId(slot)} · ${read.channels.map(padId).join(' → ') || 'без каналів'} · активні канали: ${channelIds.filter((ch) => value.active_mask & 1 << (ch - 1)).map(padId).join(', ') || '—'} · автозапуск: ${read.boot ? 'так' : 'ні'} · час переходу не зчитується.`;
+  caseGroupNote = '';
 }
 
 function useEspGroup() {
@@ -1738,6 +2070,7 @@ function groupTask(action) {
     else if (action === 'group_start') requireReadback(value.active_mask === mask);
     else if (action === 'group_stop') requireReadback(value.active_mask === 0);
     confirmGroupReadback(value);
+    caseGroupNote = {group_set: 'Застосовано', group_save: 'Збережено', group_start: 'Працює', group_stop: 'Зупинено'}[action] || '';
   });
 }
 
@@ -1776,7 +2109,7 @@ function applyCaseEffect(event) {
     workspaceAction(available, () => requestLighting('effect', {channel: all ? 'all' : channel, ...settings}), (result) => {
       requireReadback(Array.isArray(result.effects) && result.effects.length === targets.length && targets.every((ch) =>
         result.effects.some((row) => row.channel === ch && row.active === true && Object.keys(settings).every((key) => same(row[key], settings[key])))));
-      if (caseChannel === channel && byId('case-effect').value === effect) effectNote = `Зчитано ESP32 · ${nativeModes[settings.mode - 1]} · ARGB ${targets.map(padId).join(', ')}.`;
+      if (caseChannel === channel && byId('case-effect').value === effect) effectNote = 'Застосовано';
     });
     return;
   }
@@ -1799,7 +2132,7 @@ function applyCaseEffect(event) {
       const row = liveChannels().find((entry) => entry.channel === ch);
       return Object.keys(wanted).every((key) => key === 'color' ? row.color?.toLowerCase() === color.toLowerCase() : row[key] === wanted[key]);
     }));
-    if (caseChannel === channel && byId('case-effect').value === effect) effectNote = `Зчитано ESP32 · ${localEffects[effect][0]} · ARGB ${targets.map(padId).join(', ')}.`;
+    if (caseChannel === channel && byId('case-effect').value === effect) effectNote = 'Застосовано';
   });
 }
 
@@ -1818,7 +2151,7 @@ function renderChannelSetup() {
 
 function renderChannelSetupReadback() {
   const session = deviceSession();
-  let available = 0, budget = null;
+  let available = 0;
   for (const row of channelRows) {
     const live = session && liveChannels().find((entry) => entry.channel === row.channel);
     const online = live?.available === true;
@@ -1836,37 +2169,27 @@ function renderChannelSetupReadback() {
     row.save.disabled = busy || !!streamed || !edits.length || !row.count.validity.valid;
     row.power.disabled = busy || !online || !!streamed || (lanSession() && !live.on && !live.color) || typeof live.on !== 'boolean';
     row.power.textContent = live?.on === true ? 'Вимкнути' : 'Увімкнути';
-    row.advanced.disabled = busy;
     const brightnessText = online && isByte(live.brightness) ? `${brightnessPercent(live.brightness)}%` : '';
     row.output.title = brightnessText ? `Яскравість ESP: ${brightnessText}` : '';
     const mode = live?.on === false ? effectLabels.off : live?.on === true ?
       (Object.hasOwn(effectLabels, live.effect) ? effectLabels[live.effect] : 'Увімкнено') : 'Режим невідомий';
-    const settings = device ? `ESP: ${device.count} LED · ${brightnessPercent(device.brightness)}%${device.reverse ? ' · реверс' : ''}` :
-      [brightnessText, readbackStatus(`channel:${row.channel}`)].filter(Boolean).join(' · ');
-    row.output.textContent = online ? [mode, settings, edits.length ? 'Чернетка' : ''].filter(Boolean).join(' · ') :
-      live?.available === false ? 'Вихід недоступний' : '—';
+    const channelError = readbacks.get(`channel:${row.channel}`)?.error;
+    row.output.textContent = channelError || (online ? [mode, edits.length ? 'Є зміни' : ''].filter(Boolean).join(' · ') :
+      live?.available === false ? 'Недоступний' : '—');
+    row.output.dataset.tone = channelError ? 'error' : edits.length ? 'warning' : live?.on ? 'success' : 'muted';
     if (online) available += 1;
-    if (device) budget ??= device.budget_ma;
   }
   const dirtyRows = channelRows.filter((row) => !row.save.hidden);
   byId('channel-save-all').disabled = !dirtyRows.length || dirtyRows.some((row) => row.save.disabled);
   const shown = channelRows.filter((row) => row.visible.checked).length;
-  setText('channel-summary', `${shown} / 8 показано · ${session ? available : '—'} доступно в ESP32`);
-  setText('channel-budget', `Бюджет 5 В: ${budget === null ? '—' : `${budget} мА`} · усі 8 ARGB`);
-  byId('channel-budget-read').disabled = busy || !session;
-  byId('channel-budget-save').disabled = busy || !usbSession() || !budgetReadback;
-  byId('channel-budget-ma').readOnly = !!lanSession();
-  setText('channel-budget-status', budgetReadback ?
-    `Зчитано ESP32: ліміт ${budgetReadback.budget_ma} мА · оцінка запиту ${budgetReadback.requested_ma} мА · після обмеження ${budgetReadback.limited_ma} мА. Це не вимір струму.` :
-    'Оцінка прошивки, не вимір струму і не електричний захист.');
-  setText('channel-save-status', channelSaveStatus);
-  byId('channel-save-status').hidden = !channelSaveStatus;
+  setText('channel-summary', `На макеті: ${shown} / 8`);
+  byId('channel-summary').title = session ? `Доступні канали: ${available} / 8` : 'Підключіть контролер';
+  setUiStatus('channel-save-status', channelSaveStatus, channelSaveStatus.startsWith('Збережено') ? 'success' : 'error');
 }
 
 function wifiStatusText(status) {
-  if (!status) return 'Стан Wi-Fi ESP32 не зчитано.';
-  const connection = status.connected ? `підключено · ${status.ip}` : 'не підключено';
-  return `ESP32 · Wi-Fi ${status.enabled ? 'увімкнений' : 'вимкнений'} · ${connection}. Це не підтверджує отримання DDP / E1.31.`;
+  if (!status) return 'Wi-Fi недоступний';
+  return status.connected ? `${status.ip} · Wi-Fi` : status.enabled ? 'Wi-Fi без з’єднання' : 'Wi-Fi вимкнено';
 }
 
 function validateChannelReadback(row, channel) {
@@ -1909,7 +2232,7 @@ function saveChannelRows(rows) {
       }
     }
   }, () => {
-    channelSaveStatus = `Підтверджено ESP32: ${channels.map((ch) => `ARGB ${padId(ch)}`).join(', ')}.`;
+    channelSaveStatus = `Збережено · ARGB ${channels.map(padId).join(', ')}`;
   });
 }
 
@@ -1923,7 +2246,7 @@ function saveChannelNames(rows) {
   });
 }
 
-function bindChannelSetup(showPane) {
+function bindChannelSetup() {
   const body = byId('channel-table').tBodies[0];
   for (const channel of channelIds) {
     const node = byId('channel-row').content.firstElementChild.cloneNode(true);
@@ -1931,13 +2254,11 @@ function bindChannelSetup(showPane) {
       visibility: node.querySelector('[data-visibility]'), count: node.querySelector('[data-leds]'),
       reverse: node.querySelector('[data-reverse]'), brightness: node.querySelector('[data-brightness]'),
       percent: node.querySelector('[data-percent]'), output: node.querySelector('[data-output]'),
-      power: node.querySelector('[data-power]'), save: node.querySelector('[data-save]'),
-      advanced: node.querySelector('[data-advanced]')};
+      power: node.querySelector('[data-power]'), save: node.querySelector('[data-save]')};
     const name = `ARGB ${padId(channel)}`;
     node.querySelector('th').textContent = row.name.placeholder = name;
     for (const [key, label] of Object.entries({name: 'Назва', visible: 'Показувати на макеті', count: 'Кількість LED',
-      reverse: 'Реверс LED', brightness: 'Яскравість, %', power: 'Живлення виходу', save: 'Зберегти в ESP32',
-      advanced: 'Розширені ефекти'})) {
+      reverse: 'Реверс LED', brightness: 'Яскравість, %', power: 'Живлення виходу', save: 'Зберегти в ESP32'})) {
       row[key].setAttribute('aria-label', `${name} · ${label}`);
     }
     const apply = (kind, value) => {
@@ -1946,12 +2267,6 @@ function bindChannelSetup(showPane) {
         () => lanSession() === session && channelAvailable(channel));
       return runAction('/api/argb', {channel, kind, value}, () => !!usbSession() && channelAvailable(channel));
     };
-    row.advanced.addEventListener('click', () => {
-      document.querySelector('input[name="case-scope"][value="one"]').checked = true;
-      caseSelect(channel);
-      showPane('lighting-control');
-      byId('case-effect').focus();
-    });
     row.name.addEventListener('change', () => saveChannelNames([row]));
     row.visible.addEventListener('change', () => editCase(() => {
       const bit = 1 << (channel - 1);
@@ -1980,7 +2295,7 @@ function bindChannelSetup(showPane) {
   }
   byId('channel-names-save').addEventListener('click', () => {
     saveChannelNames(channelRows);
-    channelSaveStatus = caseStoreNote || 'Назви ARGB збережено локально.';
+    channelSaveStatus = caseStoreNote || 'Збережено';
     renderChannelSetupReadback();
   });
   byId('channel-save-all').addEventListener('click', () => saveChannelRows(channelRows.filter((row) => !row.save.hidden)));
@@ -2152,15 +2467,27 @@ function refreshPreviewReadback() {
   drawCase();
 }
 
-// At most 32 rendered samples per zone, as in v38. Unknown lengths use illustration samples only.
+// Fans show every configured LED. Strips retain the existing 32-sample preview.
 const illustrationCount = 24;
-const previewLength = (ch) => stripPreviewReadback(ch)?.count ?? illustrationCount;
+function caseFanLedCounts(ch) {
+  const fan = draft.geometry.fans[ch - 1];
+  return window.LightCase3D.fanLedCounts(stripPreviewReadback(ch)?.count ?? illustrationCount,
+    fan.led_layout ?? 'ring', fan.led_counts);
+}
+const fanLedLayout = ({ring, hub}) => hub === 0 ? 'ring' : ring === 0 ? 'hub' : 'ring-hub';
+const previewLength = (ch) => {
+  if (draft.geometry.strips[ch - 1]) return stripPreviewReadback(ch)?.count ?? illustrationCount;
+  const {ring, hub} = caseFanLedCounts(ch);
+  return ring + hub;
+};
+const previewSamples = (ch) => draft.geometry.strips[ch - 1] ? Math.min(32, previewLength(ch)) : previewLength(ch);
 function addPreviewLeds(parent, ch, radius, position) {
   const group = svgNode('g', {class: 'preview-leds', 'data-preview-channel': ch, 'aria-hidden': 'true'});
-  const samples = Math.min(32, previewLength(ch));
+  const samples = previewSamples(ch);
   for (let i = 0; i < samples; i++) {
     const [cx, cy] = position(i, samples);
-    group.append(svgNode('circle', {cx, cy, r: Math.min(radius, radius * 24 / samples)}));
+    const size = typeof radius === 'function' ? radius(i, samples) : Math.min(radius, radius * 24 / samples);
+    group.append(svgNode('circle', {cx, cy, r: size}));
   }
   parent.append(group);
 }
@@ -2232,14 +2559,18 @@ function restartCasePreview() {
       return [dot, reverse ? plan.count - 1 - index : index];
     })});
   }
-  const sampled = active.some(({count}) => count > 32);
-  const unknown = active.some(({ch}) => !stripPreviewReadback(ch));
-  setText('case-preview-note', !active.length ?
-    'Немає доступної чернетки для передперегляду.' : `Локальний передперегляд · без запису в ESP32.${
-      unknown ? ' Якщо кількість LED невідома, показано умовні точки.' : sampled ? ' До 32 зразків на зону.' : ''}`);
-  const animated = !previewMotion.matches && active.some(({scene}) => scene.bright > 0 &&
+  const visiblePlans = [...plans].filter(([ch]) => caseChannelShown(ch))
+    .map(([ch, plan]) => ({...plan, ch}));
+  setUiStatus('case-preview-note', '');
+  const chooseZones = (!visiblePlans.length && plans.size > 0) || (!!group && !group.channels.length && !draft.argb_mask);
+  const previewAction = byId('case-preview-zones');
+  previewAction.hidden = !chooseZones;
+  previewAction.textContent = 'Обрати зони';
+  previewAction.title = 'Показати зони на макеті';
+  const animated = !previewMotion.matches && [...visiblePlans, ...active].some(({scene}) => scene.bright > 0 &&
     (scene.mode > 1 || scene.layout >= 23));
   function paint(now) {
+    paintCase3D(now, plans);
     for (const {scene, dots, position} of active) {
       const tick = Math.floor(now / 40) * scene.speed;
       for (const [dot, led] of dots) {
@@ -2254,6 +2585,7 @@ function restartCasePreview() {
   paint(previewMotion.matches ? 0 : last);
   if (!animated) return;
   function animate(now) {
+    if (document.hidden || !paneOpen('lighting-workspace', 'lighting-control')) { casePreviewFrame = 0; return; }
     if (now - last >= 40) { paint(now); last = now; }
     casePreviewFrame = requestAnimationFrame(animate);
   }
@@ -2267,26 +2599,122 @@ function drawEffectPreview() {
   const strip = draft.geometry.strips[caseChannel - 1];
   map.append(strip ? svgNode('rect', {x: 2, y: 32, width: 76, height: 16, rx: 3, class: 'map-object'}) :
     svgNode('use', {href: '#argb-ring-art', transform: 'scale(.7272727)', 'aria-hidden': 'true'}));
-  addPreviewLeds(map, caseChannel, strip ? 1.6 : 3, (i, n) => {
-    const a = angle + i / n * tau;
-    return strip ? [8 + 64 * i / Math.max(1, n - 1), 40] : [40 + 30.5 * Math.sin(a), 40 - 30.5 * Math.cos(a)];
+  const counts = caseFanLedCounts(caseChannel), layout = fanLedLayout(counts);
+  const ledPoint = (i, n) => window.LightCase3D.fanLedPoint(i, n, layout, angle * 360 / tau, counts);
+  const ledRadius = strip ? 1.6 : (i, n) => {
+    const point = ledPoint(i, n);
+    return point.hub ? Math.min(2.3, 30.5 / .86 * point.radius * tau / point.count * .4) : Math.min(3, 72 / point.count);
+  };
+  addPreviewLeds(map, caseChannel, ledRadius, (i, n) => {
+    if (strip) return [8 + 64 * i / Math.max(1, n - 1), 40];
+    const point = ledPoint(i, n);
+    return [40 + point.x * 30.5 / .86, 40 - point.y * 30.5 / .86];
   });
 }
+
+function fanLedInputState(ch) {
+  const values = fanLedInputDrafts.get(ch) ?? caseFanLedCounts(ch);
+  const counts = {ring: Number(values.ring), hub: Number(values.hub)};
+  const empty = [values.ring, values.hub].some((value) => String(value).trim() === '');
+  const numbers = [counts.ring, counts.hub].every((n) => Number.isInteger(n) && n >= 0 && n <= 170);
+  const total = counts.ring + counts.hub;
+  const error = empty ? 'Вкажіть обидві кількості' : !numbers ? 'Кожне значення — від 0 до 170' :
+    total === 0 ? 'Потрібен хоча б 1 LED' : total > 170 ? 'Разом — максимум 170 LED' : '';
+  return {values, counts, total: empty || !numbers ? null : total, error};
+}
+
+function renderFanLedControls() {
+  const ch = caseChannel, strip = !!draft.geometry.strips[ch - 1];
+  byId('case-fan-leds').hidden = strip;
+  const state = fanLedInputState(ch);
+  for (const part of ['ring', 'hub']) {
+    const input = byId(`case-led-${part}`);
+    if (input.value !== String(state.values[part])) input.value = state.values[part];
+    input.disabled = strip || busy;
+    input.setCustomValidity(state.error);
+    input.setAttribute('aria-invalid', String(!!state.error));
+  }
+  setText('case-led-total', `Разом: ${state.total === null ? '—' : state.total} LED`);
+  setUiStatus('case-led-error', state.error, 'error');
+  const confirmed = stripPreviewReadback(ch)?.count;
+  const changed = state.total !== confirmed;
+  setUiStatus('case-led-esp', Number.isInteger(confirmed) && changed ? `ESP: ${confirmed} LED` : '', 'muted');
+  const button = byId('case-led-save');
+  button.hidden = strip || !changed || !(draft.geometry.fans[ch - 1].led_counts || fanLedInputDrafts.has(ch));
+  button.disabled = busy || !!state.error || !deviceSession() || !channelAvailable(ch) || !Number.isInteger(confirmed) || !changed;
+  button.title = state.error || (busy ? 'Дочекайтеся завершення дії' : !deviceSession() ? 'Підключіть контролер' :
+    !channelAvailable(ch) ? 'Канал недоступний' : !Number.isInteger(confirmed) ? 'Зчитування кількості LED…' :
+    `Записати ${state.total} LED у канал ARGB ${padId(ch)}`);
+}
+
+function commitFanLedCounts(ch) {
+  if (!fanLedInputDrafts.has(ch) || draft.geometry.strips[ch - 1]) return;
+  const state = fanLedInputState(ch);
+  if (state.error) { renderFanLedControls(); return; }
+  fanLedInputDrafts.delete(ch);
+  if (same(state.counts, draft.geometry.fans[ch - 1].led_counts)) { renderFanLedControls(); return; }
+  editCase(() => {
+    priorImport = null;
+    const fan = draft.geometry.fans[ch - 1];
+    fan.led_counts = {...state.counts};
+    delete fan.led_layout;
+  });
+}
+
+function saveFanLedCount() {
+  const channel = caseChannel;
+  commitFanLedCounts(channel);
+  const state = fanLedInputState(channel), count = state.total;
+  const available = () => channelAvailable(channel) && !draft.geometry.strips[channel - 1];
+  const confirmed = stripPreviewReadback(channel)?.count;
+  if (busy || state.error || !deviceSession() || !available() || !Number.isInteger(confirmed) || count === confirmed) return;
+  if (!window.confirm(`Зберегти ${count} LED для ARGB ${padId(channel)}? Зміна кількості LED вимкне вихід і вилучить його з активної групи.`)) return;
+  workspaceAction(available, async () => {
+    gpioReadback = null;
+    gpioFeedback = '';
+    readbacks.delete('gpio');
+    lightingDiagnostics = null;
+    readbacks.delete('diagnostics');
+    invalidateChannelReadback(channel);
+    return requestLighting('channel_set', {channel, count});
+  }, (result) => {
+    validateChannelReadback(result, channel);
+    requireReadback(result.count === count);
+    channelDevices.set(channel, result);
+    readbacks.set(`channel:${channel}`, {});
+    // A count-only save must leave unrelated channel edits intact.
+    const pending = channelDrafts.get(channel);
+    if (pending?.count === count) {
+      delete pending.count;
+      if (!Object.keys(pending).length) channelDrafts.delete(channel);
+    }
+    channelSaveStatus = `Збережено · ARGB ${padId(channel)}`;
+  });
+}
+
 function renderCaseReadback() {
+  renderFanLedControls();
   const port = usbSession() ? snapshot.port : null;
   const hasEdits = !!espLayout && Object.keys(layoutEdits(espLayout.layout, draft)).length > 0;
-  setText('case-source', ['Макет: локальна чернетка браузера.', port ? layoutNote || readbackStatus('layout') : '',
-    port && hasEdits ? (layoutReadyRevision === espLayout.revision ? 'Є локальні зміни для запису.' :
-      'Для запису спершу відкрийте копію ESP. Попередню чернетку можна відновити.') : '', caseStoreNote].filter(Boolean).join(' '));
+  const layoutError = port ? readbacks.get('layout')?.error : null;
+  const layoutMessage = caseStoreNote || (layoutError ? `Не вдалося зчитати: ${layoutError}` :
+    hasEdits ? (port ? 'Є зміни' : 'Потрібен USB') : port ? layoutNote ||
+      (!espLayout && readbacks.get('layout')?.pending ? 'Оновлення…' : '') : '');
+  setUiStatus('case-source', layoutMessage, caseStoreNote || layoutError ? 'error' : hasEdits ? 'warning' :
+    ['Збережено', 'Відновлено'].includes(layoutNote) ? 'success' : layoutNote ? 'warning' : 'muted',
+    hasEdits && port && layoutReadyRevision !== espLayout.revision ? 'Зчитайте макет перед збереженням' : '');
   byId('case-use-esp').hidden = !port || !hasEdits;
   byId('case-use-esp').disabled = busy;
   byId('case-save-esp').disabled = busy || !port || !hasEdits || espLayout.revision !== layoutReadyRevision;
   byId('case-previous').disabled = busy || !(priorImport ?? priorCase);
+  byId('case-save-esp').title = busy ? 'Дочекайтеся завершення дії' : !port ? 'Для збереження макета підключіть USB' :
+    !hasEdits ? 'Немає змін для збереження' : espLayout.revision !== layoutReadyRevision ? 'Спочатку зчитайте макет' : 'Зберегти макет в ESP';
+  byId('case-previous').title = priorImport ?? priorCase ? 'Відновити попередню версію макета' : 'Немає попередньої версії';
   const channel = liveChannels().find((row) => row.channel === caseChannel && row.available);
   const online = !!channel && !!deviceSession() && !!(draft.argb_mask & 1 << (caseChannel - 1));
   const liveEffect = online && effectLabels[channel.effect] ? effectLabels[channel.effect] : 'режим невідомий';
   const count = online ? stripPreviewReadback(caseChannel)?.count : null;
-  setText('case-effect-readback', online ? `${liveEffect} · ${Number.isInteger(count) ? `${count} LED` : '— LED'} · ESP32` : 'Немає даних ESP32');
+  setUiStatus('case-effect-readback', online ? `${liveEffect}${Number.isInteger(count) ? ` · ${count} LED` : ''}` : '', channel?.on ? 'success' : 'muted');
   const effect = byId('case-effect').value;
   const family = sceneFamily(effect);
   const reactive = family === 'reactive', audio = family === 'audio';
@@ -2309,11 +2737,13 @@ function renderCaseReadback() {
   byId('case-scene-storage').hidden = !family || !!usbOnlyEffect;
   byId('case-scene-read').disabled = !online || busy;
   byId('case-scene-save').disabled = !online || busy || !scene || !same(scene.scene, sceneDraft(effect));
+  byId('case-scene-save').title = !online ? 'Підключіть доступний канал' : !scene ? 'Зчитайте сцену перед збереженням' :
+    !same(scene.scene, sceneDraft(effect)) ? 'Спочатку застосуйте зміни' : 'Зберегти сцену й автозапуск';
   byId('case-reactive-refresh').disabled = !port || busy;
   byId('case-reactive-bind').disabled = !port || busy || !inputReadback;
   for (const action of ['start', 'stop', 'refresh']) byId(`case-audio-${action}`).disabled = !port || busy;
-  setText('case-audio-input-status', inputReadback?.error || (inputReadback?.consent ?
-    (inputReadback.capturing ? 'Захоплення активне на час зчитування.' : 'Дозвіл надано; перевірте стан.') : 'Дозвіл не надано.'));
+  setUiStatus('case-audio-input-status', inputReadback?.error || (inputReadback?.capturing ? 'Звук підключено' :
+    inputReadback?.consent ? 'Зупинено' : ''), inputReadback?.error ? 'error' : inputReadback?.capturing ? 'success' : 'muted');
   byId('case-identify').disabled = !online || busy || !channelAvailable(caseChannel);
   byId('case-calibrate').disabled = !online || busy || !channelAvailable(caseChannel);
   setText('case-identify', `Блимнути ARGB ${padId(caseChannel)}`);
@@ -2331,15 +2761,53 @@ function renderCaseReadback() {
     (['start', 'stop', 'save'].includes(action) && !hasGroupReadback) ||
     (action === 'start' && !confirmedGroup?.value.group.channels.length) ||
     (action === 'save' && (!group.channels.length || !groupMatches(confirmedGroup?.value, group, draft.positions)));
-  setText('case-action-status', caseNote || (online ? '' : 'Блимання й калібрування LED потребують ESP32.'));
-  setText('case-group-note', 'Чернетка групи зберігається в браузері. ' +
-    (hasGroupReadback ? caseGroupNote : group ? readbackStatus(`group:${caseGroup + 1}`) : ''));
-  setText('case-effect-note', usbOnlyEffect ? 'Цей режим потребує USB.' : studio ? 'Studio працює на ПК через USB. Правки й пресет не змінюють потік до нового запуску.' :
-    effectNote || (!canApply ? 'Цей режим потребує повного застосунку; у Light не запускається.' :
-    !online ? 'Локальний перегляд · потрібне підключення ESP32.' : reactive ?
-      'Для C6 · без свіжого сигналу ESP32 пульсує жовтим. Призначення датчиків діє лише в поточному підключенні.' : audio ?
-      'Для C6 · без свіжих рівнів звуку ESP32 гасить сцену. Збереження не надає дозволу на захоплення.' :
-      'Вибір не змінює підсвітку; застосування до всіх зон послідовне.'));
+  const targetReason = !deviceSession() ? 'Підключіть контролер' : !caseChannelShown(caseChannel) ?
+    'Покажіть зону у вкладці «Канали ARGB»' : !channelAvailable(caseChannel) ? 'Канал недоступний' : '';
+  byId('case-identify').title = targetReason || `Блимнути ARGB ${padId(caseChannel)}`;
+  byId('case-calibrate').title = targetReason || 'Показати порядок LED; автоматична зупинка через 60 с';
+  byId('case-apply-effect').title = usbOnlyEffect ? 'Для цього ефекту підключіть USB' : targetReason ||
+    (!canApply && !studio ? 'Цей режим недоступний у Light' : 'Застосувати вибраний ефект');
+  setUiStatus('case-action-status', caseNote === 'Калібрування' && !activeCalibration() ? '' : caseNote,
+    'success', `ARGB ${padId(caseChannel)}`);
+  const groupReadError = group ? readbacks.get(`group:${caseGroup + 1}`)?.error : null;
+  const groupConfigured = !!group && (!!group.channels.length || (hasGroupReadback && !!confirmedGroup.value.group.channels.length));
+  const groupChanged = hasGroupReadback && groupConfigured && (!groupMatches(confirmedGroup.value, group, draft.positions) ||
+    confirmedGroup.value.group.boot !== group.boot);
+  const groupUnavailable = !!group && group.channels.some(ch => !channelAvailable(ch));
+  const groupMessage = groupReadError ? `Не вдалося зчитати: ${groupReadError}` : !group ? '' :
+    !deviceSession() ? 'Підключіть контролер' : !groupConfigured ? '' : groupUnavailable ? 'Перевірте канали' :
+    groupChanged ? 'Є зміни' : hasGroupReadback ? caseGroupNote ||
+      (confirmedGroup.value.active_mask ? 'Працює' : 'Зупинено') : 'Оновлення…';
+  setUiStatus('case-group-note', groupMessage, groupReadError ? 'error' : !deviceSession() || groupUnavailable || groupChanged ?
+    'warning' : ['Працює', 'Застосовано', 'Збережено'].includes(groupMessage) ? 'success' : 'muted');
+  for (const item of byId('case-order').querySelectorAll('[data-order-channel]')) {
+    const ch = Number(item.dataset.orderChannel);
+    const active = hasGroupReadback && !!(confirmedGroup.value.active_mask & 1 << (ch - 1));
+    const available = !deviceSession() || channelAvailable(ch);
+    item.dataset.active = String(active);
+    item.dataset.available = String(available);
+    const memberChip = item.querySelector('.case-member-chip');
+    memberChip.title = `${zoneTitle(ch)} · ${!available ? 'Недоступний' : active ? 'Працює' : 'Зупинено'}`;
+    memberChip.setAttribute('aria-label', memberChip.title);
+  }
+  for (const action of ['apply', 'start', 'stop', 'save']) byId(`case-group-${action}`).title = busy ?
+    'Дочекайтеся завершення дії' : !deviceSession() ? 'Підключіть контролер' :
+    action === 'apply' && !group?.channels.length ? 'Спочатку додайте канал' :
+    action === 'apply' && groupUnavailable ? 'Перевірте позначені канали' :
+    ['start', 'stop', 'save'].includes(action) && !hasGroupReadback ? 'Дочекайтеся стану групи' :
+    action === 'save' && groupChanged && !groupMatches(confirmedGroup?.value, group, draft.positions) ? 'Спочатку застосуйте зміни' :
+    ({apply: 'Застосувати налаштування групи', start: 'Запустити збережену в контролері групу',
+      stop: 'Зупинити поточну групу', save: 'Зберегти групу й автозапуск'})[action];
+  const channelReadError = readbacks.get(`channel:${caseChannel}`)?.error;
+  const sceneChanged = !!scene && (!same(scene.scene, sceneDraft(effect)) || scene.boot !== byId('case-scene-boot').checked);
+  const missingSignal = !!scene && (reactive || audio) && scene.fresh === false && same(scene.scene, sceneDraft(effect));
+  const effectProblem = usbOnlyEffect ? 'Потрібен USB' : !canApply && !studio ? 'Режим недоступний' :
+    !online ? (!deviceSession() ? 'Підключіть контролер' : !caseChannelShown(caseChannel) ? 'Зона прихована' : 'Канал недоступний') :
+    missingSignal ? 'Немає сигналу' : '';
+  const sceneMessage = effectNote || (sceneChanged ? 'Є зміни' : '');
+  setUiStatus('case-effect-note', channelReadError ? `Не вдалося зчитати: ${channelReadError}` : effectProblem || sceneMessage,
+    channelReadError ? 'error' : effectProblem || sceneMessage === 'Є зміни' ? 'warning' : 'success',
+    missingSignal ? reactive ? 'Перевірте призначення датчика та свіжі показники' : 'Увімкніть захоплення звуку ПК' : '');
 }
 
 function bindCaseEffects() {
@@ -2379,14 +2847,13 @@ function bindCaseEffects() {
   byId('case-effect-form').addEventListener('submit', applyCaseEffect);
   byId('case-scene-read').addEventListener('click', () => sceneStorage('get'));
   byId('case-scene-save').addEventListener('click', () => sceneStorage('save'));
+  byId('case-scene-boot').addEventListener('change', () => { effectNote = ''; renderCaseReadback(); });
   for (const id of ['case-reactive-refresh', 'case-audio-refresh'])
     byId(id).addEventListener('click', () => inputAction('status', {}));
   byId('case-reactive-bind').addEventListener('click', () => inputAction('slot', {
     slot: Number(byId('case-reactive-slot').value), source: byId('case-reactive-source').value}));
   byId('case-audio-start').addEventListener('click', () => inputAction('capture', {consent: true}));
   byId('case-audio-stop').addEventListener('click', () => inputAction('capture', {consent: false}));
-  byId('channel-budget-read').addEventListener('click', () => budgetAction('budget_get'));
-  byId('channel-budget-form').addEventListener('submit', (event) => { event.preventDefault(); budgetAction('budget_set'); });
   byId('case-group-form').addEventListener('submit', (event) => { event.preventDefault(); groupTask('group_set'); });
   byId('case-use-esp').addEventListener('click', useEspLayout);
   byId('case-group-use').addEventListener('click', useEspGroup);
@@ -2399,6 +2866,7 @@ function bindCaseEffects() {
 }
 
 function navigationChanged() {
+  if (!paneOpen('lighting-workspace', 'lighting-control')) case3DViewer?.cancelDrag();
   if (!wifiTabOpen()) byId('wifi-password').value = '';
   if (!paneOpen('controller-workspace', 'settings-mqtt')) byId('mqtt-auth-form').reset();
   autoSelectionChanged();
@@ -2482,9 +2950,9 @@ function drawSensorGraph() {
   const persistent = snapshot?.sensor_history === true;
   if (persistent) void loadSensorGraph();
   byId('sensor-csv').hidden = !persistent || !diskGraph;
-  setText('sensor-graph-note', persistent ? graphError || (diskGraph ?
-    `Дані ПК за останні п’ять хвилин. Пропуски не заповнюються.${diskGraph.truncated ? ' Показано лише найновіші записи.' : ''}` :
-    'Завантаження локальної історії…') : 'Тимчасові дані цієї вкладки за останні п’ять хвилин.');
+  setUiStatus('sensor-graph-note', persistent ? graphError || (diskGraph ?
+    diskGraph.truncated ? 'Найновіші записи' : '' : 'Завантаження…') : '',
+    graphError ? 'error' : 'muted');
   const samples = persistent ? diskGraph?.frames ?? [] : sensorSamples;
   const select = byId('sensor-graph-select');
   const names = persistent ? [...(diskGraph?.names ?? [])] :
@@ -2555,11 +3023,20 @@ function renderWindowsHost() {
   const host = snapshot?.windows_host;
   byId('windows-host').hidden = !host?.supported;
   if (!host?.supported) return;
-  setText('windows-host-logon', `Завдання Light: ${hostStateLabels[host.logon] || 'стан невідомий'}.`);
-  setText('windows-host-helper', `Завдання помічника: ${hostStateLabels[host.helper_task] || 'стан невідомий'}.`);
-  setText('windows-host-feedback', hostError || (host.pending ? 'Перевірка Windows…' : host.error ||
-    (host.receipt === 'uac_requested' ? 'Запит UAC передано Windows. Результат не підтверджено; після діалогу перевірте завдання.' :
-      host.receipt === 'test_requested' ? 'Запит на запуск передано. Якщо Light уже працює, другий екземпляр не відкриє COM.' : '')));
+  const enabled = ['Ready', 'Running'].includes(host.logon);
+  const installed = ['Ready', 'Running'].includes(host.helper_task);
+  const labels = {mismatch: 'Інша конфігурація', missing_exe: 'EXE не знайдено', source_only: 'Потрібен EXE',
+    arguments_changed: 'Оновіть автозапуск', Disabled: 'Вимкнено', disabled: 'Вимкнено'};
+  setUiStatus('windows-host-logon', enabled ? 'Увімкнено' : host.logon === 'not_configured' ? 'Вимкнено' :
+    labels[host.logon] || 'Стан невідомий', enabled ? 'success' : ['mismatch', 'missing_exe', 'source_only', 'arguments_changed'].includes(host.logon) ? 'warning' : 'muted',
+    hostStateLabels[host.logon] || '');
+  setUiStatus('windows-host-helper', installed ? 'Встановлено' : host.helper_task === 'not_configured' ? 'Не встановлено' :
+    labels[host.helper_task] || 'Стан невідомий', installed ? 'success' : ['mismatch', 'missing_exe', 'source_only'].includes(host.helper_task) ? 'warning' : 'muted',
+    hostStateLabels[host.helper_task] || '');
+  const failure = hostError || host.error;
+  setUiStatus('windows-host-feedback', failure || (host.pending ? 'Перевіряємо…' :
+    host.receipt === 'uac_requested' ? 'Підтвердьте UAC, потім перевірте стан' :
+      host.receipt === 'test_requested' ? 'Запуск запитано' : ''), failure ? 'error' : host.receipt === 'uac_requested' ? 'warning' : 'muted');
   const possible = {
     enable: ['disabled', 'not_configured', 'arguments_changed'].includes(host.logon),
     test: host.logon === 'Ready',
@@ -2594,18 +3071,18 @@ let firmwareIdentity = null;
 let firmwareMessage = '';
 const firmwareMaxImage = 0x140000;
 
+
 function renderFirmware() {
   const status = snapshot?.firmware;
   const unavailable = !controllerAddressKnown() || status?.active === true;
   const identity = unavailable ? null : firmwareIdentity;
+  const versionError = readbacks.get('version')?.error;
   byId('controller-summary').hidden = unavailable;
-  setText('controller-summary', identity ? `Прошивка: ${identity.version}${identity.release === null ? '' : ` · випуск OTA: ${identity.release}`}` :
-    readbackStatus('version'));
-  setText('firmware-version', identity ? [
-    `VERSION?: ${identity.version}`, identity.serial ? `SERIAL: ${identity.serial}` : '',
-    identity.target ? `TARGET: ${identity.target}` : '', identity.usb ? `USB: ${identity.usb}` : '',
-    `Лічильник випуску OTA: ${identity.release ?? 'не повідомлено'}`
-  ].filter(Boolean).join(' · ') : readbackStatus('version'));
+  setText('controller-summary', `Програма: ${snapshot?.updates?.windows?.current || unknown} · ` +
+    (identity ? `Прошивка: ${identity.version}${identity.release === null ? '' : ` · OTA: ${identity.release}`}` : versionError || 'Зчитування…'));
+  setUiStatus('firmware-version', identity ? `Версія ${identity.version}${identity.release === null ? '' : ` · Випуск ${identity.release}`}` :
+    status?.active ? 'Оновлення…' : versionError || (!usbSession() ? 'Підключіть USB' : 'Зчитування…'), versionError ? 'error' : 'muted',
+    identity ? [identity.target, identity.usb, identity.serial && `SERIAL ${identity.serial}`].filter(Boolean).join(' · ') : '');
   const compatibility = unavailable ? null : firmwareCompatibility;
   const target = compatibility?.supported && compatibility.manual ? compatibility : null;
   byId('firmware-usb-form').hidden = !target;
@@ -2614,19 +3091,23 @@ function renderFirmware() {
     /^[0-9a-f]{64}$/i.test(byId('firmware-sha').value) && byId('firmware-confirm').checked;
   byId('firmware-write').disabled = !ready;
   byId('firmware-ota').disabled = !ready || !target?.local_ota_ready;
-  setText('firmware-ota-reason', target?.local_ota_ready ?
-    'Залиште USB підключеним. Light дозволить один запис вибраного BIN з IP цього ПК. SHA-256 перевіряє цілісність, а не автора файлу. Використовуйте лише довірену збірку.' :
-    target ? 'Локальне OTA потребує сумісної прошивки Waveshare Native USB та Wi-Fi в приватній мережі. За потреби спочатку оновіть застосунок через USB.' : '');
-  setText('firmware-inspection', compatibility?.supported ?
-    `${compatibility.port} · ${compatibility.variant === 'uart' ? 'USB–UART' : 'Native USB'} · ${compatibility.slot} · VERSION?: ${compatibility.version} · лічильник випуску OTA: ${compatibility.release}` +
-    (target ? '' : ' · Ручне обслуговування потребує порту COM.') : compatibility?.supported === false ?
-    `Оновлення не підтримується. ${compatibility.reason}` : readbackStatus('compatibility'));
-  const phases = {arm: 'Активуємо коротке вікно LAN через USB…', upload: 'Передаємо образ локальною мережею…', bootloader: 'Очікуємо завантажувач C6…', partition: 'Перевіряємо фактичну таблицю розділів…',
-    write: 'Запис застосунку — не відключайте USB…', verify: 'Звіряємо записаний застосунок…',
-    reconnect: 'Відновлюємо USB і перевіряємо версію…'};
-  const progress = status?.active ? (phases[status.phase] ?? 'Оновлення USB…') : status?.phase === 'complete' ?
-    `Версію ${status.version} підтверджено після перезапуску (${status.port}, з VERSION?). Лічильник випуску OTA: ${status.release}.` : status?.phase === 'failed' ? status.error : '';
-  setText('firmware-progress', firmwareMessage || progress);
+  const otaDetail = target?.local_ota_ready ? 'Для LAN-оновлення залиште USB підключеним.' :
+    target?.ota_reason || 'Для LAN потрібна сумісна прошивка й налаштований Wi-Fi.';
+  byId('firmware-ota').title = otaDetail;
+  setUiStatus('firmware-ota-reason', target && !target.local_ota_ready ? 'LAN недоступна · використайте USB' : '', 'warning', otaDetail);
+  const compatibilityError = readbacks.get('compatibility')?.error;
+  const inspected = compatibility?.supported ? `${compatibility.port} · ${compatibility.variant === 'uart' ? 'USB–UART' : 'Native USB'} · ${compatibility.slot}` : '';
+  setUiStatus('firmware-inspection', compatibility?.supported ? (target ? 'Сумісність підтверджено' : 'Потрібен COM-порт') :
+    compatibility?.supported === false ? `Оновлення недоступне: ${compatibility.reason}` : status?.active ? 'Оновлення…' : compatibilityError ||
+      (!usbSession() ? 'Підключіть USB' : 'Перевіряємо сумісність…'),
+    compatibility?.supported && target ? 'success' : compatibilityError || compatibility?.supported === false ? 'error' : 'muted', inspected);
+  const phases = {arm: 'Підготовка LAN…', upload: 'Передавання образу…', bootloader: 'Очікуємо завантажувач…', partition: 'Перевірка розділів…',
+    write: 'Запис прошивки…', verify: 'Перевірка запису…', reconnect: 'Підключення й перевірка…'};
+  const progress = status?.active ? (phases[status.phase] ?? 'Оновлення…') : status?.phase === 'complete' ?
+    `Оновлено · версія ${status.version}` : status?.phase === 'failed' ? status.error || 'Не вдалося оновити' : '';
+  setUiStatus('firmware-progress', firmwareMessage || progress, firmwareMessage || status?.phase === 'failed' ? 'error' :
+    status?.phase === 'complete' ? 'success' : 'muted', status?.active ? 'Не відключайте USB до завершення перевірки.' :
+      status?.phase === 'complete' ? `${status.port} · Випуск ${status.release}` : '');
 }
 
 async function firmwareAction(action) {
@@ -2649,8 +3130,10 @@ async function firmwareAction(action) {
 }
 
 let windowsReleaseFeedback = '';
+let windowsReleaseTone = 'muted';
 let windowsReleaseVersion = null;
 let windowsRestartUntil = 0;
+
 
 function renderReleases() {
   const windows = snapshot?.updates?.windows;
@@ -2659,22 +3142,25 @@ function renderReleases() {
   if (windows?.current && windows.current === windowsReleaseVersion) {
     windowsReleaseVersion = null;
     windowsRestartUntil = 0;
-    windowsReleaseFeedback = `FanARGB Light ${windows.current}: нову версію запущено.`;
+    windowsReleaseFeedback = `Оновлено до ${windows.current}`;
+    windowsReleaseTone = 'success';
   } else if (windows?.restart === 'failed') {
     windowsRestartUntil = 0;
   } else if (windowsRestartUntil && Date.now() >= windowsRestartUntil) {
     windowsRestartUntil = 0;
-    windowsReleaseFeedback = 'Новий запуск не підтверджено. Перевірте повідомлення помічника та резервну копію.';
+    windowsReleaseFeedback = 'Новий запуск не підтверджено';
+    windowsReleaseTone = 'error';
   }
   const windowsRestartPending = windowsRestartUntil > 0;
   byId('windows-release-check').disabled = busy || !windows || windows.state === 'unsupported' || windows.state === 'checking' || restarting || windowsRestartPending;
-  const windowsNote = windows?.error || windowsReleaseFeedback || (restarting || windowsRestartPending
-    ? 'Перевіряємо EXE та перезапускаємо Light…' : candidate
-      ? `FanARGB Light ${windows.version} перевірено й завантажено. Встановлення потребує підтвердження.`
-      : ({checking: 'Перевіряємо GitHub Releases…', none: 'Новішого стабільного випуску немає.',
-        unavailable: 'GitHub недоступний або випуск не пройшов перевірку. Спробуємо знову автоматично.',
-        unsupported: 'Автоматичне оновлення потребує версійного портативного EXE для Windows x64.'}[windows?.state] ?? ''));
-  setText('windows-release-state', windows?.current ? `Поточна версія: ${windows.current}. ${windowsNote}` : windowsNote);
+  const windowsNote = windows?.error || windowsReleaseFeedback || (restarting || windowsRestartPending ? 'Перезапускаємо Light…' :
+    candidate ? `Доступна версія ${windows.version}` : ({checking: 'Перевіряємо…', none: 'Актуальна',
+      unavailable: 'Не вдалося перевірити', unsupported: 'Автооновлення недоступне'}[windows?.state] ?? ''));
+  const windowsTone = windows?.error ? 'error' : windowsReleaseFeedback ? windowsReleaseTone :
+    windows?.state === 'unavailable' ? 'warning' : candidate || windows?.state === 'none' ? 'success' : 'muted';
+  const windowsDetail = candidate ? 'Сумісний випуск перевірено й завантажено.' : windows?.state === 'unsupported' ?
+    'Потрібен портативний EXE для Windows x64.' : windows?.state === 'unavailable' ? 'GitHub недоступний або випуск не пройшов перевірку.' : '';
+  setUiStatus('windows-release-state', windows?.current ? `Версія ${windows.current}${windowsNote ? ` · ${windowsNote}` : ''}` : windowsNote, windowsTone, windowsDetail);
   byId('windows-update-banner').hidden = !(candidate || restarting || windowsRestartPending || windows?.error || windowsReleaseFeedback);
   setText('windows-update-banner-message', windowsNote);
   byId('windows-update-install').hidden = !candidate || restarting || windowsRestartPending;
@@ -2683,14 +3169,17 @@ function renderReleases() {
   const firmware = snapshot?.updates?.firmware;
   byId('firmware-release-check').disabled = busy || !usbSession() || !firmware || ['checking', 'waiting', 'unsupported'].includes(firmware.state) || restarting || windowsRestartPending;
   const ready = controllerAddressKnown() && !snapshot?.firmware?.active && firmware?.state === 'ready';
-  setText('firmware-release-state', ready ? `Випуск ${firmware.version} перевірено й завантажено.${firmware.ota_ready ? '' : ' LAN недоступна; використайте USB.'}` :
-    ({waiting: 'Підключіть Waveshare ESP32-C6-Zero через USB для автоматичної перевірки.',
-      checking: 'Перевіряємо сумісний випуск…', none: 'Новішого сумісного випуску немає.',
-      unsupported: 'Контролер не підтвердив профіль Waveshare ESP32-C6-Zero для автоматичного оновлення.',
-      untrusted: 'На контролері не підтверджено довірений ключ видавця.',
-      unavailable: 'GitHub недоступний або випуск не пройшов перевірку. Спробуємо знову автоматично.'}[firmware?.state] ?? ''));
+  const firmwareNote = firmware?.error || (snapshot?.firmware?.active ? 'Оновлення…' : !usbSession() ? 'Підключіть USB' : ready ? `Доступний випуск ${firmware.version}` :
+    ({waiting: 'Підключіть USB', checking: 'Перевіряємо…', none: 'Актуальна', unsupported: 'Автооновлення недоступне',
+      untrusted: 'Ключ видавця не підтверджено', unavailable: 'Не вдалося перевірити'}[firmware?.state] ?? ''));
+  const firmwareDetail = ready ? (firmware.ota_ready ? 'Випуск перевірено й завантажено.' : 'LAN недоступна; використайте USB.') :
+    firmware?.state === 'unsupported' ? 'Контролер не підтвердив профіль Waveshare ESP32-C6-Zero.' :
+      firmware?.state === 'unavailable' ? 'GitHub недоступний або випуск не пройшов перевірку.' : '';
+  setUiStatus('firmware-release-state', firmwareNote, firmware?.error ? 'error' : snapshot?.firmware?.active || !usbSession() ? 'muted' :
+    ['unavailable', 'untrusted', 'unsupported'].includes(firmware?.state) ? 'warning' : ready || firmware?.state === 'none' ? 'success' : 'muted', firmwareDetail);
   byId('firmware-release-usb').disabled = !ready || busy || restarting || windowsRestartPending;
   byId('firmware-release-ota').disabled = byId('firmware-release-usb').disabled || !firmware?.ota_ready;
+  byId('firmware-release-ota').title = firmware?.ota_ready ? '' : 'LAN недоступна; використайте USB.';
 }
 
 function bindReleases() {
@@ -2701,10 +3190,10 @@ function bindReleases() {
       renderReleases();
       try {
         await request('/api/releases/check', {component});
-        setText(`${component}-check-feedback`, 'Перевірку запущено. Результат з’явиться вище.');
         await readState();
+        setUiStatus(`${component}-check-feedback`, '');
       } catch (error) {
-        setText(`${component}-check-feedback`, messageFor(error));
+        setUiStatus(`${component}-check-feedback`, messageFor(error), 'error');
       } finally {
         busy = false;
         renderReleases();
@@ -2716,6 +3205,7 @@ function bindReleases() {
     if (busy || offer?.state !== 'ready' ||
         !window.confirm(`Встановити FanARGB Light ${offer.version} і перезапустити програму? Чинний EXE залишиться резервною копією.`)) return;
     windowsReleaseFeedback = '';
+    windowsReleaseTone = 'muted';
     firmwareAction(async () => {
       try {
         await request('/api/releases/windows', {version: offer.version, digest: offer.digest});
@@ -2723,6 +3213,7 @@ function bindReleases() {
         windowsRestartUntil = Date.now() + 180000;
       } catch (error) {
         windowsReleaseFeedback = messageFor(error);
+        windowsReleaseTone = 'error';
       }
     });
   });
@@ -2819,7 +3310,10 @@ async function readWifi(session) {
     if (wifiSession !== session || usbSession() !== session.id) return;
     validateWifi(data);
     const previous = networkSettings.wifi?.data;
-    if (previous && previous.ip !== data.ip) invalidateFirmwareCompatibility();
+    if (previous && previous.ip !== data.ip) {
+      invalidateFirmwareCompatibility();
+      invalidateReceiverReadback();
+    }
     networkSettings.wifi = {port: snapshot.port, data};
     networkStatus = null;
     session.error = '';
@@ -2861,6 +3355,7 @@ async function networkTask(section, action, payload, accept) {
     if (section === 'wifi') {
       requireReadback(session && wifiSession === session, 'Контролер більше недоступний.');
       invalidateFirmwareCompatibility();
+      invalidateReceiverReadback();
       networkSettings.wifi = networkStatus = networkSettings.mqtt = null;
       readbacks.delete('mqtt');
       readbacks.delete('network');
@@ -2869,11 +3364,9 @@ async function networkTask(section, action, payload, accept) {
     const data = await request(`/api/${section}/${action}`, payload);
     accept(data);
     networkSettings[section] = {port, data};
-    const password = section === 'wifi' && payload.password_mode === 'set' || section === 'mqtt' && action === 'auth' && payload.password;
-    setText(`${section}-feedback`, password ? 'Налаштування підтверджено через USB; значення пароля не зчитується.' :
-      'Зміну налаштувань перевірено через USB.');
+    setUiStatus(`${section}-feedback`, 'Збережено', 'success');
   } catch (error) {
-    setText(`${section}-feedback`, messageFor(error));
+    setUiStatus(`${section}-feedback`, messageFor(error), 'error');
     if (section === 'wifi' && session && wifiSession === session) session.pending = true;
   } finally {
     await readState();
@@ -2929,7 +3422,6 @@ function renderGpio() {
   const configured = pins ? gpioAssignments(pins, 'configured') : [];
   const active = pins ? gpioAssignments(pins, 'effective') : [];
   const draft = editable ? gpioMapDraft(pins) : configured;
-  byId('gpio-pc-help').hidden = !pins?.pc_configured;
   const powerReady = !!usbSession() && pins?.power_pulse === true && !pins.pending && pins.pc_effective?.[0] >= 0 && !busy && !snapshot?.firmware?.active;
   byId('pc-power-press').disabled = !powerReady;
   byId('pc-power-force').disabled = !powerReady;
@@ -2982,26 +3474,26 @@ function renderGpio() {
       pins.pending && configured[index] !== effective ? 'Очікує перезапуску' :
       countTargetChanged ? 'GPIO змінився; перевірте LED' : dirtyPin || dirtyCount ? 'Чернетка' :
       effective === -1 ? 'Не призначено' : row.role === 'PWR_SW' ? 'Високий імпеданс' :
-      row.role === 'PWR_LED' ? `Зчитаний рівень: ${pins.pwr_led_level ?? 'невідомо'}` : observedCount === 0 ? 'Задайте LED' : 'Активний';
+      row.role === 'PWR_LED' ? `Рівень: ${pins.pwr_led_level ?? 'невідомо'}` : observedCount === 0 ? 'Задайте LED' : 'Активний';
   }
   byId('gpio-form').hidden = !mapReady;
   byId('lan-gpio-refresh').hidden = !lanSession();
   byId('lan-gpio-refresh').disabled = busy || !!autoReading;
   byId('gpio-reboot-form').hidden = !rebootReady;
-  byId('gpio-count-help').hidden = !countReady;
-  byId('gpio-save').disabled = busy || !mapReady || mapInvalid || same(draft, configured) || !byId('gpio-confirm').checked;
+  byId('gpio-save').disabled = busy || !mapReady || mapInvalid || same(draft, configured);
   byId('gpio-reboot').disabled = busy || !rebootReady || !byId('gpio-reboot-confirm').checked;
-  const note = !snapshot ? 'Немає актуальних даних про USB-зв’язок.' :
-    !deviceSession() ? 'Підключіть ESP32-C6, щоб зчитати GPIO.' :
-      !readback ? readbackStatus('gpio') :
-        !pins ? 'Ця прошивка не підтримує налаштування GPIO в Light.' :
-          pins.pending ? 'Потрібен перезапуск. Збережені GPIO ще не застосовано.' :
-            {EMPTY: 'Збереженої конфігурації немає.', INVALID: 'Збережена конфігурація недійсна.',
-              UNAVAILABLE: 'Сховище GPIO недоступне.', VALID: 'Зчитано конфігурацію GPIO з ESP32.'}[pins.state];
   const needsCount = countReady && pins.effective.some((pin, index) => pin !== -1 && pins.counts[index] === 0);
-  setText('gpio-state', note + (needsCount ? ' GPIO вже активні. Вкажіть кількість LED для підключеної стрічки.' : ''));
-  setText('gpio-feedback', gpioFeedback || (lanSession() ? 'Через LAN доступне читання GPIO та кількість LED. Для призначення GPIO й перезапуску потрібен USB.' :
-    pins && !pins.writable ? 'USB-ідентичність не підтверджено; доступне лише читання.' : ''));
+  const gpioError = readbacks.get('gpio')?.error;
+  const note = !snapshot ? readError || 'Контролер недоступний' : !deviceSession() ? 'Підключіть контролер' :
+    !readback ? gpioError || 'Зчитування…' : !pins ? 'GPIO не підтримується' : pins.pending ? 'Перезапустіть контролер' :
+      {EMPTY: 'Призначте GPIO', INVALID: 'Некоректна конфігурація GPIO', UNAVAILABLE: 'Сховище GPIO недоступне'}[pins.state] ||
+      (needsCount ? 'Задайте кількість LED' : '');
+  const detail = pins?.pending ? 'Збережені призначення ще не застосовано.' : needsCount ? 'Вкажіть кількість LED у потрібному рядку.' : '';
+  setUiStatus('gpio-state', note, gpioError || !snapshot && readError || ['INVALID', 'UNAVAILABLE'].includes(pins?.state) ? 'error' :
+    pins?.pending || needsCount || pins?.state === 'EMPTY' ? 'warning' : 'muted', detail);
+  const readOnly = pins && !pins.writable;
+  setUiStatus('gpio-feedback', gpioFeedback || (lanSession() ? 'Призначення GPIO — через USB' : readOnly ? 'Лише читання' : ''),
+    gpioFeedback ? gpioFeedbackTone : readOnly ? 'warning' : 'muted', !gpioFeedback && readOnly ? 'USB-ідентичність не підтверджено.' : '');
 }
 
 function acceptGpio(data, port, action = 'read', payload = null, previous = null) {
@@ -3028,10 +3520,14 @@ function acceptGpio(data, port, action = 'read', payload = null, previous = null
   byId('gpio-reboot-form').reset();
   if (action === 'map') gpioPinDrafts.clear();
   if (action === 'count') gpioCountDrafts.delete(payload.channel - 1);
-  gpioFeedback = action === 'count' ? `Підтверджено ESP32: ARGB ${payload.channel} · ${data.count} LED.` :
-    ({applied: 'Підтверджено: збережені GPIO застосовано на тому самому контролері.',
-      different_device: 'Виявлено інший контролер. Застосування GPIO не підтверджено.',
-      unconfirmed: 'Контролер не підтвердив застосування збережених GPIO.'}[data.verification] ?? gpioFeedback);
+  if (action === 'count') {
+    gpioFeedback = `ARGB ${payload.channel} · ${data.count} LED збережено`;
+    gpioFeedbackTone = 'success';
+  } else if (data.verification) {
+    gpioFeedback = {applied: 'GPIO застосовано', different_device: 'Інший контролер · GPIO не підтверджено',
+      unconfirmed: 'Застосування GPIO не підтверджено'}[data.verification] ?? gpioFeedback;
+    gpioFeedbackTone = data.verification === 'applied' ? 'success' : 'warning';
+  }
 }
 
 async function gpioAction(action, payload) {
@@ -3040,6 +3536,7 @@ async function gpioAction(action, payload) {
   const session = deviceSession();
   busy = true;
   gpioFeedback = '';
+  gpioFeedbackTone = 'muted';
   render();
   try {
     await drainReads();
@@ -3054,7 +3551,8 @@ async function gpioAction(action, payload) {
     if (action === 'reboot') {
       requireReadback(data?.ok === true);
       gpioReadback = null;
-      gpioFeedback = 'Запит на перезапуск прийнято. Підключіть той самий контролер, щоб Light підтвердив застосування GPIO.';
+      gpioFeedback = 'Перезапуск запитано';
+      gpioFeedbackTone = 'warning';
     } else {
       acceptGpio(data, port, action, payload, previous);
     }
@@ -3062,6 +3560,7 @@ async function gpioAction(action, payload) {
     gpioReadback = null;
     readbacks.delete('gpio');
     gpioFeedback = messageFor(error);
+    gpioFeedbackTone = 'error';
   } finally {
     await readState();
     busy = false;
@@ -3073,14 +3572,17 @@ async function gpioAction(action, payload) {
 function renderWifi() {
   const session = snapshot?.session === wifiSession?.id ? wifiSession : null;
   const wifi = session ? networkSettings.wifi?.data : null;
-  const unavailable = !snapshot ? 'Немає актуальних даних про USB-зв’язок.' :
-    !session ? 'Підключіть ESP32 через USB, щоб зчитати стан Wi-Fi.' :
-      session.reading || session.pending ? 'Зчитуємо стан Wi-Fi ESP32…' : 'Стан Wi-Fi ESP32 не зчитано.';
-  setText('settings-wifi-state', session?.error ? `Не вдалося оновити стан Wi-Fi. ${session.error}` : wifi ? (wifi.enabled ?
-    `Зчитано через USB · SSID: ${wifi.ssid} · пароль ${wifi.password_set ? 'задано' : 'не задано'} · ${wifi.connected ? `підключено (${wifi.ip})` : 'не підключено'}.` :
-    'Зчитано через USB · Wi-Fi вимкнений, налаштування мережі відсутні.') : unavailable);
-  setText('lighting-network-status', networkStatus && (session || lanSession()) ? wifiStatusText(networkStatus) :
-    session?.legacy ? readbackStatus('network') : session?.error || (wifi ? wifiStatusText(wifi) : unavailable));
+  const unavailable = !snapshot ? 'Недоступно' : !session ? 'Потрібен USB' :
+    session.reading || session.pending ? 'Зчитування…' : 'Не зчитано';
+  setUiStatus('settings-wifi-state', session?.error || (wifi ?
+    wifi.connected ? 'Підключено' : wifi.enabled ? 'Без з’єднання' : 'Вимкнено' :
+    !snapshot ? 'Недоступно' : !session ? 'Потрібен USB' : session.reading || session.pending ? 'Зчитування…' : 'Не зчитано'),
+    session?.error ? 'error' : wifi?.connected ? 'success' : 'muted',
+    wifi?.enabled && !session?.error ? [wifi.ssid, wifi.ip].filter(Boolean).join(' · ') : '');
+  const visibleNetwork = networkStatus && (session || lanSession()) ? networkStatus : wifi;
+  const networkError = session?.error || readbacks.get('network')?.error;
+  setUiStatus('lighting-network-status', networkError || (visibleNetwork ? wifiStatusText(visibleNetwork) : unavailable),
+    networkError ? 'error' : visibleNetwork?.connected ? 'success' : 'muted');
   byId('wifi-form').hidden = !wifi;
   const settingPassword = byId('wifi-password-mode').value === 'set';
   byId('wifi-password').disabled = busy || !wifi || !settingPassword;
@@ -3090,54 +3592,205 @@ function renderWifi() {
   byId('wifi-form').querySelector('button[type="submit"]').disabled = busy;
 }
 
-const diagnosticOperations = ['version', 'led_counts'];
-const diagnosticEvents = {
-  usb_connected: 'USB підключено', usb_recovered: 'Зв’язок USB відновлено', usb_disconnected: 'USB відключено',
-  usb_failed: 'Не вдалося підтвердити зв’язок USB', usb_auto_enabled: 'Автопідключення USB увімкнено',
-  usb_auto_disabled: 'Автопідключення USB вимкнено', lighting_readback: 'Зчитано діагностику підсвітки',
-  lighting_rejected: 'Контролер відхилив діагностику підсвітки', console_rejected: 'Контролер відхилив зчитування',
-  console_version: 'Зчитано версію прошивки', console_led_counts: 'Зчитано кількість LED',
-  maintenance_started: 'Почато оновлення прошивки', maintenance_complete: 'Оновлення прошивки підтверджено',
-  maintenance_failed: 'Оновлення прошивки не підтверджено',
-  usb_busy: 'USB-порт зайнято', usb_busy_retry: 'USB-порт зайнято; повторимо підключення',
-  usb_busy_exhausted: 'USB-порт досі зайнято; автоматичні спроби вичерпано',
-};
+const consoleEntries = [];
+const consoleCommandHistory = [];
+let consoleHistoryIndex = 0;
+let consoleHistoryDraft = '';
+let consoleSending = false;
+let consoleSessionKey = null;
+const consoleTimeFormat = new Intl.DateTimeFormat('uk-UA', {hour: '2-digit', minute: '2-digit', second: '2-digit'});
+const consoleReadOnlyPattern = /^(?:PING|HELP\??|VERSION\?|LEDS|LEDCOUNTS|ARGBSTATE\?|STATUSLED\?|WIFI (?:CONFIG|STATUS)\?|PINCFG(?: FULL)?\?|RGBBUDGET\?|ARGBSTATUS|STRIPCFG\? [1-8])$/i;
 
 function canReadDiagnostic() {
   return !!usbSession() && !['preparing', 'staged', 'restarting'].includes(snapshot?.updates?.windows?.restart);
 }
 
+function scrollConsoleToEnd() {
+  if (!byId('console-autoscroll').checked) return;
+  const output = byId('console-output');
+  output.scrollTop = output.scrollHeight;
+}
+
+function appendConsoleLine(kind, text) {
+  const date = new Date();
+  const entry = {kind, text, time: date.toISOString(), clock: consoleTimeFormat.format(date)};
+  consoleEntries.push(entry);
+  const row = document.createElement('div');
+  row.className = `console-line console-line--${kind}`;
+  const time = document.createElement('time');
+  time.dateTime = entry.time;
+  time.textContent = entry.clock;
+  const marker = document.createElement('span');
+  marker.className = 'console-marker';
+  marker.textContent = kind === 'command' ? '>' : kind === 'error' ? '!' : kind === 'info' ? '·' : '‹';
+  marker.setAttribute('aria-hidden', 'true');
+  const content = document.createElement('span');
+  content.className = 'console-line-text';
+  content.textContent = text;
+  row.append(time, marker, content);
+  byId('console-output').append(row);
+  byId('console-empty').hidden = true;
+  for (const id of ['console-clear', 'console-copy', 'console-download']) byId(id).disabled = false;
+  scrollConsoleToEnd();
+}
+
+function consoleTranscript() {
+  return consoleEntries.map(({kind, text, time}) => `[${time}] ${kind === 'command' ? '>' : kind === 'error' ? 'ERROR' : kind === 'info' ? 'INFO' : '<'} ${text}`).join('\n') + '\n';
+}
+
 function renderDiagnosticConsole() {
   const session = usbSession();
-  const disabled = busy || !canReadDiagnostic();
-  for (const operation of diagnosticOperations) byId(`diagnostic-${operation}`).disabled = disabled;
+  const ready = canReadDiagnostic();
+  const disabled = busy || !ready;
+  for (const button of document.querySelectorAll('[data-console-command]')) button.disabled = disabled;
   byId('console-command').disabled = disabled;
   byId('console-send').disabled = disabled;
-  setText('diagnostic-result', session && diagnosticResult?.session === session ? diagnosticResult.text : '');
-  const entries = Array.isArray(snapshot?.journal) ? snapshot.journal : [];
-  const key = JSON.stringify(entries);
-  if (key === renderedDiagnosticJournal) return;
-  renderedDiagnosticJournal = key;
-  byId('diagnostic-journal-empty').hidden = entries.length > 0;
-  const journal = byId('diagnostic-journal');
-  journal.hidden = !entries.length;
-  journal.replaceChildren(...entries.map(({sequence, event, observed_utc}) => {
-    const row = document.createElement('li');
-    row.value = sequence;
-    row.textContent = `${observed_utc} · ${Object.hasOwn(diagnosticEvents, event) ? diagnosticEvents[event] : 'Діагностична подія'}`;
-    return row;
-  }));
+  const detail = readError || (snapshot?.firmware?.active ? 'Консоль призупинена на час оновлення прошивки.' :
+    lanSession() ? 'Для консолі потрібне підключення USB.' : !session ? 'Підключіть контролер через USB.' :
+      !ready ? 'Консоль призупинена на час перезапуску Light.' : '');
+  setUiStatus('settings-console-state', ready ? `USB · ${snapshot.port}` : readError ? 'Помилка зв’язку' :
+    snapshot?.firmware?.active || session ? 'Консоль призупинена' : 'USB не підключено',
+    readError ? 'error' : ready ? 'success' : 'muted', detail);
+  setText('console-run-state', consoleSending ? 'Очікуємо відповідь…' : busy ? 'Контролер зайнятий' : '');
+  byId('console-run-state').parentElement.hidden = !consoleSending && !busy;
+  byId('console-output').setAttribute('aria-busy', String(consoleSending));
+  const key = session ? `usb:${session}` : snapshot ? (snapshot.firmware?.active ? 'maintenance' : 'offline') : null;
+  if (key !== consoleSessionKey && key !== null) {
+    consoleSessionKey = key;
+    appendConsoleLine('info', session ? `USB підключено: ${snapshot.port}.` : detail || 'USB відключено.');
+  }
+  const empty = !consoleEntries.length;
+  byId('console-empty').hidden = !empty || ready;
+  setText('console-empty', ready ? 'Введіть команду або натисніть HELP.' : detail || 'Підключіть контролер через USB.');
+  for (const id of ['console-clear', 'console-copy', 'console-download']) byId(id).disabled = empty;
+
 }
+
+async function sendConsoleCommand(rawCommand) {
+  if (busy || !canReadDiagnostic()) return;
+  const command = rawCommand.trim();
+  if (!command) return;
+  if (!/^[\x20-\x7e]{1,192}$/.test(command)) {
+    setUiStatus('diagnostic-result', 'Команда: один ASCII-рядок, до 192 символів.', 'error');
+    return;
+  }
+  const readOnly = consoleReadOnlyPattern.test(command.replace(/ +/g, ' '));
+  if (!readOnly && !window.confirm(`Виконати «${command}»? Команда може змінити налаштування або стан контролера.`)) return;
+  const session = usbSession();
+  const input = byId('console-command');
+  if (consoleCommandHistory.at(-1) !== command) consoleCommandHistory.push(command);
+  consoleHistoryIndex = consoleCommandHistory.length;
+  consoleHistoryDraft = '';
+  input.value = '';
+  setUiStatus('diagnostic-result', '');
+  appendConsoleLine('command', command);
+  consoleSending = true;
+  busy = true;
+  render();
+  try {
+    await drainReads();
+    requireReadback(usbSession() === session && canReadDiagnostic(), 'USB-сесію змінено; команду не надіслано.');
+    const data = await request('/api/diagnostics/command', {command, confirm: true});
+    requireReadback(usbSession() === session, 'USB-сесію змінено; результат не підтверджено.');
+    requireReadback(Array.isArray(data?.lines) && data.lines.every(line => typeof line === 'string'), 'Некоректна відповідь консолі.');
+    if (!data.lines.length) appendConsoleLine('info', 'Контролер повернув порожню відповідь.');
+    for (const line of data.lines) appendConsoleLine(/^(?:ERR(?:OR)?|FAIL)(?:\b|:)/i.test(line) ? 'error' : 'response', line);
+    if (!readOnly) readbacks.clear();
+    else readbacks.delete('diagnostics');
+  } catch (error) {
+    appendConsoleLine('error', messageFor(error));
+  } finally {
+    await readState();
+    consoleSending = false;
+    busy = false;
+    render();
+    readAutomatically();
+    if (paneOpen('controller-workspace', 'settings-console') && !input.disabled) input.focus({preventScroll: true});
+  }
+}
+
+function navigateConsoleHistory(direction) {
+  if (!consoleCommandHistory.length) return;
+  const input = byId('console-command');
+  if (consoleHistoryIndex === consoleCommandHistory.length) consoleHistoryDraft = input.value;
+  consoleHistoryIndex = Math.max(0, Math.min(consoleCommandHistory.length, consoleHistoryIndex + direction));
+  input.value = consoleHistoryIndex === consoleCommandHistory.length ? consoleHistoryDraft : consoleCommandHistory[consoleHistoryIndex];
+  input.setSelectionRange(input.value.length, input.value.length);
+}
+
+function clearConsoleOutput() {
+  consoleEntries.length = 0;
+  byId('console-output').replaceChildren();
+  setUiStatus('diagnostic-result', '');
+  renderDiagnosticConsole();
+}
+
+async function copyConsoleTranscript() {
+  if (!consoleEntries.length) return;
+  const text = consoleTranscript();
+  try {
+    if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text);
+    else {
+      const field = document.createElement('textarea');
+      field.value = text;
+      field.setAttribute('aria-hidden', 'true');
+      field.style.cssText = 'position:fixed;left:-9999px;top:0';
+      document.body.append(field);
+      field.select();
+      const copied = document.execCommand('copy');
+      field.remove();
+      if (!copied) throw new Error('Буфер обміну недоступний.');
+    }
+    setUiStatus('diagnostic-result', 'Історію скопійовано.', 'success');
+  } catch (error) {
+    setUiStatus('diagnostic-result', 'Не вдалося скопіювати. Збережіть історію у .txt.', 'error', messageFor(error));
+  }
+}
+
+function downloadConsoleTranscript() {
+  if (!consoleEntries.length) return;
+  const url = URL.createObjectURL(new Blob([consoleTranscript()], {type: 'text/plain;charset=utf-8'}));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `light-console-${new Date().toISOString().replace(/[:.]/g, '-')}.txt`;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function bindDiagnosticConsole() {
+  byId('console-command-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    sendConsoleCommand(byId('console-command').value);
+  });
+  for (const button of document.querySelectorAll('[data-console-command]')) {
+    button.addEventListener('click', () => sendConsoleCommand(button.dataset.consoleCommand));
+  }
+  const input = byId('console-command');
+  input.addEventListener('keydown', (event) => {
+    if (event.ctrlKey || event.metaKey || event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+    event.preventDefault();
+    navigateConsoleHistory(event.key === 'ArrowUp' ? -1 : 1);
+  });
+  input.addEventListener('input', () => {
+    consoleHistoryIndex = consoleCommandHistory.length;
+    consoleHistoryDraft = input.value;
+  });
+  byId('console-autoscroll').addEventListener('change', scrollConsoleToEnd);
+  byId('console-clear').addEventListener('click', clearConsoleOutput);
+  byId('console-copy').addEventListener('click', copyConsoleTranscript);
+  byId('console-download').addEventListener('click', downloadConsoleTranscript);
+}
+
 
 function renderSettings() {
   const connected = controllerAddressKnown();
-  setText('settings-firmware-port', snapshot?.lan?.reserved ? 'Для оновлення прошивки відключіть LAN і підключіть USB для явного підтвердження.' :
-    `Порт контролера: ${connected ? snapshot.port : 'не підключено'}`);
+  setUiStatus('settings-firmware-port', connected ? `USB · ${snapshot.port}` : 'Підключіть USB', connected ? 'muted' : 'warning');
   renderFirmware();
   renderReleases();
   renderWindowsHost();
   renderGpio();
-  setText('settings-console-state', lanSession() ? `LAN · ${devicePort()} · USB-консоль і діагностика USB недоступні.` : readError || (connected ? `Послідовний зв’язок: ${snapshot.port}` : 'Послідовний зв’язок відсутній.'));
   renderWifi();
   const mqtt = usbSession() ? networkSettings.mqtt?.data : null;
   byId('mqtt-controls').hidden = !mqtt;
@@ -3147,13 +3800,15 @@ function renderSettings() {
   for (const id of ['mqtt-broker-form', 'mqtt-auth-form']) byId(id).querySelector('button[type="submit"]').disabled = busy;
   setText('mqtt-discovery', `${mqtt?.discovery ? 'Вимкнути' : 'Увімкнути'} виявлення Home Assistant`);
   setText('mqtt-enabled', `${mqtt?.enabled ? 'Вимкнути' : 'Увімкнути'} MQTT`);
-  setText('settings-mqtt-state', mqtt ? [
-    `Зчитано через USB · MQTT ${mqtt.enabled ? 'увімкнено' : 'вимкнено'}`,
-    mqtt.broker ? `брокер ${mqtt.broker}:${mqtt.port}` : 'брокер не задано',
-    `зв’язок з брокером: ${mqtt.connected ? 'підключено' : 'не підключено'}`,
-    `облікові дані ${mqtt.auth ? 'задані' : 'не задані'}`,
-    `виявлення HA ${mqtt.discovery ? 'увімкнено' : 'вимкнено'}`, mqtt.topic
-  ].join(' · ') : readbackStatus('mqtt'));
+  const mqttError = readbacks.get('mqtt')?.error;
+  setUiStatus('settings-mqtt-state', mqttError || (mqtt ? mqtt.connected ? 'Підключено' :
+    !mqtt.broker ? 'Не налаштовано' : mqtt.enabled ? 'Без з’єднання' : 'Вимкнено' :
+    !usbSession() ? 'Потрібен USB' : 'Зчитування…'),
+    mqttError ? 'error' : mqtt?.connected ? 'success' : 'muted');
+  byId('mqtt-meta').hidden = !mqtt;
+  setText('mqtt-topic', mqtt?.topic || '—');
+  setText('mqtt-auth-state', mqtt?.auth ? 'Задано' : 'Без пароля');
+  setText('mqtt-discovery-state', mqtt?.discovery ? 'Увімкнено' : 'Вимкнено');
   renderDiagnosticConsole();
   drawSensorGraph();
 }
@@ -3168,9 +3823,9 @@ function bindGpio() {
       renderGpio();
       try {
         await request('/api/pc-power', {action, confirm: true});
-        setText('pc-power-status', 'Команду прийнято. Стан живлення ПК не підтверджено.');
+        setUiStatus('pc-power-status', 'Імпульс надіслано', 'success', 'Стан живлення ПК не підтверджено.');
       } catch (error) {
-        setText('pc-power-status', messageFor(error));
+        setUiStatus('pc-power-status', messageFor(error), 'error');
       } finally {
         busy = false;
         renderGpio();
@@ -3203,7 +3858,6 @@ function bindGpio() {
       const pin = Number(row.pin.value);
       if (pin === gpioAssignments(currentGpio(), 'configured')[index]) gpioPinDrafts.delete(index);
       else gpioPinDrafts.set(index, pin);
-      byId('gpio-confirm').checked = false;
       renderGpio();
     });
     gpioRows.push(row);
@@ -3244,54 +3898,24 @@ function bindGpio() {
 }
 
 function bindSettings(showMain) {
-  byId('console-command-form').addEventListener('submit', async (event) => {
-    event.preventDefault();
-    if (busy || !canReadDiagnostic()) return;
-    const input = byId('console-command');
-    const command = input.value;
-    if (!command || !window.confirm('Надіслати цю команду контролеру? Вона може змінити налаштування або стан ПК.')) return;
-    input.value = '';
-    const session = usbSession();
-    busy = true;
-    renderDiagnosticConsole();
-    setText('console-output', 'Очікуємо відповідь…');
-    try {
-      const data = await request('/api/diagnostics/command', {command, confirm: true});
-      if (usbSession() !== session) throw new Error('USB-сесію змінено; результат не підтверджено.');
-      if (!Array.isArray(data?.lines) || !data.lines.every((line) => typeof line === 'string')) throw new Error('Некоректна відповідь консолі.');
-      setText('console-output', data.lines.length ? data.lines.join('\n') : 'Контролер не надіслав текстової відповіді.');
-    } catch (error) {
-      setText('console-output', `${messageFor(error)} Команду не повторено автоматично.`);
-    } finally {
-      busy = false;
-      renderDiagnosticConsole();
-    }
-  });
-  for (const operation of diagnosticOperations) {
-    byId(`diagnostic-${operation}`).addEventListener('click', () => {
-      if (busy || !canReadDiagnostic()) return;
-      diagnosticResult = null;
-      runAction('/api/diagnostics/console', {operation}, canReadDiagnostic, (data, session) => {
-        const text = operation === 'version' && typeof data?.version === 'string' && /^[0-9]{1,10}$/.test(data.version) ?
-          `Версія прошивки: ${data.version}` : operation === 'led_counts' && Array.isArray(data?.counts) &&
-            data.counts.length === 8 && data.counts.every(Number.isInteger) ?
-            `Кількість LED: ${data.counts.join(', ')}` : '';
-        requireReadback(nonempty(text));
-        diagnosticResult = {session, text};
-      });
-    });
-  }
+  bindDiagnosticConsole();
   bindFirmware();
   bindReleases();
   bindGpio();
   const showController = bindNavigation('controller', navigationChanged);
   const openController = (pane) => {
+    const network = ['settings-wifi', 'settings-lan'].includes(pane);
+    const destination = network ? 'settings-network' : pane;
     showMain('controller-workspace', false);
-    showController(pane);
-    document.querySelector(`[data-controller="${pane}"]`).focus();
+    showController(destination);
+    if (network) {
+      const field = byId(pane === 'settings-wifi' ? 'wifi-ssid' : 'lan-ip');
+      const target = field && !field.disabled && !field.closest('[hidden]') ? field : byId(pane);
+      target.focus({preventScroll: true});
+      target.scrollIntoView({block: 'nearest', behavior: 'smooth'});
+    } else document.querySelector(`[data-controller="${destination}"]`).focus();
   };
-  setText('settings-browser', `Браузер: ${navigator.userAgentData?.platform || navigator.platform || unknown}`);
-  setText('settings-origin', `Адреса Light: ${location.origin}`);
+  byId('sensor-settings-open').addEventListener('click', () => openController('settings-windows'));
   byId('sensor-graph-select').addEventListener('change', drawSensorGraph);
   for (const event of ['input', 'change']) byId('wifi-form').addEventListener(event, () => {
     if (wifiSession) wifiSession.dirty = true;
@@ -3326,10 +3950,12 @@ function bindSettings(showMain) {
   }
   byId('channel-gpio').addEventListener('click', () => openController('settings-gpio'));
   byId('lighting-wifi-settings').addEventListener('click', () => openController('settings-wifi'));
+  byId('lan-wifi-settings').addEventListener('click', () => openController('settings-wifi'));
 }
 
 function paneOpen(workspace, pane) {
-  return !byId(workspace).hidden && !byId(pane).hidden;
+  const owner = byId(workspace), target = byId(pane);
+  return Boolean(owner && target && owner.contains(target) && !target.closest('[hidden]'));
 }
 
 function selectedReadbacks() {
@@ -3338,6 +3964,7 @@ function selectedReadbacks() {
 
   if (lighting('control')) {
     if (!lanSession()) keys.push('layout');
+    if (!draft.geometry.strips[caseChannel - 1] && channelAvailable(caseChannel)) keys.push(`channel:${caseChannel}`);
     if (caseGroup !== null) keys.push(`group:${caseGroup + 1}`);
   }
   if (lighting('channels')) {
@@ -3351,7 +3978,7 @@ function selectedReadbacks() {
     if (paneOpen('controller-workspace', 'settings-gpio')) keys.push('gpio');
     return keys;
   }
-  if (usbSession() && snapshot?.lan && byId('lan-settings').open) keys.push('receivers');
+  if (usbSession() && snapshot?.lan) keys.push('receivers');
   if (paneOpen('controller-workspace', 'settings-firmware')) keys.push('compatibility');
   if (paneOpen('controller-workspace', 'settings-mqtt')) keys.push('mqtt');
   if (paneOpen('controller-workspace', 'settings-gpio')) keys.push('gpio');
@@ -3384,10 +4011,10 @@ function autoSelectionChanged() {
 }
 
 function readbackStatus(key) {
-  if (snapshot?.firmware?.active) return 'Зчитування призупинено під час оновлення прошивки.';
-  if (!deviceSession() || (lanSession() && ['mqtt', 'diagnostics'].includes(key))) return 'Підключіть ESP32 через USB, щоб зчитати параметри.';
+  if (snapshot?.firmware?.active) return 'Оновлення прошивки…';
+  if (!deviceSession() || (lanSession() && ['mqtt', 'diagnostics'].includes(key))) return 'Потрібен USB';
   const error = readbacks.get(key)?.error;
-  return error ? `Не вдалося зчитати. ${error}` : `Зчитуємо через ${lanSession() ? 'LAN' : 'USB'}…`;
+  return error ? `Помилка зчитування: ${error}` : 'Зчитування…';
 }
 
 function invalidateFirmwareCompatibility() {
@@ -3474,9 +4101,9 @@ async function getReadback(key, session) {
       return () => {
         espLayout = readLayoutResponse(data);
         if (!espLayout) return;
-        layoutNote = 'Макет зчитано з ESP. Локальну чернетку збережено.';
+        layoutNote = '';
         if (!Object.keys(layoutEdits(espLayout.layout, draft)).length) layoutReadyRevision = espLayout.revision;
-        if (!priorCase && !priorImport && !drag && same(draft, defaultCase()) &&
+        if (!priorCase && !priorImport && !drag && !case3DDrag && same(draft, defaultCase()) &&
             !document.activeElement?.closest('#lighting-control input, #lighting-control select, #case-dimensions')) useEspLayout();
       };
     }
@@ -3579,29 +4206,25 @@ function renderProfileBank() {
     profileMenuKey = menuKey;
   }
   profileSelect.disabled = busy || !ready;
-  setText('argb-profile-note', current ? 'Останній вибір у цій вкладці, не поточний стан ESP32.' :
-    'Для видимих доступних каналів ARGB.');
   const feedback = bankError || (profileFeedback && (!profileFeedback.session || profileFeedback.session === usbSession()) ? profileFeedback.text : '');
-  setText('argb-profile-status', feedback);
-  byId('argb-profile-status').hidden = !feedback;
+  setUiStatus('argb-profile-status', feedback, bankError ? 'error' : 'success');
   if (!profileDialog.open || !profileContext) return;
 
   const {action, entry, channels} = profileContext;
   const managing = action === 'manage';
   const naming = action === 'create' || action === 'rename';
   const title = {manage: 'Профілі · Підсвітка', create: 'Новий профіль · Підсвітка', update: 'Оновити профіль',
-    apply: 'Застосувати профіль', rename: 'Перейменувати профіль', delete: 'Видалити профіль', import: 'Попередній перегляд імпорту Main'};
+    apply: 'Застосувати профіль', rename: 'Перейменувати профіль', delete: 'Видалити профіль', import: 'Імпорт профілів'};
   const note = {
-    manage: bankError || 'Профілі зберігаються на цьому ПК. Застосування потребує підтвердження.',
-    create: 'Зчитати застосовані режими та яскравість. Виходи не зміняться.',
-    update: `Замінити знімок «${entry?.name}» новим зчитуванням. Виходи не зміняться.`,
-    apply: `Застосувати «${entry?.name}» (${snapshot?.port ?? 'USB'})? Зміняться лише ефекти, яскравість і параметри активних груп указаних каналів. Зміна яскравості може зберегтися на контролері; прапорці автозапуску не зміняться.`,
-    rename: 'Зміниться лише локальна назва профілю.',
-    delete: `Видалити «${entry?.name}» з цього ПК? Налаштування виходів не зміняться.`,
-    import: 'Зберегти ці профілі лише на цьому ПК? Контролер і налаштування охолодження не зміняться.',
+    manage: bankError || '', create: '',
+    update: `Оновити «${entry?.name}» поточними налаштуваннями?`,
+    apply: `«${entry?.name}» · ефекти, яскравість і групи`,
+    rename: '', delete: `Видалити «${entry?.name}»?`, import: '',
   };
   setText('argb-profile-dialog-title', title[action]);
-  setText('argb-profile-dialog-note', `${channels.length ? profileScopeLabel(channels) + ' · ' : ''}${note[action]}`);
+  const dialogNote = [channels.length ? profileScopeLabel(channels) : '', note[action]].filter(Boolean).join(' · ');
+  setText('argb-profile-dialog-note', dialogNote);
+  byId('argb-profile-dialog-note').hidden = !dialogNote;
   const actionable = managing || profileContextCurrent(profileContext);
   const error = profileDialogError || (!actionable ? 'Профіль, USB-з’єднання або список каналів змінилися. Відкрийте дію знову.' : '');
   setText('argb-profile-error', error);
@@ -3746,10 +4369,8 @@ async function submitProfile(event) {
       if (online) profileLast = {id: result.profile.id, session};
     }
     profileFeedback = {session: online ? session : null, text: {
-      create: 'Профіль збережено з актуального стану ESP32.', update: 'Профіль оновлено з актуального стану ESP32.',
-      apply: `Застосування підтверджено зчитуванням ESP32 · ${profileScopeLabel(channels)}.`,
-      rename: 'Локальну назву профілю оновлено.', delete: 'Локальний профіль видалено.',
-      import: 'Профілі імпортовано локально. Налаштування ESP32 не змінено.',
+      create: 'Профіль збережено', update: 'Профіль оновлено', apply: 'Застосовано',
+      rename: 'Перейменовано', delete: 'Профіль видалено', import: 'Профілі імпортовано',
     }[action]};
     succeeded = true;
   } catch (error) {
@@ -3842,7 +4463,7 @@ bindCaseEditor();
 bindCaseGroups();
 bindCaseEffects();
 const showMain = bindMainNavigation();
-bindChannelSetup(showMain);
+bindChannelSetup();
 bindSettings(showMain);
 renderCase();
 document.addEventListener('visibilitychange', readAutomatically);

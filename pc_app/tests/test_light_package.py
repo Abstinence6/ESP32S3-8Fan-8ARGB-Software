@@ -29,6 +29,19 @@ class LightPackageTest(unittest.TestCase):
     def test_expected_contents_pass_with_windows_separators(self):
         verify.verify_contents(self.modules, self.entries)
 
+    def test_3d_renderer_and_styles_are_required_for_the_packaged_ui(self):
+        for filename in ('case-3d.js', 'case-3d.css'):
+            with self.subTest(filename=filename):
+                entries = dict(self.entries)
+                entries.pop(f'pc_app/light/static/{filename}')
+                with self.assertRaisesRegex(ValueError, filename):
+                    verify.verify_contents(self.modules, entries)
+
+    def test_prototype_simulation_adapters_are_not_shipped_in_the_real_app(self):
+        for filename in ('demo-core.js', 'demo-lighting.js', 'demo-profiles.js', 'demo-system.js'):
+            with self.subTest(filename=filename), self.assertRaisesRegex(ValueError, 'Non-Light payload'):
+                verify.verify_contents(self.modules, self.entries | {f'pc_app/light/static/{filename}': 'x'})
+
     def test_network_settings_module_must_be_present_in_bundle(self):
         with self.assertRaisesRegex(ValueError, 'pc_app.light.network'):
             verify.verify_contents(self.modules - {'pc_app.light.network'}, self.entries)

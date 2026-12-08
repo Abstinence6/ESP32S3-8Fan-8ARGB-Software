@@ -17,7 +17,7 @@ from pc_app.tests import test_light_c6_pty
 @unittest.skipUnless(os.name == 'posix' and os.environ.get('LIGHT_C6_EFFECTS_ROOT'),
                      'set LIGHT_C6_EFFECTS_ROOT for the native effects test')
 class C6EffectsBrowser(unittest.TestCase):
-    def test_scene_save_budget_and_opt_in_input(self):
+    def test_scene_save_and_opt_in_input_without_removed_budget_editor(self):
         from playwright.sync_api import expect, sync_playwright  # pyright: ignore[reportMissingImports]
         from serial import Serial
 
@@ -75,21 +75,24 @@ class C6EffectsBrowser(unittest.TestCase):
                 self.assertFalse(any(c.startswith(('AUDIO ', 'RVAL ', 'FX SAVE', 'RGBBUDGET ')) for c in commands))
                 page.locator('#case-apply-effect').click()
                 try:
-                    expect(page.locator('#case-effect-note')).to_contain_text('свіжих даних немає')
+                    expect(page.locator('#case-effect-note')).to_contain_text('Немає сигналу')
                 except AssertionError as exc:
                     self.fail(f"{page.locator('#error').text_content()}: {commands[-18:]!r}; {replies[-22:]!r}\n{exc}")
                 page.locator('#case-scene-boot').check()
-                page.locator('#case-scene-save').click()
-                expect(page.locator('#case-effect-note')).to_contain_text('відповідає збереженому стану')
+                with page.expect_response(lambda response: response.url.endswith('/api/lighting') and
+                                          response.request.post_data_json.get('action') == 'audio_save') as audio_saved:
+                    page.locator('#case-scene-save').click()
+                self.assertEqual((audio_saved.value.json()['result']['saved'], audio_saved.value.json()['result']['boot']), (True, True))
+                expect(page.locator('#case-effect-note')).to_contain_text('Немає сигналу')
                 self.assertEqual(capture.starts, 0)
                 page.locator('#case-audio-start').click()
-                expect(page.locator('#case-audio-input-status')).to_contain_text('Захоплення активне')
+                expect(page.locator('#case-audio-input-status')).to_contain_text('Звук підключено')
                 deadline = time.monotonic() + 2
                 while 'AUDIO 120 30 4 90' not in commands and time.monotonic() < deadline:
                     time.sleep(.02)
                 self.assertIn('AUDIO 120 30 4 90', commands)
                 page.locator('#case-audio-stop').click()
-                expect(page.locator('#case-audio-input-status')).to_have_text('Дозвіл не надано.')
+                expect(page.locator('#case-audio-input-status')).to_be_hidden()
                 self.assertFalse(capture.running)
                 select.select_option('sensors')
                 expect(page.locator('#case-reactive-controls')).to_be_visible()
@@ -112,13 +115,18 @@ class C6EffectsBrowser(unittest.TestCase):
                 while 'RVAL 3 553' not in commands and time.monotonic() < deadline:
                     time.sleep(.02)
                 self.assertIn('RVAL 3 553', commands)
-                page.locator('#case-apply-effect').click()
-                expect(page.locator('#case-effect-note')).to_contain_text('55.3')
+                with page.expect_response(lambda response: response.url.endswith('/api/lighting') and
+                                          response.request.post_data_json.get('action') == 'reactive_set') as applied:
+                    page.locator('#case-apply-effect').click()
+                actual = applied.value.json()['result']
+                self.assertTrue(actual['fresh'])
+                self.assertEqual(actual['value'], 553)
+                expect(page.locator('#case-effect-note')).not_to_contain_text('Немає сигналу')
                 self.assertIn('RVAL 3 553', commands)
                 readings.clear()
                 page.wait_for_timeout(7400)
                 page.locator('#case-scene-read').click()
-                expect(page.locator('#case-effect-note')).to_contain_text('свіжих даних немає')
+                expect(page.locator('#case-effect-note')).to_contain_text('Немає сигналу')
                 self.assertNotIn('RVAL 3 0', commands)
                 select.select_option('native:1')
                 page.locator('#case-scene-read').click()
@@ -129,17 +137,12 @@ class C6EffectsBrowser(unittest.TestCase):
                     page.locator('#case-scene-save').click()
                 result = saved.value.json()['result']
                 self.assertEqual((result['saved'], result['boot']), (True, True))
-                expect(page.locator('#case-effect-note')).to_contain_text('відповідає збереженому стану')
+                expect(page.locator('#case-effect-note')).to_contain_text('Збережено')
                 self.assertIn('FX SAVE 1 1', commands)
                 self.assertNotIn('FX SAVE', commands)
                 page.locator('[data-pane="lighting-channels"]').click()
-                page.locator('#channel-budget-form').locator('..').locator('summary').click()
-                page.locator('#channel-budget-read').click()
-                expect(page.locator('#channel-budget-ma')).to_have_value('2000')
-                page.locator('#channel-budget-ma').fill('900')
-                page.locator('#channel-budget-save').click()
-                expect(page.locator('#channel-budget-status')).to_contain_text('ліміт 900 мА')
-                self.assertIn('RGBBUDGET 900', commands)
+                expect(page.locator('#channel-budget-form')).to_have_count(0)
+                self.assertFalse(any(command.startswith('RGBBUDGET ') for command in commands))
                 self.assertEqual(wire.state()['session'], session)
                 self.assertEqual(errors, [])
                 self.assertFalse(any(c.startswith(('FAN ', 'PUMP ', 'TEMP ')) for c in commands))

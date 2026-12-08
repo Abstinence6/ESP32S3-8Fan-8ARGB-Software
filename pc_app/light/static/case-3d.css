@@ -1,0 +1,184 @@
+/* Interactive 3D case viewport. */
+.case-3d-toolbar {
+  gap: 8px;
+  align-items: center;
+}
+.case-3d-toolbar .case-view-controls {
+  display: flex;
+  flex: 1 1 260px;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.case-3d-toolbar #case-view {
+  flex: 1 1 148px;
+  width: 148px;
+  min-width: 100px;
+  max-width: 190px;
+}
+.case-3d-toolbar #case-size-open {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.case-3d-toolbar .case-3d-nav {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: auto;
+}
+.case-3d-nav button {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  min-height: 34px;
+  padding: 7px;
+}
+.case-3d-nav svg {
+  display: block;
+  width: 18px;
+  height: 18px;
+  pointer-events: none;
+}
+.case-3d-figure {
+  width: min(100%, 600px);
+}
+.case-3d-figure > figcaption:empty {
+  display: none;
+}
+.case-3d-viewport {
+  position: relative;
+  width: 100%;
+  min-height: 300px;
+  max-height: 500px;
+  aspect-ratio: 6 / 5;
+  overflow: hidden;
+  isolation: isolate;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: radial-gradient(ellipse at 50% 38%, var(--map-panel), var(--map-bg) 78%);
+}
+.case-3d-viewport #case-3d {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: inherit;
+  outline: none;
+  cursor: grab;
+  touch-action: none;
+}
+.case-3d-viewport #case-3d.is-dragging {
+  cursor: grabbing;
+}
+.case-3d-viewport #case-3d:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -3px;
+}
+.case-3d-viewport #case-3d-labels {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.case-3d-viewport .case-3d-tag {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  min-width: 30px;
+  min-height: 28px;
+  width: auto;
+  padding: 3px 6px;
+  transform: translate(-50%, -50%);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 1px 5px #0004;
+  font: 600 11px/1.2 var(--mono);
+  white-space: nowrap;
+  pointer-events: auto;
+  touch-action: manipulation;
+}
+.case-3d-viewport .case-3d-tag:is(:hover, :focus-visible) {
+  z-index: 2;
+  border-color: var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.case-3d-viewport .case-3d-tag[aria-pressed='true'] {
+  z-index: 1;
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--background);
+  box-shadow: 0 0 0 2px var(--surface);
+}
+.light-theme .case-3d-viewport .case-3d-tag[aria-pressed='true'] {
+  color: #fff;
+}
+.case-3d-viewport #case-3d-status {
+  position: absolute;
+  z-index: 3;
+  inset: auto 12px 12px;
+  width: fit-content;
+  max-width: calc(100% - 24px);
+  margin: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  text-align: start;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+@media (max-width: 500px) {
+  .case-3d-toolbar .case-view-controls { flex-basis: 100%; }
+  .case-3d-toolbar #case-view { max-width: none; }
+  .case-3d-nav button { width: 36px; min-height: 36px; }
+  .case-3d-viewport .case-3d-tag { min-width: 32px; min-height: 32px; }
+}
+
+/* Grid controls and physical zone dragging. */
+.case-3d-toolbar .case-grid-controls {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+}
+.case-grid-controls > label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.case-grid-controls input[type='checkbox'] {
+  flex: 0 0 auto;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+}
+.case-3d-toolbar #case-grid-step {
+  flex: 0 0 auto;
+  width: 72px;
+  min-width: 0;
+  min-height: 34px;
+  font-size: 13px;
+}
+.case-3d-viewport #case-3d:is(.can-move-zone, .is-moving-zone),
+.case-3d-viewport .case-3d-tag {
+  cursor: move;
+}
+.case-3d-viewport .case-3d-tag {
+  touch-action: none;
+}
+.case-3d-viewport .case-3d-tag[data-dragging='true'] {
+  border-color: var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}

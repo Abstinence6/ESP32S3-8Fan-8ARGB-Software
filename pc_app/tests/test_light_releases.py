@@ -347,6 +347,9 @@ class ReleaseWorkflow(unittest.TestCase):
                 with patch('pc_app.windows_updater.acknowledge_startup') as ack:
                     self.assertFalse(prove_startup(server.origin, Path('stage'), 'nonce', {'/': b'not our HTML'}, lambda: None))
                     ack.assert_not_called()
+                    self.assertFalse(prove_startup(server.origin, Path('stage'), 'nonce',
+                                                   {**assets, '/case-3d.js': b'not our renderer'}, lambda: None))
+                    ack.assert_not_called()
                     self.assertTrue(prove_startup(server.origin, Path('stage'), 'nonce', assets, lambda: None))
                     ack.assert_called_once()
             finally:
@@ -453,7 +456,7 @@ class ReleaseWorkflow(unittest.TestCase):
                     button.click()
                 self.assertEqual(set(accepted.value.post_data_json), {'token'})
                 self.assertEqual(accepted.value.all_headers()['x-light-usb-session'], session)
-                expect(page.locator('#firmware-progress')).to_contain_text('підтверджено після перезапуску', timeout=8000)
+                expect(page.locator('#firmware-progress')).to_have_text('Оновлено · версія 14', timeout=8000)
                 expected = ('usb', 'COM7', releases.BOARD, raw) if method == 'usb' else ('ota', '192.168.44.14', signature, raw)
                 self.assertEqual(writes, [expected])
                 self.assertEqual(first.commands.count('OTA ARM'), int(method == 'ota'))
