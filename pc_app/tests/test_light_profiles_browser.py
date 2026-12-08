@@ -74,7 +74,7 @@ class ProfileBrowserTest(unittest.TestCase):
             'name': 'main.json', 'mimeType': 'application/json', 'buffer': json.dumps({'Fixture': rows}).encode(),
         })
         expect(self.dialog).to_contain_text('Fixture · ARGB 01')
-        expect(self.dialog).to_contain_text('Веселка · 90')
+        expect(self.dialog).to_contain_text('Веселка · 35%')
         self.assertEqual([value['action'] for value, _, _ in self.posts], ['import_preview'])
         self.assertEqual(self.wire.writes(), [])
         self.dialog.get_by_role('button', name='Імпортувати', exact=True).click()

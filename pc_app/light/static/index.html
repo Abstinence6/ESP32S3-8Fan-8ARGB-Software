@@ -134,10 +134,10 @@
         <button id="theme-toggle" type="button" aria-label="Світла тема" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#icon-moon"></use></svg><svg class="icon" aria-hidden="true"><use href="#icon-sun"></use></svg></button>
       </div>
       <nav class="side-nav" aria-label="Light">
-        <span class="nav-label">Щоденне керування</span>
-        <button type="button" data-workspace="lighting-workspace" aria-controls="lighting-workspace" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#icon-rgb"></use></svg><span>Підсвітка</span></button>
+        <button type="button" data-workspace="lighting-workspace" data-pane="lighting-control" aria-controls="lighting-control" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#icon-rgb"></use></svg><span>Підсвітка</span></button>
+        <button type="button" data-pane="lighting-network" aria-controls="lighting-network" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#icon-wifi"></use></svg><span>OpenRGB / мережа</span></button>
+        <button type="button" data-pane="lighting-channels" aria-controls="lighting-channels" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#icon-layers"></use></svg><span>Канали ARGB</span></button>
         <button type="button" data-workspace="sensors-workspace" aria-controls="sensors-workspace" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#icon-sensor"></use></svg><span>Датчики</span></button>
-        <span class="nav-label">Система</span>
         <button type="button" data-workspace="controller-workspace" aria-controls="controller-workspace" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#icon-chip"></use></svg><span>Налаштування</span></button>
       </nav>
       <section class="side-profiles" aria-labelledby="argb-profiles-title">
@@ -219,11 +219,6 @@
     <div id="lighting-workspace">
     <section id="usb-lighting" aria-labelledby="lighting-title">
       <h2 class="workspace-title" id="lighting-title">Підсвітка</h2>
-      <nav class="workspace-tabs lighting-side-tabs" aria-label="Робоча область підсвітки">
-        <button type="button" data-pane="lighting-control" aria-controls="lighting-control" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#icon-rgb"></use></svg>Керування</button>
-        <button type="button" data-pane="lighting-network" aria-controls="lighting-network" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#icon-wifi"></use></svg>OpenRGB / мережа</button>
-        <button type="button" data-pane="lighting-channels" aria-controls="lighting-channels" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#icon-layers"></use></svg>Канали ARGB</button>
-      </nav>
       <div id="lighting-control">
         <div class="case-targets">
           <div class="editor-target"><strong>Редактор:</strong> <span id="case-target">ARGB 01</span></div>
@@ -326,13 +321,13 @@
                 <label for="case-effect">Ефект</label><select id="case-effect"></select>
                 <div id="case-static-controls" class="case-axes">
                   <label>Колір <input id="case-effect-color" type="color"></label>
-                  <label>Яскравість <input id="case-effect-bright" type="number" min="0" max="255" required></label>
+                  <label>Яскравість, % <span class="brightness-control"><input id="case-effect-bright" type="range" min="0" max="100" step="1" value="60" data-brightness-byte="153" aria-valuetext="60%" required><output id="case-effect-bright-percent" for="case-effect-bright" aria-hidden="true">60%</output></span></label>
                 </div>
                 <div id="case-native-controls" class="case-axes" hidden>
                   <label>Основний <input id="case-native-primary" type="color" value="#14a0ff"></label>
                   <label>Додатковий <input id="case-native-secondary" type="color" value="#ff328c"></label>
                   <label>Швидкість <input id="case-native-speed" type="number" min="1" max="10" value="3" required disabled></label>
-                  <label>Яскравість <input id="case-native-bright" type="number" min="0" max="255" value="64" required disabled></label>
+                  <label>Яскравість, % <span class="brightness-control"><input id="case-native-bright" type="range" min="0" max="100" step="1" value="25" data-brightness-byte="64" aria-valuetext="25%" required disabled><output id="case-native-bright-percent" for="case-native-bright" aria-hidden="true">25%</output></span></label>
                   <label>Напрям <select id="case-native-direction"><option value="0">Прямий</option><option value="1">Зворотний</option></select></label>
                 </div>
                 <div id="case-reactive-controls" class="case-axes case-input-grid" hidden>
@@ -361,7 +356,7 @@
                     <label>Додатковий <input id="case-studio-secondary" type="color" value="#ff328c"></label>
                   </div>
                   <div class="case-axes">
-                    <label>Яскравість <input id="case-studio-brightness" type="number" min="0" max="255" value="64"></label>
+                    <label>Яскравість, % <span class="brightness-control"><input id="case-studio-brightness" type="range" min="0" max="100" step="1" value="25" data-brightness-byte="64" aria-valuetext="25%"><output id="case-studio-brightness-percent" for="case-studio-brightness" aria-hidden="true">25%</output></span></label>
                     <label>Швидкість <input id="case-studio-speed" type="number" min="10" max="250" value="50"></label>
                   </div>
                   <div class="case-actions">
@@ -397,7 +392,7 @@
                 </div>
                 <div class="case-axes">
                   <label>Швидкість <input id="case-group-speed" type="number" min="1" max="10" required></label>
-                  <label>Яскравість <input id="case-group-bright" type="number" min="0" max="255" required></label>
+                  <label>Яскравість, % <span class="brightness-control"><input id="case-group-bright" type="range" min="0" max="100" step="1" value="25" data-brightness-byte="64" aria-valuetext="25%" required><output id="case-group-bright-percent" for="case-group-bright" aria-hidden="true">25%</output></span></label>
                   <label>Проміжок <input id="case-group-gap" type="number" min="0" max="64" required></label>
                 </div>
                 <div class="case-axes">
@@ -452,7 +447,7 @@
           <p id="channel-scroll-help" class="case-help table-scroll-help">Прокрутіть таблицю праворуч, щоб побачити всі стовпці.</p>
           <div class="settings-table-scroll" role="region" aria-labelledby="channel-settings-title" aria-describedby="channel-scroll-help" tabindex="0">
             <table id="channel-table" class="settings-table" aria-labelledby="channel-settings-title">
-              <thead><tr><th scope="col">Канал</th><th scope="col">Назва</th><th scope="col">Видимість</th><th scope="col">LED, шт.</th><th scope="col">Реверс</th><th scope="col">Яскравість, %</th><th scope="col">Колір</th><th scope="col">Базовий ефект</th><th scope="col">Стан виходу</th><th scope="col">Керування</th></tr></thead>
+              <thead><tr><th scope="col">Канал</th><th scope="col">Назва</th><th scope="col">Видимість</th><th scope="col">LED, шт.</th><th scope="col">Реверс</th><th scope="col">Яскравість, %</th><th scope="col">Стан виходу</th><th scope="col">Керування</th></tr></thead>
               <tbody></tbody>
             </table>
           </div>
@@ -464,21 +459,6 @@
               <td><input data-leds type="number" min="1" max="170" required disabled placeholder="—"></td>
               <td><input data-reverse type="checkbox" disabled></td>
               <td><div class="strip-brightness"><input data-brightness type="range" min="0" max="100" step="1" disabled><span data-percent>—</span></div></td>
-              <td>
-                <form data-color-form class="row-lighting-form">
-                  <div class="row-color-inputs"><input type="color" aria-label="Палітра кольорів" disabled>
-                    <input data-rgb aria-label="Новий колір" required maxlength="7" pattern="#[0-9A-Fa-f]{6}" placeholder="#RRGGBB" spellcheck="false" autocomplete="off" disabled></div>
-                  <button type="submit" aria-label="Застосувати колір" disabled>Застосувати</button>
-                </form>
-                <small class="case-help row-color-readback" title="Останній статичний колір ESP32"><span data-color-swatch aria-hidden="true"></span> <span data-color-readback>—</span></small>
-              </td>
-              <td>
-                <form data-effect-form class="row-lighting-form">
-                  <select aria-label="Новий ефект" required disabled><option value="">Оберіть ефект</option>
-                    <option value="solid">Статичний колір</option><option value="rainbow">Веселка</option></select>
-                  <button type="submit" aria-label="Застосувати ефект" disabled>Застосувати</button>
-                </form>
-              </td>
               <td class="case-help" data-output></td>
               <td><div class="case-actions"><button data-power type="button" disabled>Увімкнути</button><button data-save type="button" disabled hidden>Зберегти</button><button data-advanced type="button" aria-controls="case-effect-panel">Розширені ефекти…</button></div></td>
             </tr>
@@ -493,7 +473,7 @@
             </form>
             <p id="channel-budget-status" class="case-help" role="status">Оцінка прошивки, не вимір струму і не електричний захист.</p>
           </details>
-          <p class="case-help">Колір і базовий ефект застосовуються лише до свого рядка. Групи та розширені ефекти — у вкладці «Керування».</p>
+          <p class="case-help">Колір, ефекти та групи налаштовуються у вкладці «Підсвітка».</p>
           <p class="case-help">Назва й видимість зберігаються в локальному макеті, а не в налаштуваннях виходу ESP32. Зміна кількості LED чи реверсу може вимкнути вихід і вилучити його з групи.</p>
           <div class="case-actions"><button id="channel-names-save" type="button">Зберегти назви</button>
             <button id="channel-save-all" type="button" disabled>Зберегти ARGB у ESP32</button></div>

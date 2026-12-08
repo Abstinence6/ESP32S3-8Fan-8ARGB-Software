@@ -4,6 +4,7 @@ const byId = (id) => document.getElementById(id);
 const unknown = 'Невідомо';
 const number = new Intl.NumberFormat('uk-UA', {maximumFractionDigits: 3});
 const isByte = (value) => Number.isInteger(value) && value >= 0 && value <= 255;
+const brightnessPercent = (value) => Math.round(value * 100 / 255);
 const nonempty = (value) => typeof value === 'string' && value.trim() !== '';
 const validColor = (value) => typeof value === 'string' && /^#[\da-f]{6}$/i.test(value);
 const effectLabels = {
@@ -41,6 +42,26 @@ const hostRequest = (path) => path === '/api/pc-sensors' || path.startsWith('/ap
 function setText(id, text) {
   const node = byId(id);
   if (node.textContent !== text) node.textContent = text;
+}
+
+function showBrightnessPercent(id) {
+  const input = byId(id), text = `${input.value}%`;
+  setText(`${id}-percent`, text);
+  input.setAttribute('aria-valuetext', text);
+}
+
+function setBrightness(id, value) {
+  const input = byId(id);
+  input.dataset.brightnessByte = String(value);
+  input.value = brightnessPercent(value);
+  showBrightnessPercent(id);
+}
+
+function readBrightness(id) {
+  const input = byId(id), original = Number(input.dataset.brightnessByte);
+  // Keep exact ESP/preset bytes when the displayed percentage has not changed.
+  return isByte(original) && input.valueAsNumber === brightnessPercent(original) ?
+    original : Math.round(input.valueAsNumber * 255 / 100);
 }
 
 function showError(message) {
@@ -278,10 +299,6 @@ async function readState() {
     const session = deviceSession(next);
     if (lastDeviceSession !== session) {
       lastDeviceSession = session;
-      for (const row of channelRows) {
-        row.colorForm.reset();
-        row.effectForm.reset();
-      }
       readbacks.clear();
       espLayout = layoutReadyRevision = calibration = confirmedGroup = networkStatus = null;
       caseNote = effectNote = caseGroupNote = layoutNote = channelSaveStatus = '';
@@ -1261,7 +1278,10 @@ function renderCaseGroup() {
   if (!group) return;
   byId('case-group-name').value = draft.group_names[caseGroup] || groupFallback(caseGroup);
   byId('case-group-boot').checked = group.boot;
-  for (const key of Object.keys(groupRanges)) byId(`case-group-${key}`).value = group[key];
+  for (const key of Object.keys(groupRanges)) {
+    if (key === 'bright') setBrightness('case-group-bright', group.bright);
+    else byId(`case-group-${key}`).value = group[key];
+  }
   for (const key of ['primary', 'secondary']) byId(`case-group-${key}`).value = rgbHex(group[key]);
   const order = byId('case-order');
   order.replaceChildren(...group.channels.map((ch, i) => {
@@ -1345,7 +1365,7 @@ function bindCaseGroups() {
     if (!group || !input.validity.valid) return;
     editCase(() => {
       if (key === 'name') draft.group_names[caseGroup] = input.value.trim();
-      else group[key] = input.type === 'color' ? rgbArray(input.value) : Number(input.value);
+      else group[key] = key === 'bright' ? readBrightness(input.id) : input.type === 'color' ? rgbArray(input.value) : Number(input.value);
     });
   });
   byId('case-group-boot').addEventListener('change', (event) => editCase(() => { draft.groups[caseGroup].boot = event.target.checked; }));
@@ -1360,6 +1380,7 @@ const effectDrafts = new Map();
 const unavailableEffects = [['temperature', 'За температурою']];
 const studioPresetKey = 'fanargb-light-studio-v1';
 const nativeKeys = ['primary', 'secondary', 'speed', 'bright', 'direction'];
+const nativeValues = () => nativeKeys.map((key) => key === 'bright' ? readBrightness('case-native-bright') : byId(`case-native-${key}`).value);
 const inputDrafts = new Map();
 const inputDraftIds = ['case-reactive-slot', 'case-reactive-style', 'case-reactive-low', 'case-reactive-high',
   'case-reactive-pattern', 'case-audio-style', 'case-audio-gain'];
@@ -1430,7 +1451,7 @@ const sceneFamily = (effect) => effect === 'sensors' ? 'reactive' : effect === '
   effect.startsWith('native:') ? 'effect' : null;
 
 function sceneDraft(effect) {
-  const [p, s, speed, brightness, direction] = nativeKeys.map((key) => byId(`case-native-${key}`).value);
+  const [p, s, speed, brightness, direction] = nativeValues();
   const scene = {primary: rgbArray(p), secondary: rgbArray(s), brightness: Number(brightness)};
   const number = (key) => Number(byId(`case-${key}`).value);
   if (effect === 'audio') return {...scene, style: number('audio-style'), gain: number('audio-gain')};
@@ -1442,7 +1463,7 @@ function sceneDraft(effect) {
 
 function rememberSceneDraft() {
   effectDrafts.set(caseChannel, {effect: byId('case-effect').value, color: byId('case-effect-color').value,
-    bright: byId('case-effect-bright').value, native: nativeKeys.map((key) => byId(`case-native-${key}`).value)});
+    bright: readBrightness('case-effect-bright'), native: nativeValues()});
   inputDrafts.set(caseChannel, inputDraftIds.map((id) => byId(id).value));
 }
 
@@ -1455,7 +1476,7 @@ function setSceneReadback(family, channel, row, load = false) {
     const set = (id, value) => { byId(`case-${id}`).value = value; };
     set('native-primary', rgbHex(scene.primary));
     set('native-secondary', rgbHex(scene.secondary));
-    set('native-bright', scene.brightness);
+    setBrightness('case-native-bright', scene.brightness);
     if (family !== 'audio') {
       set('native-speed', scene.speed);
       set('native-direction', scene.direction);
@@ -1532,7 +1553,7 @@ const studioTargets = () => channelIds.filter((ch) => (draft.argb_mask & 1 << (c
 
 function studioDraft() {
   return {mode: studioValue('mode'), colors: [studioValue('primary'), studioValue('secondary')],
-    brightness: Number(studioValue('brightness')), speed: Number(studioValue('speed')), all: studioScope('all').checked};
+    brightness: readBrightness('case-studio-brightness'), speed: Number(studioValue('speed')), all: studioScope('all').checked};
 }
 
 function validStudioDraft(value) {
@@ -1549,7 +1570,8 @@ function studioPreset(load) {
     if (load) {
       const [primary, secondary] = value.colors;
       for (const [key, setting] of Object.entries({mode: value.mode, brightness: value.brightness, speed: value.speed, primary, secondary})) {
-        byId(`case-studio-${key}`).value = setting;
+        if (key === 'brightness') setBrightness('case-studio-brightness', setting);
+        else byId(`case-studio-${key}`).value = setting;
       }
       studioScope(value.all ? 'all' : 'one').checked = true;
       renderCaseReadback();
@@ -1748,7 +1770,7 @@ function applyCaseEffect(event) {
   }
   const available = () => devicePort() === port && !!targets.length && targets.every(channelAvailable);
   if (effect.startsWith('native:')) {
-    const [p, s, speed, brightness, direction] = nativeKeys.map((key) => byId(`case-native-${key}`).value);
+    const [p, s, speed, brightness, direction] = nativeValues();
     const settings = {mode: Number(effect.split(':')[1]), primary: rgbArray(p), secondary: rgbArray(s),
       speed: Number(speed), brightness: Number(brightness), direction: Number(direction)};
     workspaceAction(available, () => requestLighting('effect', {channel: all ? 'all' : channel, ...settings}), (result) => {
@@ -1761,7 +1783,7 @@ function applyCaseEffect(event) {
   if (!Object.hasOwn(localEffects, effect)) return;
   const [, presetColor, presetBright] = localEffects[effect];
   const color = effect === 'static' ? byId('case-effect-color').value : presetColor;
-  const bright = effect === 'static' ? byId('case-effect-bright').valueAsNumber : presetBright;
+  const bright = effect === 'static' ? readBrightness('case-effect-bright') : presetBright;
   const wanted = effect === 'preset:Off' ? {on: false} : color ? {color, brightness: bright, effect: 'solid'} : {brightness: bright, effect: 'rainbow'};
   workspaceAction(available, async () => {
     for (const ch of targets) {
@@ -1780,8 +1802,6 @@ function applyCaseEffect(event) {
     if (caseChannel === channel && byId('case-effect').value === effect) effectNote = `Зчитано ESP32 · ${localEffects[effect][0]} · ARGB ${targets.map(padId).join(', ')}.`;
   });
 }
-
-const brightnessPercent = (value) => Math.round(value * 100 / 255);
 
 function channelChanges(channel, device) {
   return Object.fromEntries(Object.entries(channelDrafts.get(channel) ?? {}).filter(([key, value]) => value !== device[key]));
@@ -1817,16 +1837,12 @@ function renderChannelSetupReadback() {
     row.power.disabled = busy || !online || !!streamed || (lanSession() && !live.on && !live.color) || typeof live.on !== 'boolean';
     row.power.textContent = live?.on === true ? 'Вимкнути' : 'Увімкнути';
     row.advanced.disabled = busy;
-    for (const control of [...row.colorForm.elements, ...row.effectForm.elements]) control.disabled = busy || !online || !!streamed;
-    const color = online && validColor(live.color) ? live.color.toUpperCase() : '';
-    row.colorReadback.textContent = online ? `ESP: ${color || unknown}` : '—';
-    row.colorSwatch.style.backgroundColor = color;
-    const rawBrightness = online && isByte(live.brightness) ? `${live.brightness} / 255` : '';
-    row.output.title = rawBrightness ? `Яскравість ESP: ${rawBrightness}` : '';
+    const brightnessText = online && isByte(live.brightness) ? `${brightnessPercent(live.brightness)}%` : '';
+    row.output.title = brightnessText ? `Яскравість ESP: ${brightnessText}` : '';
     const mode = live?.on === false ? effectLabels.off : live?.on === true ?
       (Object.hasOwn(effectLabels, live.effect) ? effectLabels[live.effect] : 'Увімкнено') : 'Режим невідомий';
     const settings = device ? `ESP: ${device.count} LED · ${brightnessPercent(device.brightness)}%${device.reverse ? ' · реверс' : ''}` :
-      [rawBrightness, readbackStatus(`channel:${row.channel}`)].filter(Boolean).join(' · ');
+      [brightnessText, readbackStatus(`channel:${row.channel}`)].filter(Boolean).join(' · ');
     row.output.textContent = online ? [mode, settings, edits.length ? 'Чернетка' : ''].filter(Boolean).join(' · ') :
       live?.available === false ? 'Вихід недоступний' : '—';
     if (online) available += 1;
@@ -1916,8 +1932,6 @@ function bindChannelSetup(showPane) {
       reverse: node.querySelector('[data-reverse]'), brightness: node.querySelector('[data-brightness]'),
       percent: node.querySelector('[data-percent]'), output: node.querySelector('[data-output]'),
       power: node.querySelector('[data-power]'), save: node.querySelector('[data-save]'),
-      colorForm: node.querySelector('[data-color-form]'), effectForm: node.querySelector('[data-effect-form]'),
-      colorReadback: node.querySelector('[data-color-readback]'), colorSwatch: node.querySelector('[data-color-swatch]'),
       advanced: node.querySelector('[data-advanced]')};
     const name = `ARGB ${padId(channel)}`;
     node.querySelector('th').textContent = row.name.placeholder = name;
@@ -1926,28 +1940,12 @@ function bindChannelSetup(showPane) {
       advanced: 'Розширені ефекти'})) {
       row[key].setAttribute('aria-label', `${name} · ${label}`);
     }
-    for (const control of [...row.colorForm.elements, ...row.effectForm.elements]) {
-      control.setAttribute('aria-label', `${name} · ${control.getAttribute('aria-label')}`);
-    }
     const apply = (kind, value) => {
       const session = lanSession();
       if (session) return runAction('/api/lan/argb', {session, channel, kind, value},
         () => lanSession() === session && channelAvailable(channel));
       return runAction('/api/argb', {channel, kind, value}, () => !!usbSession() && channelAvailable(channel));
     };
-    const picker = row.colorForm.querySelector('[type="color"]');
-    const rgb = row.colorForm.querySelector('[data-rgb]');
-    const effect = row.effectForm.querySelector('select');
-    picker.addEventListener('input', () => { rgb.value = picker.value.toUpperCase(); });
-    rgb.addEventListener('input', () => { if (validColor(rgb.value)) picker.value = rgb.value.toLowerCase(); });
-    row.colorForm.addEventListener('submit', (event) => {
-      event.preventDefault();
-      if (validColor(rgb.value)) apply('rgb', rgb.value.toLowerCase());
-    });
-    row.effectForm.addEventListener('submit', (event) => {
-      event.preventDefault();
-      if (effect.value === 'solid' || effect.value === 'rainbow') apply('effect', effect.value);
-    });
     row.advanced.addEventListener('click', () => {
       document.querySelector('input[name="case-scope"][value="one"]').checked = true;
       caseSelect(channel);
@@ -1993,8 +1991,11 @@ function caseDraftFor(ch) {
   effectDrafts.set(ch, stored);
   byId('case-effect').value = stored.effect;
   byId('case-effect-color').value = stored.color;
-  byId('case-effect-bright').value = stored.bright;
-  nativeKeys.forEach((key, i) => { byId(`case-native-${key}`).value = stored.native[i]; });
+  setBrightness('case-effect-bright', stored.bright);
+  nativeKeys.forEach((key, i) => {
+    if (key === 'bright') setBrightness('case-native-bright', stored.native[i]);
+    else byId(`case-native-${key}`).value = stored.native[i];
+  });
   const inputs = inputDrafts.get(ch) ?? [1, 1, 0, 1000, 2, 1, 100];
   inputDraftIds.forEach((id, i) => { byId(id).value = inputs[i]; });
   byId('case-scene-boot').checked = sceneReadbacks.get(`${sceneFamily(stored.effect)}:${ch}`)?.boot ?? false;
@@ -2170,10 +2171,10 @@ function channelPreviewScene() {
     if (!Object.hasOwn(localEffects, effect)) return null;
     const [, color, bright] = localEffects[effect];
     return {mode: effect === 'preset:Rainbow' ? 7 : 0, speed: 4, bright: effect === 'static' ?
-      cap(byId('case-effect-bright').value, 0, 255) : bright ?? 0,
+      readBrightness('case-effect-bright') : bright ?? 0,
     color: effect === 'static' ? byId('case-effect-color').value : color};
   }
-  const [p, s, speed, bright, direction] = nativeKeys.map((key) => byId(`case-native-${key}`).value);
+  const [p, s, speed, bright, direction] = nativeValues();
   return {mode: Number(effect.split(':')[1]), primary: rgbArray(p), secondary: rgbArray(s),
     speed: cap(speed, 1, 10), bright: cap(bright, 0, 255), direction: Number(direction)};
 }
@@ -2185,7 +2186,8 @@ function previewPlans(group) {
     group = {...group};
     for (const key of ['mode', 'layout', 'gap', 'speed', 'bright', 'direction', 'primary', 'secondary']) {
       const input = byId(`case-group-${key}`);
-      if (input.validity.valid && input.value !== '') group[key] = input.type === 'color' ? rgbArray(input.value) : Number(input.value);
+      if (input.validity.valid && input.value !== '') group[key] = key === 'bright' ? readBrightness(input.id) :
+        input.type === 'color' ? rgbArray(input.value) : Number(input.value);
     }
     const counts = group.channels.map(previewLength);
     const total = counts.reduce((sum, n) => sum + n, 0) + group.gap * Math.max(0, counts.length - 1);
@@ -2341,6 +2343,10 @@ function renderCaseReadback() {
 }
 
 function bindCaseEffects() {
+  for (const input of document.querySelectorAll('[data-brightness-byte]')) {
+    setBrightness(input.id, Number(input.dataset.brightnessByte));
+    input.addEventListener('input', () => showBrightnessPercent(input.id));
+  }
   setOptions('case-effect', [...Object.entries(localEffects).map(([key, [label]]) => [key, label]),
     ...nativeModes.map((label, i) => [`native:${i + 1}`, label]), ['sensors', 'За показниками датчиків'],
     ['audio', 'За звуком'], ...unavailableEffects, ['studio', 'Власний ефект (Studio)']]);
@@ -2390,6 +2396,31 @@ function bindCaseEffects() {
   for (const [button, action] of [['start', 'start'], ['stop', 'stop'], ['save', 'save']]) {
     byId(`case-group-${button}`).addEventListener('click', () => groupTask(`group_${action}`));
   }
+}
+
+function navigationChanged() {
+  if (!wifiTabOpen()) byId('wifi-password').value = '';
+  if (!paneOpen('controller-workspace', 'settings-mqtt')) byId('mqtt-auth-form').reset();
+  autoSelectionChanged();
+  drawSensorGraph();
+}
+
+function bindMainNavigation() {
+  const buttons = [...document.querySelectorAll('.side-nav button')];
+  const destination = (button) => button.dataset.pane || button.dataset.workspace;
+  const show = (id, notify = true) => {
+    const selected = buttons.find((button) => destination(button) === id);
+    if (!selected) return;
+    for (const button of buttons) {
+      const active = button === selected;
+      byId(destination(button)).hidden = !active;
+      button.setAttribute('aria-pressed', active);
+    }
+    byId('lighting-workspace').hidden = !selected.dataset.pane;
+    if (notify) navigationChanged();
+  };
+  for (const button of buttons) button.addEventListener('click', () => show(destination(button)));
+  return show;
 }
 
 function bindNavigation(key, onNavigate = () => {}) {
@@ -3212,7 +3243,7 @@ function bindGpio() {
   renderGpio();
 }
 
-function bindSettings() {
+function bindSettings(showMain) {
   byId('console-command-form').addEventListener('submit', async (event) => {
     event.preventDefault();
     if (busy || !canReadDiagnostic()) return;
@@ -3253,16 +3284,9 @@ function bindSettings() {
   bindFirmware();
   bindReleases();
   bindGpio();
-  const navigationChanged = () => {
-    if (!wifiTabOpen()) byId('wifi-password').value = '';
-    if (!paneOpen('controller-workspace', 'settings-mqtt')) byId('mqtt-auth-form').reset();
-    autoSelectionChanged();
-    drawSensorGraph();
-  };
-  const showWorkspace = bindNavigation('workspace', navigationChanged);
   const showController = bindNavigation('controller', navigationChanged);
   const openController = (pane) => {
-    showWorkspace('controller-workspace', false);
+    showMain('controller-workspace', false);
     showController(pane);
     document.querySelector(`[data-controller="${pane}"]`).focus();
   };
@@ -3641,7 +3665,7 @@ function paintProfilePreview(entries, notes) {
     const list = document.createElement('ul');
     for (const zone of entry.zones) {
       const label = zone.pattern ? nativeModes[zone.pattern - 1] : effectLabels[zone.effect];
-      list.append(line('li', `ARGB ${padId(zone.channel)} · ${label}${zone.color ? ' ' + zone.color : ''} · ${zone.brightness}/255`));
+      list.append(line('li', `ARGB ${padId(zone.channel)} · ${label}${zone.color ? ' ' + zone.color : ''} · ${brightnessPercent(zone.brightness)}%`));
     }
     for (const group of entry.groups) {
       const active = group.channels.filter((ch) => group.active & (1 << (ch - 1)));
@@ -3817,8 +3841,9 @@ themeToggle.addEventListener('click', () => {
 bindCaseEditor();
 bindCaseGroups();
 bindCaseEffects();
-bindChannelSetup(bindNavigation('pane', autoSelectionChanged));
-bindSettings();
+const showMain = bindMainNavigation();
+bindChannelSetup(showMain);
+bindSettings(showMain);
 renderCase();
 document.addEventListener('visibilitychange', readAutomatically);
 refresh();

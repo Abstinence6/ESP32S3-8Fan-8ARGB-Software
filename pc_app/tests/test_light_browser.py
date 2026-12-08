@@ -154,7 +154,8 @@ class LightBrowserSmoke(unittest.TestCase):
         tabs = self.page.get_by_role('navigation', name='Налаштування', exact=True).get_by_role('button')
         panes = self.page.locator('#controller-workspace > section:visible')
         labels = ['Wi-Fi', 'MQTT / HA', 'GPIO', 'Консоль', 'Прошивка', 'Windows', 'Графіки']
-        expect(sidebar.get_by_role('button')).to_have_text(['Підсвітка', 'Датчики', 'Налаштування'])
+        expect(sidebar.get_by_role('button')).to_have_text(
+            ['Підсвітка', 'OpenRGB / мережа', 'Канали ARGB', 'Датчики', 'Налаштування'])
         for viewport in ({'width': 1440, 'height': 1000}, {'width': 390, 'height': 844}):
             with self.subTest(viewport=viewport):
                 self.page.set_viewport_size(viewport)
@@ -173,24 +174,38 @@ class LightBrowserSmoke(unittest.TestCase):
                 sensors.click()
                 expect(self.page.locator('#sensors')).to_be_visible()
                 expect(panes).to_have_count(0)
+                expect(sidebar.locator('[aria-pressed=true]')).to_have_count(1)
+                expect(sensors).to_have_attribute('aria-pressed', 'true')
                 controller.click()
                 expect(panes).to_have_attribute('id', 'settings-graphs')
+                expect(sidebar.locator('[aria-pressed=true]')).to_have_count(1)
                 tabs.first.click()
         tabs.last.click()
-        sidebar.get_by_role('button', name='Підсвітка', exact=True).click()
-        self.page.get_by_role('button', name='OpenRGB / мережа', exact=True).click()
+        network = sidebar.get_by_role('button', name='OpenRGB / мережа', exact=True)
+        network.click()
+        expect(self.page.locator('#lighting-network')).to_be_visible()
+        expect(panes).to_have_count(0)
+        expect(network).to_have_attribute('aria-pressed', 'true')
+        expect(sidebar.locator('[aria-pressed=true]')).to_have_count(1)
         self.page.get_by_role('button', name='Налаштування Wi-Fi…', exact=True).click()
         expect(controller).to_have_attribute('aria-pressed', 'true')
+        expect(network).to_have_attribute('aria-pressed', 'false')
+        expect(sidebar.locator('[aria-pressed=true]')).to_have_count(1)
         expect(tabs.first).to_be_focused()
         expect(panes).to_have_attribute('id', 'settings-wifi')
         expect(self.page.locator('.switcher')).to_have_count(0)
         self.assertEqual(writes, [])
         self.assertEqual(self.page_errors, [])
 
-    def test_lighting_subtabs_are_left_on_desktop_and_stack_above_narrow_content(self):
+    def test_unified_navigation_is_left_on_desktop_and_above_narrow_content(self):
         self.page.goto(ORIGIN)
-        nav = self.page.get_by_role('navigation', name='Робоча область підсвітки', exact=True)
-        expect(nav.get_by_role('button')).to_have_text(['Керування', 'OpenRGB / мережа', 'Канали ARGB'])
+        nav = self.page.get_by_role('navigation', name='Light', exact=True)
+        expect(nav.get_by_role('button')).to_have_text(
+            ['Підсвітка', 'OpenRGB / мережа', 'Канали ARGB', 'Датчики', 'Налаштування'])
+        expect(self.page.get_by_role('navigation', name='Робоча область підсвітки', exact=True)).to_have_count(0)
+        panels = self.page.locator(
+            '#lighting-control:visible, #lighting-network:visible, #lighting-channels:visible, '
+            '#sensors-workspace:visible, #controller-workspace:visible')
         for width in (320, 390, 833, 1000, 1280, 1440):
             with self.subTest(width=width):
                 self.page.set_viewport_size({'width': width, 'height': 900})
@@ -199,10 +214,12 @@ class LightBrowserSmoke(unittest.TestCase):
                     panel = self.page.locator('#' + tab.get_attribute('aria-controls'))
                     expect(panel).to_be_visible()
                     expect(tab).to_have_attribute('aria-pressed', 'true')
+                    expect(nav.locator('[aria-pressed=true]')).to_have_count(1)
+                    expect(panels).to_have_count(1)
                     nav_box, panel_box = nav.bounding_box(), panel.bounding_box()
                     self.assertIsNotNone(nav_box)
                     self.assertIsNotNone(panel_box)
-                    if width > 755:
+                    if width > 800:
                         self.assertLessEqual(nav_box['x'] + nav_box['width'], panel_box['x'])
                     else:
                         self.assertLessEqual(nav_box['y'] + nav_box['height'], panel_box['y'])
@@ -650,20 +667,25 @@ class LightBrowserSmoke(unittest.TestCase):
         self.assertEqual(self.page_errors, [])
 
     def test_unattended_same_port_replacement_clears_old_argb_draft_and_reads_wifi(self):
+        def read_channel(route):
+            self.assertEqual(route.request.post_data_json,
+                             {'action': 'channel_get', 'value': {'channel': 1}})
+            route.fulfill(json=dict(ok=True, result=dict(channel=1, count=30, reverse=False,
+                                                        brightness=70, budget_ma=2000)))
+
+        self.page.route('**/api/lighting', read_channel)
         self.page.clock.install()
         self.open()
         expect(self.page.locator("#settings-wifi-state")).to_contain_text("Fixture")
-        rgb = self.page.get_by_label('ARGB 01 · Новий колір')
-        effect = self.page.get_by_label('ARGB 01 · Новий ефект')
-        rgb.fill('#123456')
-        effect.select_option('solid')
+        count = self.page.get_by_label('ARGB 01 · Кількість LED')
+        expect(count).to_have_value('30')
+        count.fill('44')
         self.state.update(session="2" * 32)
         self.wifi["ssid"] = "Recovered"
         with self.page.expect_response("**/api/wifi/read"):
             self.page.clock.fast_forward(2500)
         expect(self.page.locator("#settings-wifi-state")).to_contain_text("Recovered")
-        expect(rgb).to_have_value('')
-        expect(effect).to_have_value('')
+        expect(count).to_have_value('30')
         self.assertEqual(self.wifi_reads, [{"session": USB_SESSION}, {"session": "2" * 32}])
         self.assertEqual(self.posts, [])
         self.assertEqual(self.page_errors, [])
@@ -783,6 +805,7 @@ class LightBrowserSmoke(unittest.TestCase):
 
     def test_row_brightness_confirms_settings_and_keeps_other_drafts(self):
         self.state['channels'][0]['brightness'] = 70
+        self.state['channels'][1].update(available=True, brightness=70)
         strip = dict(channel=1, count=30, reverse=False, brightness=70, budget_ma=2000)
         writes = []
 
@@ -790,14 +813,15 @@ class LightBrowserSmoke(unittest.TestCase):
             payload = route.request.post_data_json
             if payload['action'] == 'channel_set':
                 writes.append(payload['value'])  # Acknowledge but report the original settings.
-            route.fulfill(json=dict(ok=True, result=strip))
+            route.fulfill(json=dict(ok=True, result={**strip, 'channel': payload['value']['channel']}))
 
         self.page.route('**/api/lighting', respond)
         self.open()
         row = self.page.get_by_role('row').filter(has=self.page.get_by_role('rowheader', name='ARGB 01'))
         expect(row.locator('[data-output]')).to_contain_text('ESP: 30 LED · 27%')
-        rgb = row.get_by_label('ARGB 01 · Новий колір')
-        rgb.fill('#123456')
+        other_count = self.page.get_by_label('ARGB 02 · Кількість LED')
+        expect(other_count).to_have_value('30')
+        other_count.fill('44')
         brightness = row.get_by_role('slider')
         brightness.press('End')
         self.assertEqual(writes, [])
@@ -813,21 +837,18 @@ class LightBrowserSmoke(unittest.TestCase):
         expect(row.locator('[data-output]')).to_contain_text('ESP: 30 LED · 27%')
         expect(row.locator('[data-output]')).to_contain_text('Чернетка')
         expect(brightness).to_have_value('100')
-        expect(rgb).to_have_value('#123456')
+        expect(other_count).to_have_value('44')
         self.assertEqual(writes, [{'channel': 1, 'brightness': 255}])
         self.assertEqual(self.posts, [])
 
-    def test_row_picker_effect_and_power_are_explicit_and_channel_scoped(self):
+    def test_channel_table_omits_color_and_effect_controls_and_keeps_power_scoped(self):
         first, channel = self.state['channels']
         first.update(color='#010203', effect='solid', on=True)
         channel.update(available=True, color='#040506', effect='solid', on=True)
 
         def respond(route, path, payload):
-            kind, value = payload['kind'], payload['value']
-            self.assertEqual((path, payload['channel']), ('/api/argb', 2))
-            field = {'rgb': 'color', 'effect': 'effect', 'power': 'on'}[kind]
-            if kind != 'rgb':  # Simulate an acknowledgment with no changed readback for the color.
-                channel[field] = value
+            self.assertEqual((path, payload), ('/api/argb', {'channel': 2, 'kind': 'power', 'value': False}))
+            channel['on'] = False
             route.fulfill(json={'ok': True})
 
         self.respond_to_post = respond
@@ -835,35 +856,25 @@ class LightBrowserSmoke(unittest.TestCase):
         pane = self.page.locator('#lighting-channels')
         rows = pane.get_by_role('table', name='Канали ARGB').locator('tbody tr')
         expect(rows).to_have_count(8)
+        expect(pane.get_by_role('columnheader')).to_have_text(
+            ['Канал', 'Назва', 'Видимість', 'LED, шт.', 'Реверс', 'Яскравість, %', 'Стан виходу', 'Керування'])
+        expect(pane.locator('input[type=color]')).to_have_count(0)
+        expect(pane.get_by_label(re.compile(r'ARGB \d+ · (Новий колір|Палітра кольорів|Новий ефект)'))).to_have_count(0)
+        expect(pane.get_by_role('button', name=re.compile(r'Застосувати (колір|ефект)'))).to_have_count(0)
         expect(pane.get_by_text('Зміни для вибраного каналу')).to_have_count(0)
         expect(pane.get_by_role('slider')).to_have_count(8)
         expect(pane.get_by_role('button', name='Живлення виходу')).to_have_count(8)
-        self.page.get_by_label('ARGB 01 · Новий колір').fill('#228844')
-        self.page.get_by_label('ARGB 01 · Новий ефект').select_option('solid')
-        color = self.page.get_by_label('ARGB 02 · Новий колір')
-        color.fill('#123')
-        rows.nth(1).get_by_role('button', name='Застосувати колір').click()
-        self.assertEqual(self.posts, [])
-        self.page.get_by_label('ARGB 02 · Палітра кольорів').fill('#124abc')
-        expect(color).to_have_value('#124ABC')
-        self.page.get_by_label('ARGB 02 · Новий ефект').select_option('rainbow')
+        expect(pane.get_by_role('button', name='Розширені ефекти')).to_have_count(8)
         self.assertEqual(self.posts, [])
         with self.page.expect_response('**/api/argb'):
-            rows.nth(1).get_by_role('button', name='Застосувати колір').click()
-        expect(rows.nth(1)).to_contain_text('ESP: #040506')
-        expect(rows.nth(1)).not_to_contain_text('ESP: #124ABC')
-        rows.nth(1).get_by_role('button', name='Застосувати ефект').click()
-        expect(rows.nth(1).locator('[data-output]')).to_contain_text('Веселка')
-        rows.nth(1).get_by_role('button', name='Живлення виходу').click()
+            rows.nth(1).get_by_role('button', name='Живлення виходу').click()
         expect(rows.nth(1).locator('[data-output]')).to_contain_text('Вимкнено')
-        expect(rows.first).to_contain_text('ESP: #010203')
-        expect(self.page.get_by_label('ARGB 01 · Новий колір')).to_have_value('#228844')
-        expect(self.page.get_by_label('ARGB 01 · Новий ефект')).to_have_value('solid')
-        self.assertEqual(self.posts, [
-            ('/api/argb', {'channel': 2, 'kind': 'rgb', 'value': '#124abc'}),
-            ('/api/argb', {'channel': 2, 'kind': 'effect', 'value': 'rainbow'}),
-            ('/api/argb', {'channel': 2, 'kind': 'power', 'value': False}),
-        ])
+        expect(rows.first.locator('[data-output]')).to_contain_text('Статичний колір')
+        rows.nth(1).get_by_role('button', name='Розширені ефекти').click()
+        expect(self.page.get_by_label('Зона макета')).to_have_value('2')
+        expect(self.page.get_by_role('radio', name='Ця зона')).to_be_checked()
+        expect(self.page.get_by_label('Ефект', exact=True)).to_be_focused()
+        self.assertEqual(self.posts, [('/api/argb', {'channel': 2, 'kind': 'power', 'value': False})])
         self.assertEqual(self.page_errors, [])
 
     def test_advanced_preset_refreshes_row_brightness_without_discarding_count_draft(self):
@@ -871,10 +882,13 @@ class LightBrowserSmoke(unittest.TestCase):
 
         class PresetWire(LightingWire):
             def write(self, payload):
-                size = super().write(payload)
-                if payload == b'BRIGHT 1 95\n':
-                    self.brightness = 95
-                return size
+                if payload == b'BRIGHT 1 94\n':
+                    self.commands.append('BRIGHT 1 94')
+                    self.brightness = 94
+                    self.strip = self.strip.replace('BRIGHT=70', 'BRIGHT=94')
+                    self.out.append(b'OK\n')
+                    return len(payload)
+                return super().write(payload)
 
         wire = PresetWire()
         self.open_loopback(wire)
@@ -886,11 +900,24 @@ class LightBrowserSmoke(unittest.TestCase):
         expect(slider).to_have_value('27')
         count.fill('44')
         self.page.get_by_role('button', name='ARGB 01 · Розширені ефекти').click()
+        sidebar = self.page.get_by_role('navigation', name='Light', exact=True)
+        lighting = sidebar.get_by_role('button', name='Підсвітка', exact=True)
+        expect(lighting).to_have_attribute('aria-pressed', 'true')
+        expect(tab).to_have_attribute('aria-pressed', 'false')
+        expect(sidebar.locator('[aria-pressed=true]')).to_have_count(1)
+        expect(self.page.locator('#case-effect')).to_be_focused()
         self.page.get_by_label('Ефект', exact=True).select_option('static')
-        self.page.locator('#case-effect-bright').fill('95')
+        self.page.locator('#case-effect-bright').evaluate("""input => {
+          input.value = '37';
+          input.dispatchEvent(new Event('input', {bubbles: true}));
+        }""")
+        expect(self.page.locator('#case-effect-bright')).to_have_attribute('aria-valuetext', '37%')
         self.page.get_by_role('button', name='Застосувати ефект', exact=True).click()
         expect(self.page.locator('#case-effect-note')).to_contain_text('Зчитано ESP32')
         tab.click()
+        expect(tab).to_have_attribute('aria-pressed', 'true')
+        expect(lighting).to_have_attribute('aria-pressed', 'false')
+        expect(sidebar.locator('[aria-pressed=true]')).to_have_count(1)
         expect(slider).to_have_value('37')
         expect(count).to_have_value('44')
         self.assertEqual([cmd for cmd in wire.commands if cmd == 'STRIPCFG? 1'], ['STRIPCFG? 1'] * 2)
@@ -919,7 +946,7 @@ class LightBrowserSmoke(unittest.TestCase):
         expect(self.page.get_by_text("Порт: COM7", exact=True)).to_be_visible()
         self.page.get_by_role("button", name="Відключити", exact=True).click()
         expect(self.page.get_by_text("Не підключено", exact=True)).to_be_visible()
-        expect(self.page.get_by_label('ARGB 01 · Новий колір')).to_be_disabled()
+        expect(self.page.get_by_role('button', name='ARGB 01 · Живлення виходу')).to_be_disabled()
         self.assertEqual(self.posts, [("/api/connect", {"port": "COM7"}), ("/api/disconnect", {})])
 
     def test_reports_sensor_and_action_errors_without_overwriting_readback(self):
@@ -930,13 +957,13 @@ class LightBrowserSmoke(unittest.TestCase):
         self.open()
         self.page.get_by_role('button', name='Датчики', exact=True).click()
         expect(self.page.get_by_text(self.state['sensor_error'], exact=True)).to_be_visible()
-        self.page.get_by_role('button', name='Підсвітка', exact=True).click()
+        self.page.get_by_role('button', name='Канали ARGB', exact=True).click()
         self.assertEqual(self.posts, [])
-        self.page.get_by_label('ARGB 01 · Новий колір').fill('#987654')
-        self.page.get_by_role('button', name='ARGB 01 · Застосувати колір').click()
+        power = self.page.get_by_role('button', name='ARGB 01 · Живлення виходу')
+        power.click()
         expect(self.page.get_by_role('alert')).to_have_text('Контролер не підтвердив зміну.')
-        expect(self.page.get_by_text('ESP: #123456', exact=True)).to_be_visible()
-        expect(self.page.get_by_text('ESP: #987654', exact=True)).to_have_count(0)
+        expect(self.page.locator('#channel-table [data-output]').first).to_contain_text('Статичний колір')
+        expect(power).to_have_text('Вимкнути')
 
     def test_live_readback_keeps_zero_distinct_from_unknown_and_fits_mobile(self):
         self.open()
@@ -946,10 +973,10 @@ class LightBrowserSmoke(unittest.TestCase):
         expect(self.page.get_by_text("CPU · Package", exact=True)).to_be_visible()
         expect(self.page.get_by_text("42,5 °C", exact=True)).to_be_visible()
         expect(self.page.locator('#sensors').get_by_text('Невідомо', exact=True)).to_be_visible()
-        self.page.get_by_role('button', name='Підсвітка', exact=True).click()
-        expect(self.page.locator('[data-color-readback]').first).to_have_text('ESP: Невідомо')
-        expect(self.page.locator('[data-output]').first).to_contain_text('0 / 255')
-        expect(self.page.get_by_label('ARGB 02 · Новий ефект')).to_be_disabled()
+        self.page.get_by_role('button', name='Канали ARGB', exact=True).click()
+        expect(self.page.locator('[data-output]').first).to_contain_text('Режим невідомий')
+        expect(self.page.locator('[data-output]').first).to_contain_text('0%')
+        expect(self.page.get_by_role('button', name='ARGB 02 · Живлення виходу')).to_be_disabled()
         for width in (320, 360, 833, 1024, 1280):
             with self.subTest(width=width):
                 self.page.set_viewport_size({"width": width, "height": 900})
@@ -961,24 +988,39 @@ class LightBrowserSmoke(unittest.TestCase):
 
     def test_unavailable_row_keeps_its_own_draft_without_enabling_or_retargeting(self):
         self.state['channels'][1].update(available=True)
+
+        def read_channel(route):
+            payload = route.request.post_data_json
+            self.assertEqual(payload['action'], 'channel_get')
+            channel = payload['value']['channel']
+            route.fulfill(json=dict(ok=True, result=dict(channel=channel, count=30, reverse=False,
+                                                        brightness=70, budget_ma=2000)))
+
+        self.page.route('**/api/lighting', read_channel)
         self.page.clock.install()
         self.open()
-        first = self.page.get_by_label('ARGB 01 · Новий колір')
-        second = self.page.get_by_label('ARGB 02 · Новий колір')
-        first.fill('#123456')
-        second.fill('#ABCDEF')
+        first = self.page.get_by_label('ARGB 01 · Кількість LED')
+        second = self.page.get_by_label('ARGB 02 · Кількість LED')
+        expect(first).to_have_value('30')
+        expect(second).to_have_value('30')
+        first.fill('31')
+        second.fill('41')
         self.state['channels'][0]['available'] = False
         with self.page.expect_response('**/api/state'):
             self.page.clock.fast_forward(2500)
         expect(first).to_be_disabled()
-        expect(self.page.get_by_role('button', name='ARGB 01 · Застосувати ефект')).to_be_disabled()
+        save = self.page.get_by_role('button', name='ARGB 01 · Зберегти в ESP32', include_hidden=True)
+        expect(save).to_be_hidden()
+        expect(save).to_be_disabled()
         expect(second).to_be_enabled()
-        expect(second).to_have_value('#ABCDEF')
+        expect(second).to_have_value('41')
         self.state['channels'][0]['available'] = True
         with self.page.expect_response('**/api/state'):
             self.page.clock.fast_forward(2500)
         expect(first).to_be_enabled()
-        expect(first).to_have_value('#123456')
+        expect(first).to_have_value('31')
+        expect(save).to_be_visible()
+        expect(save).to_be_enabled()
         self.assertEqual(self.posts, [])
 
     def test_zero_leds_are_not_unconfigured_until_gpio_readback(self):
@@ -990,8 +1032,8 @@ class LightBrowserSmoke(unittest.TestCase):
         expect(self.page.locator("#status")).to_have_text("Підключено")
         expect(self.page.locator("#channel-note")).to_contain_text("немає налаштованих каналів ARGB")
         expect(self.page.get_by_role("button", name="Перейти до USB-підключення")).to_be_hidden()
-        expect(self.page.locator('#channel-table [data-rgb]:disabled')).to_have_count(8)
-        expect(self.page.locator('#channel-table select:disabled')).to_have_count(8)
+        expect(self.page.locator('#channel-table [data-leds]:disabled')).to_have_count(8)
+        expect(self.page.locator('#channel-table [data-power]:disabled')).to_have_count(8)
         self.page.get_by_role("button", name="Відкрити налаштування GPIO").click()
         expect(self.page.get_by_role("heading", name="GPIO", exact=True)).to_be_visible()
         gpio_tab = self.page.get_by_role("button", name="GPIO", exact=True)
@@ -1002,7 +1044,7 @@ class LightBrowserSmoke(unittest.TestCase):
         expect(self.page.get_by_label('ARGB 1 · DATA GPIO')).to_have_value('-1')
         expect(self.page.get_by_label('ARGB 8 · Кількість LED')).to_be_disabled()
         expect(self.page.locator('#gpio-effective-8')).to_have_text('—')
-        self.page.get_by_role('button', name='Підсвітка', exact=True).click()
+        self.page.get_by_role('button', name='Канали ARGB', exact=True).click()
         expect(self.page.locator('#channel-note')).to_contain_text('немає налаштованих каналів ARGB')
         self.assertEqual(self.posts, [])
         self.assertEqual(self.page_errors, [])
@@ -1032,7 +1074,7 @@ class LightBrowserSmoke(unittest.TestCase):
         save.click()
         expect(count).to_have_value('12')
         expect(self.page.locator('#gpio-reboot-form')).to_be_hidden()
-        self.page.get_by_role('button', name='Підсвітка', exact=True).click()
+        self.page.get_by_role('button', name='Канали ARGB', exact=True).click()
         expect(self.page.locator('#channel-note')).to_contain_text('GPIO вже активні')
         self.assertEqual(self.posts, [])
         self.assertEqual(self.page_errors, [])
@@ -1045,8 +1087,8 @@ class LightBrowserSmoke(unittest.TestCase):
         expect(self.page.locator("#channel-note")).to_have_text("Дані про канали недоступні.")
         expect(self.page.get_by_role("button", name="Відкрити налаштування GPIO")).to_be_hidden()
         expect(self.page.get_by_role("button", name="Перейти до USB-підключення")).to_be_hidden()
-        expect(self.page.locator('#channel-table [data-rgb]:disabled')).to_have_count(8)
-        expect(self.page.locator('#channel-table select:disabled')).to_have_count(8)
+        expect(self.page.locator('#channel-table [data-leds]:disabled')).to_have_count(8)
+        expect(self.page.locator('#channel-table [data-power]:disabled')).to_have_count(8)
         self.assertEqual(self.posts, [])
         self.assertEqual(self.page_errors, [])
 
@@ -1120,7 +1162,9 @@ class LightBrowserSmoke(unittest.TestCase):
         expect(self.page.locator('#case-studio-mode option')).to_have_count(31)
         self.page.locator('#case-studio-mode').select_option('Static')
         self.page.locator('#case-studio-primary').fill('#123456')
-        self.page.locator('#case-studio-brightness').fill('255')
+        self.page.locator('#case-studio-brightness').press('End')
+        expect(self.page.locator('#case-studio-brightness')).to_have_value('100')
+        expect(self.page.locator('#case-studio-brightness')).to_have_attribute('aria-valuetext', '100%')
         self.page.locator('#case-studio-save').click()
         self.page.locator('#case-studio-primary').fill('#654321')
         self.page.locator('#case-studio-load').click()
@@ -1260,7 +1304,7 @@ class LightBrowserSmoke(unittest.TestCase):
         expect(self.page.get_by_role('checkbox', name='Передперегляд ефекту')).to_have_count(0)
         self.page.get_by_role('button', name='Канали ARGB', exact=True).click()
         expect(self.page.locator('#case-drawing')).to_be_hidden()
-        self.page.get_by_role('button', name='Керування', exact=True).click()
+        self.page.get_by_role('button', name='Підсвітка', exact=True).click()
         expect(self.page.locator('#case-drawing .map-preview')).to_have_count(8)
         self.page.emulate_media(reduced_motion='no-preference')
         resumed = self.page.locator('[data-case-channel="1"] .map-preview circle').first.element_handle()
@@ -1310,15 +1354,18 @@ class LightBrowserSmoke(unittest.TestCase):
         expect(self.page.locator("#status")).to_have_text("Не підключено")
 
         nav = self.page.get_by_role("navigation", name="Light", exact=True)
-        expect(nav.get_by_role("button")).to_have_text(["Підсвітка", "Датчики", "Налаштування"])
+        expect(nav.get_by_role("button")).to_have_text(
+            ["Підсвітка", "OpenRGB / мережа", "Канали ARGB", "Датчики", "Налаштування"])
         lighting = nav.get_by_role("button", name="Підсвітка", exact=True)
         sensors = nav.get_by_role("button", name="Датчики", exact=True)
         readings = self.page.locator("#sensors")
         expect(readings).to_have_count(1)
         expect(self.page.locator("#lighting-workspace #sensors")).to_have_count(0)
         expect(readings).to_be_hidden()
-        lighting.press("Tab")
-        expect(sensors).to_be_focused()
+        lighting.focus()
+        for label in ("OpenRGB / мережа", "Канали ARGB", "Датчики"):
+            self.page.keyboard.press("Tab")
+            expect(nav.get_by_role("button", name=label, exact=True)).to_be_focused()
         self.page.keyboard.press("Enter")
         expect(sensors).to_have_attribute("aria-pressed", "true")
         expect(lighting).to_have_attribute("aria-pressed", "false")
@@ -1726,13 +1773,13 @@ class LightBrowserSmoke(unittest.TestCase):
                 size = super().write(payload)
                 if self.commands == ["PING", "ARGBSTATE?", "ARGBSTATE?"]:
                     self.out[-1] = b"ARGBSTATE_E"
-                    self.color = (4, 5, 6)
+                    self.mode = 2
                 return size
 
         wire = TruncatedPollWire()
         self.open_loopback(wire)
         self.page.get_by_role("button", name="Канали ARGB", exact=True).click()
-        expect(self.page.locator('[data-color-readback]').first).to_have_text('ESP: #040506')
+        expect(self.page.locator('#channel-table [data-output]').first).to_contain_text('Веселка')
         expect(self.page.locator("#settings-wifi-state")).to_contain_text("192.0.2.10")
         self.assertEqual(wire.commands[:5], ["PING", "ARGBSTATE?", "ARGBSTATE?", "LEDS", "ARGBSTATE?"])
         expect(self.page.locator('#channel-table tbody tr').first).to_contain_text('ESP: 30 LED')
@@ -1760,8 +1807,8 @@ class LightBrowserSmoke(unittest.TestCase):
         expect(self.page.get_by_role("button", name="Відкрити налаштування GPIO")).to_be_hidden()
         self.page.get_by_role("button", name="Перейти до USB-підключення").click()
         expect(self.page.get_by_label("Послідовний порт")).to_be_focused()
-        expect(self.page.locator('#channel-table [data-rgb]:disabled')).to_have_count(8)
-        expect(self.page.locator('#channel-table select:disabled')).to_have_count(8)
+        expect(self.page.locator('#channel-table [data-leds]:disabled')).to_have_count(8)
+        expect(self.page.locator('#channel-table [data-power]:disabled')).to_have_count(8)
         self.assertEqual(wire.commands, ["PING", "ARGBSTATE?", "LEDS", "ARGBSTATE?"])
         self.assertTrue(wire.closed)
         self.assertEqual(self.page_errors, [])
@@ -1839,34 +1886,31 @@ class LightBrowserSmoke(unittest.TestCase):
         self.assertEqual(self.posts, [])
         self.assertEqual(self.page_errors, [])
 
-    def test_chromium_row_color_and_effect_readback_through_loopback_server(self):
+    def test_chromium_row_power_readback_through_loopback_server(self):
         from pc_app.tests.test_light_transport import ControllerWire
 
         wire = ControllerWire()
         self.open_loopback(wire)
         self.page.get_by_role('button', name='Канали ARGB', exact=True).click()
         row = self.page.get_by_role('row').filter(has=self.page.get_by_role('rowheader', name='ARGB 01'))
-        color = row.locator('[data-color-readback]')
-        expect(color).to_have_text('ESP: #010203')
-        row.get_by_label('ARGB 01 · Новий колір').fill('#00E1FF')
-        row.get_by_label('ARGB 01 · Новий ефект').select_option('rainbow')
-        self.assertNotIn('LED 1 0 225 255', wire.commands)
-        self.assertNotIn('RAINBOW 1', wire.commands)
-        for name, kind, value in [('колір', 'rgb', '#00e1ff'), ('ефект', 'effect', 'rainbow')]:
+        power = row.get_by_role('button', name='ARGB 01 · Живлення виходу')
+        expect(row.locator('[data-output]')).to_contain_text('Статичний колір')
+        expect(power).to_have_text('Вимкнути')
+        self.assertNotIn('OFF 1', wire.commands)
+        for value, state, label in [(False, 'Вимкнено', 'Увімкнути'), (True, 'Статичний колір', 'Вимкнути')]:
             with self.page.expect_response('**/api/argb') as response:
-                row.get_by_role('button', name=f'Застосувати {name}').click()
+                power.click()
             request = response.value.request
             self.assertEqual(response.value.status, 200)
             self.assertEqual(request.headers['origin'], self.page.evaluate('location.origin'))
             self.assertTrue(request.headers['x-light-usb-session'])
-            self.assertEqual(request.post_data_json, dict(channel=1, kind=kind, value=value))
-        expect(color).to_have_text('ESP: #00E1FF')
-        expect(row.locator('[data-color-swatch]')).to_have_css('background-color', 'rgb(0, 225, 255)')
-        expect(row.locator('[data-output]')).to_contain_text('Веселка')
+            self.assertEqual(request.post_data_json, dict(channel=1, kind='power', value=value))
+            expect(row.locator('[data-output]')).to_contain_text(state)
+            expect(power).to_have_text(label)
         self.page.get_by_role('button', name='Датчики', exact=True).click()
         expect(self.page.get_by_text('42,5 °C', exact=True)).to_be_visible()
         self.assertEqual([command for command in wire.commands if command not in {'PING', 'ARGBSTATE?', 'VERSION?'}],
-                         ['STRIPCFG? 1', 'LED 1 0 225 255', 'RAINBOW 1'])
+                         ['STRIPCFG? 1', 'OFF 1', 'LED 1 1 2 3'])
         self.assertEqual(self.page_errors, [])
 
     def test_layout_save_through_loopback_server_and_intercepted_metadata(self):
@@ -1896,31 +1940,46 @@ class LightBrowserSmoke(unittest.TestCase):
     def test_lighting_effect_and_wifi_through_loopback_server_and_intercepted_serial(self):
         from pc_app.tests.test_light_lighting import LightingWire
 
-        wire = LightingWire()
+        class PercentLightingWire(LightingWire):
+            def write(self, payload):
+                if payload == b'FX SET 1 20 1 2 3 4 5 6 5 82 1\n':
+                    self.commands.append(payload.decode('ascii').strip())
+                    self.fx = 'MODE=20 R1=1,2,3 R2=4,5,6 SPEED=5 BRIGHT=82 DIR=1 BOOT=0 ACTIVE=1 GROUP=0'
+                    self.out.append(b'OK FX\n')
+                    return len(payload)
+                return super().write(payload)
+
+        wire = PercentLightingWire()
         self.open_loopback(wire)
         self.page.get_by_role('radio', name='Усі зони').check()
         self.page.get_by_role('button', name='Канали ARGB', exact=True).click()
-        rgb = self.page.get_by_label('ARGB 01 · Новий колір')
-        rgb.fill('#126678')
+        count = self.page.get_by_label('ARGB 01 · Кількість LED')
+        expect(count).to_have_value('30')
+        count.fill('45')
         self.page.get_by_role('button', name='ARGB 02 · Розширені ефекти').click()
         expect(self.page.get_by_label('Зона макета')).to_have_value('2')
         expect(self.page.get_by_role('radio', name='Ця зона')).to_be_checked()
         expect(self.page.get_by_label('Ефект', exact=True)).to_be_focused()
         self.page.get_by_role('button', name='Канали ARGB', exact=True).click()
-        expect(rgb).to_have_value('#126678')
+        expect(count).to_have_value('45')
         self.page.get_by_role('button', name='ARGB 01 · Розширені ефекти').click()
         expect(self.page.get_by_label('Зона макета')).to_have_value('1')
         self.assertFalse(any(cmd.startswith(('FX SET ', 'LED ', 'BRIGHT ')) for cmd in wire.commands))
         self.page.get_by_label("Ефект", exact=True).select_option("native:20")
-        for key, value in (("primary", "#010203"), ("secondary", "#040506"), ("speed", "5"), ("bright", "81")):
+        for key, value in (("primary", "#010203"), ("secondary", "#040506"), ("speed", "5")):
             self.page.locator(f"#case-native-{key}").fill(value)
+        self.page.locator('#case-native-bright').evaluate("""input => {
+          input.value = '32';
+          input.dispatchEvent(new Event('input', {bubbles: true}));
+        }""")
+        expect(self.page.locator('#case-native-bright')).to_have_attribute('aria-valuetext', '32%')
         self.page.locator("#case-native-direction").select_option("1")
         expect(self.page.locator("#settings-wifi-state")).to_contain_text("192.0.2.10")
         self.assertEqual([cmd for cmd in wire.commands if cmd.startswith("WIFI ")], ["WIFI CONFIG?"])
         self.assertNotIn("OTA?", wire.commands)
         self.page.get_by_role("button", name="Застосувати ефект", exact=True).click()
         expect(self.page.locator("#case-effect-note")).to_contain_text("Зчитано ESP32 · Collision")
-        self.assertIn("FX SET 1 20 1 2 3 4 5 6 5 81 1", wire.commands)
+        self.assertIn("FX SET 1 20 1 2 3 4 5 6 5 82 1", wire.commands)
         self.page.get_by_role("button", name="OpenRGB / мережа", exact=True).click(timeout=10000)
         expect(self.page.locator("#lighting-network-status")).to_contain_text("192.0.2.10")
         self.assertEqual([cmd for cmd in wire.commands if cmd.startswith("WIFI ")], ["WIFI CONFIG?"])
