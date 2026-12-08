@@ -59,6 +59,19 @@ class LightBrowserSmoke(unittest.TestCase):
         self.page.on("pageerror", lambda error: self.page_errors.append(str(error)))
         self.page.set_default_timeout(2500)
 
+    def test_isometric_case_has_reference_fan_blades_without_device_writes(self):
+        self.page.goto(ORIGIN)
+        self.page.get_by_label('Проєкція корпусу').select_option('iso')
+        drawing = self.page.locator('#case-drawing')
+        expect(drawing.locator('.map-fan-blade')).to_have_count(72)
+        self.assertEqual(drawing.locator('[data-case-channel="1"] .map-fan-blade').count(), 9)
+        for viewport in ({'width': 360, 'height': 780}, {'width': 1440, 'height': 900}):
+            self.page.set_viewport_size(viewport)
+            expect(drawing).to_be_visible()
+            self.assertTrue(self.page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
+        self.assertFalse(any(path not in ('/api/wifi/read', '/api/mqtt/read') for path, _ in self.posts))
+        self.assertEqual(self.page_errors, [])
+
     def route(self, route):
         request = route.request
         url = urlsplit(request.url)
@@ -295,7 +308,7 @@ class LightBrowserSmoke(unittest.TestCase):
     def test_disconnected_case_editor_recovers_browser_draft_without_device_writes(self):
         self.state.update(connected=False, port=None)
         self.page.goto(ORIGIN)
-        expect(self.page.get_by_role("heading", name="Vinga Elegant · mATX")).to_be_visible()
+        expect(self.page.get_by_role("heading", name="Корпус · 2.5D")).to_be_visible()
         self.page.get_by_text("Геометрія зони", exact=True).click()
         self.page.get_by_label("Кріплення", exact=True).select_option("front")
         expect(self.page.get_by_label("X, мм", exact=True)).to_be_disabled()
@@ -317,6 +330,7 @@ class LightBrowserSmoke(unittest.TestCase):
     def test_case_map_drag_keeps_mount_normal_and_group_order_is_local(self):
         self.page.set_viewport_size({"width": 1200, "height": 1000})
         self.page.goto(ORIGIN)
+        self.page.get_by_label('Проєкція корпусу').select_option('vinga')
         point = self.page.locator('[data-case-channel="1"] .map-pick').bounding_box()
         self.assertIsNotNone(point)
         x, y = point["x"] + point["width"] / 2, point["y"] + point["height"] / 2
@@ -489,7 +503,7 @@ class LightBrowserSmoke(unittest.TestCase):
         expect(self.page.get_by_text("Браузер:", exact=False)).to_be_visible()
         for section, note in (
             ("Прошивка", "Порт контролера: COM7"), ("MQTT / HA", "Не вдалося зчитати. Не підтримується."),
-            ("GPIO", "Ця прошивка не підтримує налаштування GPIO в Light."), ("Консоль", "Довільні команди недоступні в Light."),
+            ("GPIO", "Ця прошивка не підтримує налаштування GPIO в Light."), ("Консоль", "USB-команда ESP32"),
         ):
             self.page.get_by_role("button", name=section, exact=True).click()
             expect(self.page.locator('main').get_by_text(note, exact=True).filter(visible=True)).to_be_visible()
@@ -1120,6 +1134,7 @@ class LightBrowserSmoke(unittest.TestCase):
         from pc_app.light.transport import LightSerial
 
         self.serve_loopback(LightSerial(lambda: [], self.fail), lambda: ([], None))
+        self.page.get_by_label('Проєкція корпусу').select_option('vinga')
         drawing = self.page.locator('#case-drawing')
         expect(drawing).to_have_attribute('viewBox', '0 0 555 493')
         expect(drawing.locator('use[href="#vinga-chassis"]')).to_have_count(1)
@@ -1140,6 +1155,7 @@ class LightBrowserSmoke(unittest.TestCase):
         from pc_app.light.transport import LightSerial
 
         self.serve_loopback(LightSerial(lambda: [], self.fail), lambda: ([], None))
+        self.page.get_by_label('Проєкція корпусу').select_option('vinga')
         self.page.emulate_media(reduced_motion='reduce')
         drawing = self.page.locator('#case-drawing')
         marker_transforms = drawing.locator('[data-case-channel]').evaluate_all('(nodes) => nodes.map(n => n.getAttribute("transform"))')
@@ -1160,6 +1176,7 @@ class LightBrowserSmoke(unittest.TestCase):
 
         wire = ControllerWire()
         self.open_loopback(wire)
+        self.page.get_by_label('Проєкція корпусу').select_option('vinga')
         expect(self.page.locator('#case-effect-readback')).to_contain_text('30 LED · ESP32')
         expect(self.page.locator('[data-case-channel="1"] .map-preview circle')).to_have_count(30)
         self.page.locator('[data-case-channel="2"] .map-pick').click()
@@ -1663,7 +1680,8 @@ class LightBrowserSmoke(unittest.TestCase):
         expect(panel.get_by_role('row').nth(2).get_by_role('cell', name='0', exact=True)).to_be_visible()
         expect(panel.get_by_role('row').nth(3)).to_contain_text('Не призначено')
         expect(panel).to_contain_text('збережені зміни ще не застосовано')
-        self.assertEqual(panel.locator('input, textarea, select, form').count(), 0)
+        expect(panel.get_by_label('USB-команда ESP32')).to_be_visible()
+        expect(panel.get_by_role('button', name='Надіслати команду')).to_be_visible()
 
         self.page.get_by_role('button', name='Консоль', exact=True).click()
         commands = [cmd for cmd in wire.commands if cmd not in {'PING', 'ARGBSTATE?'}]

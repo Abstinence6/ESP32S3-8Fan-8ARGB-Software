@@ -366,6 +366,14 @@ class ReleasePoll:
         self.worker_deadline = 0.
         self.worker = None
 
+    def request_check(self):
+        """Schedule a fresh check without replacing or duplicating a worker."""
+        with self.lock:
+            if self.closed.is_set() or self.target is None or self.worker is not None:
+                return False
+            self.next_check = 0.
+            return True
+
     def poll(self, target):
         with self.lock:
             if target != self.target:

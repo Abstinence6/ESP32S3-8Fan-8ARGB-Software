@@ -1,7 +1,7 @@
 """Typed C6 Light network commands and sanitized USB configuration readback."""
 from ipaddress import IPv4Address
 import re
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 from .transport import RequestError, _wire_fields
 
@@ -160,22 +160,26 @@ class LanReceiver(TypedDict):
     enabled: bool
     active: bool
     ip: str | None
+    stored: NotRequired[bool]
 
 
 class RgbReceiver(TypedDict):
     enabled: bool
     listening: bool
+    stored: NotRequired[bool]
 
 
 class ReceiverReadback(TypedDict):
     supported: bool
     lan: LanReceiver
     rgb: RgbReceiver
+    persistent: NotRequired[bool]
 
 
-def receiver_readback(wire) -> ReceiverReadback:
+def receiver_readback(wire, *, persistent=False) -> ReceiverReadback:
     lan_line = wire._record('LAN?', 'LAN ')
     rgb_line = wire._record('RGBNET?', 'RGBNET ')
+    stored_line = wire._record('RXSTORE?', 'RXSTORE ') if persistent else None
     try:
         lan, rgb = _wire_fields(lan_line), _wire_fields(rgb_line)
         enabled, active = _bit(lan, 'ENABLED'), _bit(lan, 'ACTIVE')
@@ -185,7 +189,11 @@ def receiver_readback(wire) -> ReceiverReadback:
                 rgb['SACN'] != '5568' or rgb['DDP'] != '4048' or
                 (active and (not enabled or ip is None)) or (listening and not rgb_enabled)):
             raise ValueError('Invalid receiver state.')
-        return {'supported': True, 'lan': {'enabled': enabled, 'active': active, 'ip': ip},
-                'rgb': {'enabled': rgb_enabled, 'listening': listening}}
+        result: ReceiverReadback = {'supported': True, 'lan': {'enabled': enabled, 'active': active, 'ip': ip},
+                                    'rgb': {'enabled': rgb_enabled, 'listening': listening}}
+        if stored_line is not None:
+            stored = _wire_fields(stored_line)
+            result['lan']['stored'], result['rgb']['stored'] = _bit(stored, 'LAN'), _bit(stored, 'RGB')
+        return result
     except (KeyError, ValueError) as exc:
         raise OSError('Invalid receiver readback.') from exc

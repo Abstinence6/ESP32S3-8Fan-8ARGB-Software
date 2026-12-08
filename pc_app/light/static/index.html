@@ -182,7 +182,7 @@
           <button id="lan-disconnect" type="button" hidden>Відключити LAN</button>
           <p id="lan-status" role="status"></p>
           <div id="lan-usb-setup" hidden>
-            <p class="case-help">Підключіть Wi-Fi через USB. Дозволи на LAN і прямий DDP / E1.31 діють до перезапуску ESP32.</p>
+            <p class="case-help">Підключіть Wi-Fi через USB. Тривалість дозволу залежить від версії прошивки і показується під час увімкнення.</p>
             <p id="lan-receiver-readback" role="status"></p>
             <div class="case-actions">
               <button id="receiver-lan" type="button" disabled>Дозволити LAN</button>
@@ -613,7 +613,13 @@
           <button id="diagnostic-version" type="button" disabled>Зчитати версію (VERSION?)</button>
           <button id="diagnostic-led_counts" type="button" disabled>Зчитати кількість LED (LEDS)</button>
         </div>
-        <p class="case-help">Довільні команди недоступні в Light.</p>
+        <form id="console-command-form" class="case-form">
+          <label for="console-command">USB-команда ESP32</label>
+          <input id="console-command" type="text" maxlength="192" autocomplete="off" spellcheck="false" placeholder="Наприклад, VERSION?" required disabled>
+          <button id="console-send" type="submit" disabled>Надіслати команду</button>
+        </form>
+        <p class="case-help">Команди можуть змінювати налаштування або стан ПК. Перед кожним надсиланням потрібне підтвердження. Потрібна прошивка з підтримкою синхронізації консолі; команди не повторюються автоматично. Не вводьте секрети, якщо хтось бачить екран.</p>
+        <pre id="console-output" role="status" aria-live="polite"></pre>
         <p id="diagnostic-result" role="status"></p>
         <h3>Діагностика підсвітки</h3>
         <p class="case-help">Лише зчитування через USB. Налаштування і підсвітка не змінюються.</p>
@@ -646,7 +652,9 @@
         <p id="firmware-version" class="case-help" role="status"></p>
         <p>USB · лише застосунок ESP32-C6 Light для цього роз’єму. NVS і таблиця розділів не записуються. Повний BIN — лише для окремого відновлення.</p>
         <p id="firmware-release-state" class="case-help" role="status"></p>
+        <p id="firmware-check-feedback" role="status"></p>
         <div class="case-actions">
+          <button id="firmware-release-check" type="button">Перевірити оновлення прошивки</button>
           <button id="firmware-release-ota" type="button" disabled>Оновити через LAN (OTA)</button>
           <button id="firmware-release-usb" type="button" disabled>Оновити через USB</button>
         </div>
@@ -671,6 +679,8 @@
         <h3 id="settings-windows-title">Windows / ПК</h3>
         <p id="settings-browser"></p><p id="settings-origin"></p>
         <p id="windows-release-state" class="case-help" role="status"></p>
+        <p id="windows-check-feedback" role="status"></p>
+        <button id="windows-release-check" type="button">Перевірити оновлення програми</button>
         <fieldset id="pc-sensor-settings" class="case-form">
           <legend>Датчики ПК</legend>
           <label for="pc-sensor-interval">Інтервал опитування датчиків ПК</label>

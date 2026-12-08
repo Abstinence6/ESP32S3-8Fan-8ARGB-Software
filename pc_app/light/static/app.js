@@ -444,13 +444,15 @@ function renderReceivers() {
   if (!session) return;
   const data = receiverReadback;
   const state = (enabled) => enabled ? 'дозволено' : 'вимкнено';
+  const saved = (item) => data?.persistent ? ` · збережено: ${state(item.stored)}` : ' · лише до перезапуску';
   setText('lan-receiver-readback', data?.supported === false ? 'Ця прошивка не надає керування приймачами через Light.' :
-    data ? `TCP LAN: ${state(data.lan.enabled)}${data.lan.active ? ' · є клієнт' : ''} · IPv4: ${data.lan.ip ?? '—'}. ` +
-      `Прямий RGB: ${state(data.rgb.enabled)}${data.rgb.listening ? ' · слухає UDP' : ''}.` : readbackStatus('receivers'));
+    data ? `TCP LAN: ${state(data.lan.enabled)}${saved(data.lan)}${data.lan.active ? ' · є клієнт' : ''} · IPv4: ${data.lan.ip ?? '—'}. ` +
+      `Прямий RGB: ${state(data.rgb.enabled)}${saved(data.rgb)}${data.rgb.listening ? ' · слухає UDP' : ''}.` : readbackStatus('receivers'));
   for (const [name, label] of [['lan', 'LAN'], ['rgb', 'прямий RGB']]) {
     const button = byId(`receiver-${name}`);
-    button.disabled = busy || !data?.supported || (!data[name].enabled && !data.lan.ip);
-    setText(button.id, `${data?.[name]?.enabled ? 'Вимкнути' : 'Дозволити'} ${label}`);
+    const enabled = data?.[name]?.enabled || data?.[name]?.stored;
+    button.disabled = busy || !data?.supported || (!enabled && !data.lan.ip);
+    setText(button.id, `${enabled ? 'Вимкнути' : 'Дозволити'} ${label}`);
   }
 }
 
@@ -458,14 +460,17 @@ function validateReceivers(data) {
   requireReadback(data?.supported === false || data?.supported === true &&
     typeof data.lan?.enabled === 'boolean' && typeof data.lan?.active === 'boolean' &&
     (data.lan.ip === null || nonempty(data.lan.ip)) && typeof data.rgb?.enabled === 'boolean' &&
-    typeof data.rgb?.listening === 'boolean', 'Некоректний стан мережевих приймачів.');
+    typeof data.rgb?.listening === 'boolean' && (!data.persistent ||
+      typeof data.lan?.stored === 'boolean' && typeof data.rgb?.stored === 'boolean'), 'Некоректний стан мережевих приймачів.');
 }
 
 for (const receiver of ['lan', 'rgb']) byId(`receiver-${receiver}`).addEventListener('click', () => {
   const session = usbSession();
   if (!session || busy || !receiverReadback?.supported) return;
-  const enabled = !receiverReadback[receiver].enabled;
-  if (!window.confirm(enabled ? 'Дозволити приймач без автентифікації до перезапуску ESP32? Лише для довіреної локальної мережі.' :
+  const enabled = !(receiverReadback[receiver].enabled || receiverReadback[receiver].stored);
+  if (!window.confirm(enabled ? (receiverReadback.persistent ?
+    'Дозволити приймач без автентифікації постійно, зокрема після перезапуску ESP32? Лише для довіреної локальної мережі.' :
+    'Дозволити приймач без автентифікації до перезапуску ESP32? Для постійного дозволу потрібна нова прошивка. Лише для довіреної локальної мережі.') :
     'Вимкнути приймач ESP32 та завершити його активні з’єднання?')) return;
   receiverReadback = null;
   readbacks.delete('receivers');
@@ -536,7 +541,9 @@ const caseGrid = 10;
 const snapToCaseGrid = (value) => Math.round(value / caseGrid) * caseGrid;
 const defaultEffectXY = [[400, 40], [275, 40], [514, 165], [514, 290], [514, 415], [150, 40], [41, 185], [278, 453]];
 let caseChannel = 1;
-let caseView = 'vinga';
+// Match the main application's 2.5D overview on first open. The v38 Vinga
+// illustration remains available explicitly and existing geometry is untouched.
+let caseView = 'iso';
 let casePart = 'argb';
 let caseAppearance = 'atx';
 let caseSnap = true;
@@ -696,19 +703,58 @@ function drawChassis(map, point) {
     const [x, y] = point(lo.map((n, i) => (n + hi[i]) / 2));
     map.append(svgNode('text', {x, y, class: 'map-part-label'}, label));
   }
+  // Structural shell follows case_artwork.build_artwork from the main app.
+  // These parts are illustrative, not measured clearances or editable pins.
+  part([8, w - 5, 8], [d - 8, w - 2, h - 8], '#263544');
+  part([8, 8, 2], [d - 8, w - 8, 8], '#283848');
+  const rail = (lo, hi) => part(lo, hi, '#465568');
+  const r = 7;
+  for (const x of [0, d - r]) for (const y of [0, w - r]) rail([x, y, 0], [x + r, y + r, h]);
+  for (const z of [0, h - r]) {
+    for (const y of [0, w - r]) rail([0, y, z], [d, y + r, z + r]);
+    for (const x of [0, d - r]) rail([x, 0, z], [x + r, w, z + r]);
+  }
+  for (const x of [2, d - 5]) for (const y of [10, w - 20])
+    part([x, y, 10], [x + 3, y + 10, h - 10], '#596a7e');
+  for (const y of [20, w - 26]) part([12, y, h - 10], [d - 12, y + 6, h - 7], '#4d6072');
+  for (let x = 16; x < d - 16; x += 16) part([x, 12, h - 10], [x + 3, w - 12, h - 7], '#4d6072');
   if (d >= 264 && h >= 294) {
-    const z = Math.max(30, h - 286);
-    const y = w - 6;
-    part([15, y, z], [259, w - 4, z + 244], '#202a32', 'mATX');
-    part([75, y - 11, z + 150], [125, y, z + 200], '#283647');
-    part([82, y - 15, z + 157], [118, y - 9, z + 193], '#354457', 'CPU');
-    for (const x of [145, 157, 169, 181]) part([x, y - 15, z + 102], [x + 6, y, z + 232], '#586c82');
-    for (const mz of [z + 35, z + 60]) part([42, y - 5, mz], [139, y, mz + 5], '#10232c');
-    part([19, 26, z + 75], [Math.min(320, d - 18), y, z + 122], '#303b49', 'GPU');
-    for (let x = 30; x < Math.min(310, d - 28); x += 12) part([x, 24, z + 79], [x + 2, 27, z + 118], '#445366');
+    // Same illustrative mATX components and coordinates as the desktop
+    // case_artwork model. Physical channel geometry remains independent.
+    const by = w - 8, dz = Math.max(30, h - 286) - 30;
+    const board = (lo, hi, color, label) => part(
+      [lo[0], lo[1], lo[2] + dz], [hi[0], hi[1], hi[2] + dz], color, label);
+    board([15, by, 30], [259, by + 2, 274], '#264b43', 'mATX');
+    board([18, by - 27, 164], [38, by, 263], '#8194a4');
+    for (let z = 171; z < 257; z += 17) board([17, by - 25, z], [20, by - 8, z + 10], '#18232e');
+    const cx = 100, cz = Math.max(30, h - 286) + 175;
+    part([cx - 25, by - 5, cz - 25], [cx + 25, by, cz + 25], '#8194a4');
+    part([cx - 18, by - 8, cz - 18], [cx + 18, by - 5, cz + 18], '#bec9d1', 'CPU');
+    board([48, by - 18, 241], [126, by, 261], '#637588');
+    board([43, by - 16, 180], [60, by, 235], '#637588');
+    board([191, by - 13, 57], [237, by, 91], '#637588');
+    for (const x of [145, 157, 169, 181]) board([x, by - 4, 128], [x + 7, by, 261], '#151f29');
+    for (const x of [145, 169]) {
+      board([x + 1, by - 30, 132], [x + 6, by - 4, 257], '#435e76');
+      board([x + 1, by - 31, 135], [x + 6, by - 29, 254], '#8194a4');
+    }
+    board([241, by - 13, 131], [253, by, 200], '#18232e');
+    for (const [z, length] of [[120, 172], [78, 82], [50, 82]])
+      board([44, by - 6, z], [44 + length, by, z + 5], '#151f29');
+    board([106, by - 6, 153], [187, by, 173], '#394c60');
     if (d >= 380 && w >= 170 && h >= 300) {
-      part([d - 100, 20, h - 158], [d - 14, 170, h - 18], '#222c38', 'PSU');
-      for (let pz = h - 147; pz < h - 24; pz += 12) part([d - 102, 25, pz], [d - 99, 164, pz + 3], '#63788d');
+      const py = Math.floor((w - 150) / 2), px = d - 100, pz = h - 158;
+      part([px, py, pz], [px + 86, py + 150, pz + 140], '#334152', 'PSU');
+      for (let z = pz + 10; z < h - 25; z += 11) part([px - 1, py + 10, z], [px + 1, py + 140, z + 4], '#4d6072');
+      part([d - 36, py + 10, h - 34], [d - 20, py + 34, h - 20], '#18232e');
+    }
+    const gpuEnd = Math.min(d - 18, 320), gpuY = Math.max(12, by - 126);
+    if (gpuEnd > 150) {
+      board([15, gpuY, 88], [21, by, 148], '#8194a4');
+      board([21, gpuY, 95], [gpuEnd, by - 3, 143], '#354252', 'GPU');
+      board([24, gpuY - 1, 140], [gpuEnd - 3, by - 3, 144], '#526578');
+      for (let x = 31; x < gpuEnd - 8; x += 13)
+        board([x, gpuY - 2, 100], [x + 3, gpuY + 3, 137], '#637588');
     }
   }
   for (let i = 0; i < 8; i++) for (const b of [1, 2, 4]) {
@@ -737,6 +783,29 @@ function drawCaseObject(map, point, index, part) {
       return shapePoint([Math.sin(a) * radius, Math.cos(a) * radius, 0]);
     });
     g.append(poly(ring, {class: xy ? 'map-object map-ring' : 'map-ring'}));
+  }
+  if (!strip && !xy) {
+    // Match the nine-blade physical fan illustration from the main 2.5D view.
+    // The direction and basis are in the shared physical XYZ frame; this is
+    // decorative only and never changes the device or the geometry model.
+    const eye = {side: [0, -1, 0], front: [1, 0, 0], top: [0, 0, 1], iso: [1, -1, 1]}[caseView];
+    const facing = dot(basis[2], eye);
+    if (Math.abs(facing) > 1e-6) {
+      const size = 2 * half[0], face = Math.sign(facing) * half[2];
+      const at = (r, a) => shapePoint([size * r * Math.sin(a), size * r * Math.cos(a), face]);
+      const ring = (r, n) => Array.from({length: n}, (_, j) => at(r, j * tau / n));
+      g.append(poly(ring(.465, 48), {fill: '#16212c', stroke: '#788b9e', 'stroke-width': .8}));
+      g.append(poly(ring(.345, 48), {fill: '#0e1620', stroke: '#53677d', 'stroke-width': .6}));
+      const shape = [[.105, 0], [.19, -.06], [.29, -.16], [.335, -.13],
+        [.332, .20], [.29, .33], [.21, .34], [.12, .20]];
+      for (let blade = 0; blade < 9; blade++) {
+        const a = blade * tau / 9;
+        g.append(poly(shape.map(([r, delta]) => at(r, a + delta)),
+          {class: 'map-fan-blade', fill: '#8093a8', stroke: '#334456', 'stroke-width': .55}));
+      }
+      g.append(poly(ring(.115, 24), {fill: '#344658', stroke: '#6c8298', 'stroke-width': .8}));
+      g.append(poly(ring(.072, 20), {fill: '#5f7389'}));
+    }
   }
   if (!fanOnly) {
     const theta = draft.positions[index][2] * tau / 360;
@@ -2611,6 +2680,7 @@ function renderReleases() {
     windowsReleaseFeedback = 'Новий запуск не підтверджено. Перевірте повідомлення помічника та резервну копію.';
   }
   const windowsRestartPending = windowsRestartUntil > 0;
+  byId('windows-release-check').disabled = busy || !windows || windows.state === 'unsupported' || windows.state === 'checking' || restarting || windowsRestartPending;
   const windowsNote = windows?.error || windowsReleaseFeedback || (restarting || windowsRestartPending
     ? 'Перевіряємо EXE та перезапускаємо Light…' : candidate
       ? `FanARGB Light ${windows.version} перевірено й завантажено. Встановлення потребує підтвердження.`
@@ -2624,6 +2694,7 @@ function renderReleases() {
   byId('windows-update-install').disabled = !candidate || busy || restarting || windowsRestartPending || !!snapshot?.firmware?.active;
 
   const firmware = snapshot?.updates?.firmware;
+  byId('firmware-release-check').disabled = busy || !usbSession() || !firmware || ['checking', 'waiting', 'unsupported'].includes(firmware.state) || restarting || windowsRestartPending;
   const ready = controllerAddressKnown() && !snapshot?.firmware?.active && firmware?.state === 'ready';
   setText('firmware-release-state', ready ? `Випуск ${firmware.version} перевірено й завантажено.${firmware.ota_ready ? '' : ' LAN недоступна; використайте USB.'}` :
     ({waiting: 'Підключіть Waveshare ESP32-C6-Zero через USB для автоматичної перевірки.',
@@ -2636,6 +2707,23 @@ function renderReleases() {
 }
 
 function bindReleases() {
+  for (const component of ['windows', 'firmware']) {
+    byId(`${component}-release-check`).addEventListener('click', async () => {
+      if (busy) return;
+      busy = true;
+      renderReleases();
+      try {
+        await request('/api/releases/check', {component});
+        setText(`${component}-check-feedback`, 'Перевірку запущено. Результат з’явиться вище.');
+        await readState();
+      } catch (error) {
+        setText(`${component}-check-feedback`, messageFor(error));
+      } finally {
+        busy = false;
+        renderReleases();
+      }
+    });
+  }
   byId('windows-update-install').addEventListener('click', () => {
     const offer = snapshot?.updates?.windows;
     if (busy || offer?.state !== 'ready' ||
@@ -3077,6 +3165,8 @@ function renderDiagnosticConsole() {
   const session = usbSession();
   const disabled = busy || !canReadDiagnostic();
   for (const operation of diagnosticOperations) byId(`diagnostic-${operation}`).disabled = disabled;
+  byId('console-command').disabled = disabled;
+  byId('console-send').disabled = disabled;
   setText('diagnostic-result', session && diagnosticResult?.session === session ? diagnosticResult.text : '');
   const entries = Array.isArray(snapshot?.journal) ? snapshot.journal : [];
   const key = JSON.stringify(entries);
@@ -3209,6 +3299,29 @@ function bindGpio() {
 }
 
 function bindSettings() {
+  byId('console-command-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (busy || !canReadDiagnostic()) return;
+    const input = byId('console-command');
+    const command = input.value;
+    if (!command || !window.confirm('Надіслати цю команду контролеру? Вона може змінити налаштування або стан ПК.')) return;
+    input.value = '';
+    const session = usbSession();
+    busy = true;
+    renderDiagnosticConsole();
+    setText('console-output', 'Очікуємо відповідь…');
+    try {
+      const data = await request('/api/diagnostics/command', {command, confirm: true});
+      if (usbSession() !== session) throw new Error('USB-сесію змінено; результат не підтверджено.');
+      if (!Array.isArray(data?.lines) || !data.lines.every((line) => typeof line === 'string')) throw new Error('Некоректна відповідь консолі.');
+      setText('console-output', data.lines.length ? data.lines.join('\n') : 'Контролер не надіслав текстової відповіді.');
+    } catch (error) {
+      setText('console-output', `${messageFor(error)} Команду не повторено автоматично.`);
+    } finally {
+      busy = false;
+      renderDiagnosticConsole();
+    }
+  });
   for (const operation of diagnosticOperations) {
     byId(`diagnostic-${operation}`).addEventListener('click', () => {
       if (busy || !canReadDiagnostic()) return;

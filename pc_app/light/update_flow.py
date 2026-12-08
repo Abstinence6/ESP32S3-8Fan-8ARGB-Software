@@ -131,6 +131,14 @@ class Updates:
                                  restart=self.restart, error=self.restart_error),
                     firmware=dict(firmware_status, ota_ready=self.ota_ready))
 
+    def check_now(self, component):
+        if component not in ('windows', 'firmware') or self.restart_busy():
+            raise RequestError('Select Windows or firmware when no restart is active.', 409)
+        poll = self.windows if component == 'windows' else self.firmware
+        if poll is None or not poll.request_check():
+            raise RequestError('Release check unavailable or already running; connect a compatible controller for firmware.', 409)
+        poll.poll(poll.target)
+
     def inspect(self, controller, method):
         self.offer = None
         if method not in ('usb', 'ota') or self.restart_busy():

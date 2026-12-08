@@ -51,6 +51,7 @@ POST_FIELDS = {
     "/api/pc-sensors/interval": {"interval_ms"},
     "/api/pc-sensors/retry": set(),
     "/api/diagnostics/console": {"operation"},
+    "/api/diagnostics/command": {"command", "confirm"},
     "/api/pc-power": {"action", "confirm"},
     "/api/argb": {"channel", "kind", "value"},
     "/api/argb/profiles": {"action", "value"},
@@ -65,6 +66,7 @@ POST_FIELDS = {
     "/api/firmware/version": set(),
     "/api/firmware/inspect": set(),
     "/api/releases/windows": {"version", "digest"},
+    "/api/releases/check": {"component"},
     "/api/releases/firmware/inspect": {"method"},
     "/api/releases/firmware/apply": {"token"},
     "/api/wifi/read": set(),
@@ -488,6 +490,18 @@ class LightHandler(BaseHTTPRequestHandler):
                 result = self.light.controller.diagnostic_console(self._read_body()['operation'], sessions[0])
                 self._json(200, result)
                 return
+            if self.path == '/api/diagnostics/command':
+                session = self._check_usb_session(required=True)
+                body = self._read_body()
+                if body['confirm'] is not True:
+                    raise RequestError('Confirm the USB command.')
+                self.light.controller.validate_console_command(body['command'])
+                self.light.controller.require_console_capability(session)
+                self.light.lighting_inputs.reset()
+                self.light.stop_rgb()
+                result = self.light.controller.raw_console(body['command'], session)
+                self._json(200, result)
+                return
             if self.path == '/api/pc-power':
                 session = self._check_usb_session(required=True)
                 body = self._read_body()
@@ -542,6 +556,10 @@ class LightHandler(BaseHTTPRequestHandler):
             elif self.path.startswith('/api/releases/'):
                 if updates is None:
                     raise RequestError('Release checks are unavailable.', 503)
+                if self.path == '/api/releases/check':
+                    updates.check_now(body['component'])
+                    self._json(202, {'ok': True})
+                    return
                 if self.path == '/api/releases/firmware/inspect':
                     self._json(200, updates.inspect(self.light.controller, body['method']))
                     return

@@ -15,6 +15,26 @@ from pc_app.serial_owner import SerialPortUnownedError
 @unittest.skipUnless(os.name == 'posix' and os.environ.get('LIGHT_C6_FIRMWARE_ROOT'),
                      'set LIGHT_C6_FIRMWARE_ROOT for native C6 PTY coverage')
 class C6PtyTest(unittest.TestCase):
+    def test_raw_console_against_production_c6_firmware_over_pty(self):
+        from serial import Serial
+        sent = []
+        class ObservedSerial(Serial):
+            def write(self, data):
+                sent.append(data)
+                return super().write(data)
+        with self.controller(ObservedSerial, '--finite-cdc') as (controller, port):
+            controller.connect(port)
+            session = controller.state()['session']
+            sent.clear()
+            result = controller.raw_console('LEDS', session)
+            self.assertTrue(any(row.startswith('LEDCOUNTS ') for row in result['lines']), result)
+            self.assertEqual(sum(item == b'LEDS\n' for item in sent), 1)
+            self.assertEqual(sum(item.startswith(b'CONSOLE_SYNC ') for item in sent), 1)
+            self.assertTrue(controller.state()['connected'])
+            result = controller.raw_console('COMMAND_NOT_VALID', session)
+            self.assertTrue(any(row.startswith('ERR ') for row in result['lines']), result)
+            self.assertTrue(controller.state()['connected'])
+
     def test_host_sdk_and_studio_pixels_reach_production_c6_console(self):
         import http.client
         import json

@@ -25,6 +25,7 @@ class NetworkWire(ControllerWire):
     mqtt_connected = False
     ignore_mqtt_auth = False
     lan_enabled = rgb_enabled = ignore_receiver_write = False
+    lan_stored = rgb_stored = ignore_receiver_persist = False
 
     def write(self, payload):
         command = payload.decode('ascii').rstrip('\n')
@@ -32,16 +33,26 @@ class NetworkWire(ControllerWire):
             reply = self.version
         elif command == 'OTA?':
             reply = self.ota
-        elif command == 'LAN?' or command in ('LAN ON', 'LAN OFF'):
+        elif command == 'TESTCONSOLE':
+            reply = 'CONSOLE_RESULT <safe text>'
+        elif command.startswith('CONSOLE_SYNC '):
+            reply = command
+        elif command == 'RXSTORE?':
+            reply = f'RXSTORE LAN={int(self.lan_stored)} RGB={int(self.rgb_stored)}'
+        elif command == 'LAN?' or command in ('LAN ON', 'LAN OFF', 'LAN PERSIST ON', 'LAN PERSIST OFF'):
             if command != 'LAN?' and not self.ignore_receiver_write:
                 self.lan_enabled = command.endswith('ON')
+                if ' PERSIST ' in command and not self.ignore_receiver_persist:
+                    self.lan_stored = self.lan_enabled
             reply = (f'LAN READY=1 ENABLED={int(self.lan_enabled)} AUTH=0 API=2 ACTIVE=0 '
                      'IP=192.168.1.42 PORT=8766 INTERNAL=not-for-readback')
         elif command == 'RGBNET?':
             reply = f'RGBNET ENABLED={int(self.rgb_enabled)} LISTENING=0 SACN=5568 DDP=4048'
-        elif command in ('RGBNET ON', 'RGBNET OFF'):
+        elif command in ('RGBNET ON', 'RGBNET OFF', 'RGBNET PERSIST ON', 'RGBNET PERSIST OFF'):
             if not self.ignore_receiver_write:
                 self.rgb_enabled = command.endswith('ON')
+                if ' PERSIST ' in command and not self.ignore_receiver_persist:
+                    self.rgb_stored = self.rgb_enabled
             reply = 'OK RGBNET'
         elif command == 'WIFI CONFIG?':
             reply = (f'WIFI_CONFIG ENABLED={int(self.ssid_hex != "-")} CONNECTED=0 SSID_HEX={self.ssid_hex} '
@@ -117,7 +128,7 @@ class NetworkTest(unittest.TestCase):
         self.assertEqual(self.wire.commands, [])
         status, actual = self.post('receivers/read', session=session)
         self.assertEqual(status, 200)
-        self.assertEqual(actual, dict(supported=True, lan=dict(enabled=False, active=False, ip='192.168.1.42'),
+        self.assertEqual(actual, dict(supported=True, persistent=False, lan=dict(enabled=False, active=False, ip='192.168.1.42'),
                                       rgb=dict(enabled=False, listening=False)))
         self.assertEqual(self.wire.commands, ['VERSION?', 'LAN?', 'RGBNET?'])
         status, actual = self.post('receivers/set', payload, session=session)
@@ -129,6 +140,114 @@ class NetworkTest(unittest.TestCase):
         self.assertEqual(self.post('receivers/set', {**payload, 'receiver': 'rgb'}, session=session)[0], 409)
         self.assertEqual(self.wire.commands[-4:], ['VERSION?', 'RGBNET ON', 'LAN?', 'RGBNET?'])
         self.assertFalse(self.wire.rgb_enabled)
+
+    def test_persistent_receiver_capability_is_reported(self):
+        self.wire.version += ' NET_RX=1 NET_RX_PERSIST=1'
+        session = self.controller.state()['session']
+        status, result = self.post('receivers/read', session=session)
+        self.assertEqual(status, 200)
+        self.assertIs(result['persistent'], True)
+        self.assertIs(result['lan']['stored'], False)
+        status, result = self.post('receivers/set', {'receiver':'lan', 'enabled':True, 'confirm':True}, session=session)
+        self.assertEqual(status, 200)
+        self.assertTrue(result['lan']['enabled'])
+        self.assertTrue(result['lan']['stored'])
+        self.assertEqual(self.wire.commands[-5:], ['VERSION?', 'LAN PERSIST ON', 'LAN?', 'RGBNET?', 'RXSTORE?'])
+
+    def test_saved_receiver_can_be_disabled_even_when_not_currently_enabled(self):
+        try:
+            from playwright.sync_api import expect, sync_playwright  # pyright: ignore[reportMissingImports]
+        except ImportError:
+            self.skipTest('Playwright is required')
+        self.wire.version += ' NET_RX=1 NET_RX_PERSIST=1'
+        self.wire.lan_enabled, self.wire.lan_stored = False, True
+        with sync_playwright() as playwright:
+            with closing(playwright.chromium.launch()) as browser:
+                page = browser.new_page(viewport={'width': 1000, 'height': 800})
+                page.on('dialog', lambda dialog: dialog.accept())
+                page.goto(self.server.origin)
+                page.locator('#lan-settings summary').click()
+                expect(page.locator('#lan-receiver-readback')).to_contain_text('збережено: дозволено')
+                expect(page.locator('#receiver-lan')).to_have_text('Вимкнути LAN')
+                page.locator('#receiver-lan').click()
+                expect(page.locator('#receiver-lan')).to_have_text('Дозволити LAN')
+                self.assertEqual(self.wire.commands.count('LAN PERSIST OFF'), 1)
+                self.assertFalse(self.wire.lan_stored)
+
+    def test_receiver_persistent_readback_mismatch_is_not_success(self):
+        self.wire.version += ' NET_RX=1 NET_RX_PERSIST=1'
+        self.wire.ignore_receiver_persist = True
+        session = self.controller.state()['session']
+        status, result = self.post('receivers/set', {'receiver':'lan', 'enabled':True, 'confirm':True}, session=session)
+        self.assertEqual(status, 409)
+        self.assertIn('stored', result['error'])
+        self.assertTrue(self.wire.lan_enabled)
+        self.assertFalse(self.wire.lan_stored)
+
+    def test_update_check_buttons_trigger_independent_rechecks(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from pc_app.light.update_flow import Updates
+        try:
+            from playwright.sync_api import expect, sync_playwright  # pyright: ignore[reportMissingImports]
+        except ImportError:
+            self.skipTest('Playwright is required')
+        calls = []
+        def fetch(url, limit, deadline):
+            calls.append(url)
+            return b'[]'
+        with TemporaryDirectory() as tmp:
+            updates = Updates(cache=Path(tmp), current=lambda: '1.0.1', fetch=fetch)
+            updates.observe = lambda controller: None
+            updates.windows.poll(('1.0.1',))
+            poll = updates.channels['native_usb']
+            poll.poll(('1', 'ff' * 8, 'aa' * 32, ''))
+            updates.firmware = poll
+            for item in (updates.windows, poll):
+                worker = item.worker
+                if worker is not None: worker.join(timeout=5)
+            self.server.updates = updates
+            with sync_playwright() as playwright:
+                with closing(playwright.chromium.launch()) as browser:
+                    page = browser.new_page()
+                    page.goto(self.server.origin)
+                    page.get_by_role('button', name='Контролер', exact=True).click()
+                    for section, component in [('Windows', 'windows'), ('Прошивка', 'firmware')]:
+                        page.get_by_role('button', name=section, exact=True).click()
+                        button = page.locator(f'#{component}-release-check')
+                        expect(button).to_be_enabled()
+                        before = len(calls)
+                        with page.expect_response(lambda response: '/api/releases/check' in response.url and response.status == 202):
+                            button.click()
+                        expect(page.locator(f'#{component}-check-feedback')).to_contain_text('Перевірку запущено')
+                        item = updates.windows if component == 'windows' else poll
+                        worker = item.worker
+                        if worker is not None: worker.join(timeout=5)
+                        self.assertGreater(len(calls), before)
+                    self.assertEqual(updates.restart, 'idle')
+
+    def test_console_browser_submits_one_command_after_confirmation(self):
+        try:
+            from playwright.sync_api import expect, sync_playwright  # pyright: ignore[reportMissingImports]
+        except ImportError:
+            self.skipTest('Playwright is required')
+        self.wire.version += ' CONSOLE_SYNC=1'
+        with sync_playwright() as playwright:
+            with closing(playwright.chromium.launch()) as browser:
+                page = browser.new_page(viewport={'width': 1200, 'height': 800})
+                page.set_default_timeout(5000)
+                page.on('dialog', lambda dialog: dialog.accept())
+                page.goto(self.server.origin)
+                page.get_by_role('button', name='Контролер', exact=True).click()
+                page.get_by_role('button', name='Консоль', exact=True).click()
+                box = page.locator('#console-command')
+                expect(box).to_be_enabled()
+                box.fill('TESTCONSOLE')
+                page.locator('#console-send').click()
+                expect(page.locator('#console-output')).to_have_text('CONSOLE_RESULT <safe text>')
+                expect(box).to_have_value('')
+                self.assertEqual(self.wire.commands.count('TESTCONSOLE'), 1)
+                self.assertEqual(page.locator('#console-output').locator('safe').count(), 0)
 
     def test_firmware_version_distinguishes_console_version_and_release_even_without_update_identity(self):
         status, result = self.post('firmware/version')

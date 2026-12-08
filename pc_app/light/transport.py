@@ -401,18 +401,23 @@ class LightSerial:
                         raise RequestError('Firmware does not advertise USB receiver setup.', 409)
                     return {'supported': False}
                 if plan is not None:
-                    receiver, _, command = plan
+                    receiver, enabled, command = plan
+                    if caps.get('NET_RX_PERSIST') == '1':
+                        command = f"{'LAN' if receiver == 'lan' else 'RGBNET'} PERSIST {'ON' if enabled else 'OFF'}"
                     if receiver == 'lan':
                         self._record(command, 'LAN ')
                     else:
                         self._write(command)
                         self._expect('OK RGBNET', 'direct RGB receiver setup')
-                result = receiver_readback(self)
+                result = receiver_readback(self, persistent=caps.get('NET_RX_PERSIST') == '1')
+                result['persistent'] = caps.get('NET_RX_PERSIST') == '1'
                 if plan is not None:
                     receiver, enabled, _ = plan
                     reported = result['lan']['enabled'] if receiver == 'lan' else result['rgb']['enabled']
                     if reported != enabled:
                         raise RequestError('Controller did not confirm the receiver setting.', 409)
+                    if result['persistent'] and result[receiver].get('stored') != enabled:
+                        raise RequestError('Controller did not confirm the stored receiver permission.', 409)
                 return result
             except DeviceRejected as exc:
                 raise RequestError('Controller refused receiver setup. Check Wi-Fi and maintenance state.', 409) from exc
@@ -897,6 +902,60 @@ class LightSerial:
             except OSError as exc:
                 # Do not reuse an uncertain reply boundary or expose serial-driver details.
                 raise self._lost(OSError("USB lighting diagnostics readback failed; reconnect and read again.")) from exc
+
+    def raw_console(self, command, session):
+        """One manually confirmed command; unique marker fences the USB reply."""
+        self.validate_console_command(command)
+        with self._lock:
+            self._require_session_locked(session)
+            try:
+                caps = self._version()
+                if caps.get('TARGET') != 'ESP32C6_LIGHT' or caps.get('CONSOLE_SYNC') != '1':
+                    raise RequestError('This controller needs firmware with USB console synchronization.', 409)
+                marker = token_hex(8)
+                self._write(command)
+                self._write('CONSOLE_SYNC ' + marker)
+                deadline = time.monotonic() + max(self._timeout, 2.0)
+                pending = bytearray()
+                result = []
+                total = 0
+                while time.monotonic() < deadline:
+                    chunk = self._serial.read_until(size=1024 - len(pending))
+                    if not chunk:
+                        continue
+                    pending.extend(chunk)
+                    total += len(chunk)
+                    if len(pending) >= 1024 or total > 16384:
+                        raise OSError('Console response exceeded the safety limit.')
+                    if not chunk.endswith(b'\n'):
+                        continue
+                    line = pending.rstrip(b'\r\n').decode('ascii')
+                    pending.clear()
+                    if line == 'CONSOLE_SYNC ' + marker:
+                        return {'lines': result}
+                    result.append(line)
+                raise OSError('Console response did not reach its synchronization marker.')
+            except (OSError, UnicodeError) as exc:
+                # A command may already have taken effect. Never replay it or
+                # use this ambiguous stream for a subsequent operation.
+                raise self._lost(OSError('Console response incomplete; reconnect and do not retry automatically.')) from exc
+
+    @staticmethod
+    def validate_console_command(command):
+        if (not isinstance(command, str) or not 1 <= len(command) <= 192
+                or not command.isascii() or any(ord(c) < 32 or ord(c) > 126 for c in command)
+                or not command.strip() or command != command.strip()):
+            raise RequestError('Command must be one printable ASCII line (1–192 bytes).')
+
+    def require_console_capability(self, session):
+        with self._lock:
+            self._require_session_locked(session)
+            try:
+                caps = self._version()
+                if caps.get('TARGET') != 'ESP32C6_LIGHT' or caps.get('CONSOLE_SYNC') != '1':
+                    raise RequestError('This controller needs firmware with USB console synchronization.', 409)
+            except OSError as exc:
+                raise self._lost(OSError('Console capability read failed; reconnect.')) from exc
 
     def diagnostic_console(self, operation, session):
         if operation not in ('version', 'led_counts'):
