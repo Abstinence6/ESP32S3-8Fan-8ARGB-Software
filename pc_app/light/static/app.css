@@ -327,8 +327,7 @@ dialog::backdrop { background: #0009; }
 .profile-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; }
 #argb-profile-form > .profile-actions { margin-top: 12px; }
 #argb-profile-form .primary { border-color: var(--accent); }
-@media (max-width: 1150px) { .case-workspace { grid-template-columns: minmax(0, 1fr) minmax(290px, .95fr); } }
-@media (max-width: 980px) { .case-workspace { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 1150px) { .case-workspace { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 800px) {
   .workspace-title { font-size: 24px; margin-bottom: 12px; }
   .workspace-tabs button { padding-inline: 8px; }

@@ -191,7 +191,7 @@ class LightBrowserSmoke(unittest.TestCase):
         self.page.goto(ORIGIN)
         nav = self.page.get_by_role('navigation', name='Робоча область підсвітки', exact=True)
         expect(nav.get_by_role('button')).to_have_text(['Керування', 'OpenRGB / мережа', 'Канали ARGB'])
-        for width in (320, 390, 833, 1280, 1440):
+        for width in (320, 390, 833, 1000, 1280, 1440):
             with self.subTest(width=width):
                 self.page.set_viewport_size({'width': width, 'height': 900})
                 for tab in nav.get_by_role('button').all():
@@ -207,6 +207,9 @@ class LightBrowserSmoke(unittest.TestCase):
                     else:
                         self.assertLessEqual(nav_box['y'] + nav_box['height'], panel_box['y'])
                     self.assertTrue(self.page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
+                    if panel.get_attribute('id') == 'lighting-control':
+                        drawing = self.page.locator('#case-drawing').bounding_box()
+                        self.assertGreaterEqual(drawing['width'], min(280, panel_box['width'] - 48))
         self.assertEqual(self.posts, [])
         self.assertEqual(self.page_errors, [])
 
