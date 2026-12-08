@@ -1,0 +1,33 @@
+name: FanARGB Light publish approved releases
+
+on:
+  push:
+    branches: [light]
+    paths:
+      - '.github/workflows/light-publish-validated.yml'
+      - '.github/light-release-publication.json'
+      - 'scripts/publish_validated_light_release.py'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: light-approved-release-publication
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'Abstinence6/ESP32S3-8Fan-8ARGB-Software' && github.ref == 'refs/heads/light'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify approved build artifacts and publish releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/publish_validated_light_release.py .github/light-release-publication.json
