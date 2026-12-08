@@ -211,7 +211,7 @@ class NetworkTest(unittest.TestCase):
                 with closing(playwright.chromium.launch()) as browser:
                     page = browser.new_page()
                     page.goto(self.server.origin)
-                    page.get_by_role('button', name='Контролер', exact=True).click()
+                    page.get_by_role('button', name='Налаштування', exact=True).click()
                     for section, component in [('Windows', 'windows'), ('Прошивка', 'firmware')]:
                         page.get_by_role('button', name=section, exact=True).click()
                         button = page.locator(f'#{component}-release-check')
@@ -238,7 +238,7 @@ class NetworkTest(unittest.TestCase):
                 page.set_default_timeout(5000)
                 page.on('dialog', lambda dialog: dialog.accept())
                 page.goto(self.server.origin)
-                page.get_by_role('button', name='Контролер', exact=True).click()
+                page.get_by_role('button', name='Налаштування', exact=True).click()
                 page.get_by_role('button', name='Консоль', exact=True).click()
                 box = page.locator('#console-command')
                 expect(box).to_be_enabled()
@@ -401,7 +401,7 @@ class NetworkTest(unittest.TestCase):
         response = page.goto(self.server.origin)
         self.assertIsNotNone(response)
         self.assertIn("default-src 'self'", response.headers['content-security-policy'])
-        page.get_by_role('button', name='Контролер', exact=True).click()
+        page.get_by_role('button', name='Налаштування', exact=True).click()
         page.get_by_role('button', name='Прошивка', exact=True).click()
         expect(page.locator('#firmware-version')).to_contain_text('VERSION?: 13 · SERIAL: 8')
         expect(page.locator('#firmware-version')).to_contain_text('Лічильник випуску OTA: 27')

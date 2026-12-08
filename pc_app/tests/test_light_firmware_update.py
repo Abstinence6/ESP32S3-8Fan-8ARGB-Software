@@ -574,7 +574,7 @@ class FirmwareHttpTest(unittest.TestCase):
             requests = []
             page.on('request', lambda req: requests.append(req.url))
             page.goto(self.server.origin)
-            page.get_by_role('button', name='Контролер', exact=True).click()
+            page.get_by_role('button', name='Налаштування', exact=True).click()
             page.get_by_role('button', name='Прошивка', exact=True).click()
             page.get_by_text('Розширене обслуговування', exact=False).click()
             expect(page.locator('#firmware-inspection')).to_contain_text('COM7')
@@ -617,7 +617,7 @@ class FirmwareHttpTest(unittest.TestCase):
             self.assertIn("default-src 'self'", response.headers['content-security-policy'])
             expect(page.locator('#settings-wifi-state')).to_contain_text('Не вдалося оновити стан Wi-Fi')
             with page.expect_response('**/api/wifi/read'):
-                page.get_by_role('button', name='Контролер', exact=True).click()
+                page.get_by_role('button', name='Налаштування', exact=True).click()
             page.get_by_role('button', name='Прошивка', exact=True).click()
 
             update = page.locator('#firmware-write')

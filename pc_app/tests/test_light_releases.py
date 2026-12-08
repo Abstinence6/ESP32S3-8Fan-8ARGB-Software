@@ -412,7 +412,7 @@ class ReleaseWorkflow(unittest.TestCase):
                 errors = []
                 page.on('pageerror', lambda error: errors.append(str(error)))
                 page.goto(server.origin)
-                page.get_by_role('button', name='Контролер', exact=True).click()
+                page.get_by_role('button', name='Налаштування', exact=True).click()
                 page.get_by_role('button', name='Прошивка', exact=True).click()
                 button = page.locator(f'#firmware-release-{method}')
                 expect(button).to_be_enabled(timeout=7000)
