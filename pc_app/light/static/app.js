@@ -902,13 +902,24 @@ function drawCase() {
     });
     map.append(route);
   }
-  for (const ch of channelIds.filter((ch) => ch !== caseChannel).concat(caseChannel)) {
-    if (!(draft.argb_mask & 1 << (ch - 1))) continue;
-    const index = ch - 1;
-    if (caseView === 'vinga') { drawVingaMarker(map, index); continue; }
-    const stack = caseView !== 'xy' && draft.geometry.strips[index] ? ['fan', 'argb'] : ['argb'];
-    if (ch === caseChannel && casePart === 'fan') stack.reverse();
-    for (const part of stack) drawCaseObject(map, point, index, part);
+  const channels = channelIds.filter((ch) => draft.argb_mask & 1 << (ch - 1));
+  if (caseView === 'vinga' || caseView === 'xy') {
+    // Preserve the existing 2D/Vinga selection layering.
+    for (const ch of channels.filter((value) => value !== caseChannel).concat(channels.includes(caseChannel) ? [caseChannel] : [])) {
+      if (caseView === 'vinga') drawVingaMarker(map, ch - 1);
+      else drawCaseObject(map, point, ch - 1, 'argb');
+    }
+  } else {
+    // Main's PhysicalCaseCanvas sorts individual fan and strip objects by
+    // camera depth. A strip and its fan can sit at different XYZ positions.
+    const eye = {side: [0, -1, 0], front: [1, 0, 0], top: [0, 0, 1], iso: [1, -1, 1]}[caseView];
+    const objects = channels.flatMap((ch) => {
+      const i = ch - 1;
+      return (draft.geometry.strips[i] ? ['fan', 'argb'] : ['argb'])
+        .map((part) => ({i, part, depth: dot(caseObject(i, part).entry.xyz, eye)}));
+    });
+    objects.sort((a, b) => a.depth - b.depth);
+    for (const item of objects) drawCaseObject(map, point, item.i, item.part);
   }
   if (focused) map.querySelector(`[data-case-channel="${focused}"][data-case-part="${focusPart}"]`)?.focus({preventScroll: true});
   restartCasePreview();

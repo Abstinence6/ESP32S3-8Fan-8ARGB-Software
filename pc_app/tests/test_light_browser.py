@@ -72,6 +72,20 @@ class LightBrowserSmoke(unittest.TestCase):
         self.assertFalse(any(path not in ('/api/wifi/read', '/api/mqtt/read') for path, _ in self.posts))
         self.assertEqual(self.page_errors, [])
 
+    def test_case_3d_objects_are_sorted_by_camera_depth_without_device_writes(self):
+        self.page.goto(ORIGIN)
+        self.page.get_by_label('Проєкція корпусу').select_option('iso')
+        expect(self.page.locator('#case-drawing .case-object')).to_have_count(8)
+        depths = self.page.evaluate('''() => [...document.querySelectorAll('#case-drawing .case-object')].map(node => {
+          const index = Number(node.dataset.caseChannel) - 1;
+          const part = node.dataset.casePart;
+          const [x, y, z] = caseObject(index, part).entry.xyz;
+          return x - y + z;
+        })''')
+        self.assertEqual(depths, sorted(depths))
+        self.assertEqual(self.posts, [])
+        self.assertEqual(self.page_errors, [])
+
     def route(self, route):
         request = route.request
         url = urlsplit(request.url)
