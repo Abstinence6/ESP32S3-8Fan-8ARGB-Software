@@ -57,15 +57,20 @@ class AutoConnectTest(unittest.TestCase):
         self.addCleanup(server.shutdown)
         return server
 
-    def request(self, server, path, body=None, *, origin=None, session=None, extra=None):
+    def request(self, server, path, body=None, *, origin=None, session=None, extra=None, headers_only=False):
         headers = {"Content-Type": "application/json", "Origin": origin or server.origin}
         if session is not None:
             headers["X-Light-USB-Session"] = session
         headers.update(extra or {})
         client = http.client.HTTPConnection(*server.server_address, timeout=3)
         try:
+            payload = body if body is None or isinstance(body, bytes) else json.dumps(body).encode('utf-8')
+            if headers_only:
+                # Test early rejection before any payload arrives. Sending a
+                # body after the server has closed can reset Windows TCP.
+                headers['Content-Length'] = str(len(payload))
             client.request("GET" if body is None else "POST", path,
-                           body=body if body is None or isinstance(body, bytes) else json.dumps(body), headers=headers)
+                           body=None if headers_only else payload, headers=headers)
             reply = client.getresponse()
             return reply.status, json.loads(reply.read())
         finally:
@@ -176,7 +181,12 @@ class AutoConnectTest(unittest.TestCase):
         self.ports = []
         server = self.serve()
         route = "/api/auto-connect"
-        self.assertEqual(self.request(server, route, {"enabled": False}, origin="https://other.test")[0], 403)
+        saved = self.path.read_bytes()
+        self.assertEqual(self.request(server, route, {"enabled": False}, origin="https://other.test",
+                                      headers_only=True)[0], 403)
+        self.assertEqual(self.path.read_bytes(), saved)
+        self.assertTrue(server.controller.automatic_connection_policy()['enabled'])
+        self.assertEqual(self.attempts, [])
         self.assertEqual(self.request(server, route, {"enabled": 0})[0], 400)
         self.assertEqual(self.request(server, route, {"enabled": False})[0], 200)
         server.shutdown()

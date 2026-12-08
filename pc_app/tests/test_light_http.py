@@ -26,7 +26,7 @@ class HttpTest(unittest.TestCase):
         self.addCleanup(self.server.shutdown)
         self.addCleanup(self.serial.disconnect)
 
-    def request(self, method, path, data=None, *, origin: str | None = "actual", headers=None):
+    def request(self, method, path, data=None, *, origin: str | None = "actual", headers=None, headers_only=False):
         request_headers = {"Content-Type": "application/json"}
         if origin == "actual":
             origin = f"http://127.0.0.1:{self.port}"
@@ -35,8 +35,13 @@ class HttpTest(unittest.TestCase):
         request_headers.update(headers or {})
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
         try:
-            body = data if isinstance(data, bytes) else json.dumps(data) if data is not None else None
-            connection.request(method, path, body, request_headers)
+            body = data if isinstance(data, bytes) else json.dumps(data).encode('utf-8') if data is not None else None
+            if headers_only:
+                # Advertise the real payload size but leave it unsent: these
+                # failures must be returned from headers alone. A late body
+                # after HTTP/1.0 close can reset Windows TCP before readback.
+                request_headers['Content-Length'] = str(len(body))
+            connection.request(method, path, None if headers_only else body, request_headers)
             response = connection.getresponse()
             payload = response.read()
             self.assertIsNone(response.getheader("Access-Control-Allow-Origin"))
@@ -71,8 +76,10 @@ class HttpTest(unittest.TestCase):
         for origin in (None, "null", "https://example.test", f"http://localhost:{self.port}",
                        f"http://127.0.0.1:{self.port}/", "http://127.0.0.1:1"):
             with self.subTest(origin=origin):
-                self.assertEqual(self.request("POST", "/api/connect", {"port": "COM7"}, origin=origin)[0], 403)
-        self.assertEqual(self.request("POST", "/api/connect", {"port": "COM7"}, headers={"Host": "evil.test"})[0], 403)
+                self.assertEqual(self.request("POST", "/api/connect", {"port": "COM7"}, origin=origin,
+                                              headers_only=True)[0], 403)
+        self.assertEqual(self.request("POST", "/api/connect", {"port": "COM7"}, headers={"Host": "evil.test"},
+                                      headers_only=True)[0], 403)
         self.assertEqual(self.request("OPTIONS", "/api/connect")[0], 405)
         self.assertEqual(self.wire.commands, [])
 
@@ -80,17 +87,18 @@ class HttpTest(unittest.TestCase):
         for data, status in ((b'{"port":"COM7","port":"COM7"}', 400), (b'{', 400),
                              ({"port": "COM7", "raw": "FAN 1 1"}, 400), (b"x" * 513, 413)):
             with self.subTest(data=data):
-                self.assertEqual(self.request("POST", "/api/connect", data)[0], status)
-        self.assertEqual(self.request("POST", "/api/connect", {"port": "COM7"}, headers={"Content-Type": "text/plain"})[0], 415)
-        self.assertEqual(self.request("POST", "/api/temp", {"channel": 1, "value": 50})[0], 404)
-        self.assertEqual(self.request("POST", "/api/console", {"line": "FAN 1 0"})[0], 404)
+                self.assertEqual(self.request("POST", "/api/connect", data, headers_only=status == 413)[0], status)
+        self.assertEqual(self.request("POST", "/api/connect", {"port": "COM7"}, headers={"Content-Type": "text/plain"},
+                                      headers_only=True)[0], 415)
+        self.assertEqual(self.request("POST", "/api/temp", {"channel": 1, "value": 50}, headers_only=True)[0], 404)
+        self.assertEqual(self.request("POST", "/api/console", {"line": "FAN 1 0"}, headers_only=True)[0], 404)
         self.assertEqual(self.request("POST", "/api/argb", {"channel": 1, "kind": "brightness", "value": True})[0], 400)
         self.assertEqual(self.wire.commands, [])
 
     def test_additive_endpoints_reject_foreign_origins_and_raw_commands(self):
         self.assertEqual(self.request("GET", "/api/layout", origin="https://example.test")[0], 403)
-        self.assertEqual(self.request("POST", "/api/layout", {}, origin=None)[0], 403)
-        self.assertEqual(self.request("POST", "/api/lighting", {}, origin=None)[0], 403)
+        self.assertEqual(self.request("POST", "/api/layout", {}, origin=None, headers_only=True)[0], 403)
+        self.assertEqual(self.request("POST", "/api/lighting", {}, origin=None, headers_only=True)[0], 403)
         self.assertEqual(self.request("GET", "/api/layout", origin=None)[0], 409)
         self.assertEqual(self.request("POST", "/api/lighting", {"action": "FAN", "value": {}})[0], 400)
         self.assertEqual(self.request("POST", "/api/lighting", {"action": "identify", "value": {"channel": 1}})[0], 409)
