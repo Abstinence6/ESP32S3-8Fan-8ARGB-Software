@@ -1,31 +1,31 @@
 [
   {
     "repository": "Abstinence6/ESP32S3-8Fan-8ARGB-Software",
-    "source_commit": "8e743b2b17834d4f2bfcf1ea6f8038cd9d9dc137",
-    "build_run": 48098432838,
+    "source_commit": "e0fd53f921b00e7b0e6f254db8f407da0e930603",
+    "build_run": 48103941730,
     "workflow_path": ".github/workflows/light-windows-release.yml",
     "artifact": {
-      "id": 16185547001,
+      "id": 16188161587,
       "name": "FanARGBLight-GitHub-Release-Assets",
-      "archive_sha256": "449aa85109dbacf63bed4c5315589e3f0f7cbc4ac1a441e4afc5bdd8c1eaa5fe"
+      "archive_sha256": "0cb19e0271b224f153a4fe8f6e0e66a692db592d3b05b633c2451a1b0ff00320"
     },
-    "tag": "light-windows-v1.0.9",
-    "title": "FanARGB Light Windows v1.0.9",
-    "notes": "## Автопідключення та присутність ПК\n\n- Light автоматично знаходить один однозначно визначений native USB-контролер, перевіряє FanARGB Light через VERSION?, запам'ятовує VID/PID і серійний номер та відновлює підключення після зміни COM-порту.\n- За відсутності придатного USB-підключення програма відновлює збережений LAN-контролер або знаходить один ESP32-C6 через mDNS. Перевіряє ідентичність, пам'ятає вибір та знаходить той самий пристрій після зміни IP.\n- Налаштування «Автопідключення» діє для USB і LAN. Кілька кандидатів потребують явного вибору; для звичайного USB–UART адаптера потрібен один початковий ручний вибір. Ручне відключення та ексклюзивність оновлення прошивки зберігаються.\n- Фоновий PCHEARTBEAT кожні 5 секунд працює без відкритого браузера, зокрема в треї. На C6 r19/r20 перший heartbeat або прийнятий RGB-кадр вмикає 30-секундний таймер: втрата ПК гасить ARGB, повернення відновлює активні сцени без зміни NVS або ручного OFF. До першого контакту автономне освітлення працює далі. Старим прошивкам без capability нова команда не надсилається.\n\n## Стан і живлення ПК\n\n- У «Налаштування → GPIO» додано підтверджений стан PWR_LED та явний вибір «ПК увімкнено при»: high або low. Зміна GPIO індикатора потребує повторного вибору полярності.\n- Для нових прошивок інтерфейс відображає п'ятисекундне примусове вимкнення й дозволяє його лише за підтвердженого ON. Звичайне натискання залишається 500 мс. Відповіді контролера перевіряються повторним читанням.\n- Разом із [CDC r19](https://github.com/Abstinence6/ESP32S3-8Fan-8ARGB-Firmware/releases/tag/light-waveshare-c6-zero-r19) або [UART r20](https://github.com/Abstinence6/ESP32S3-8Fan-8ARGB-Firmware/releases/tag/light-waveshare-c6-zero-r20) доступні Home Assistant MQTT сутності PC Power і PC Force Off. Їх обробляє ESP32, тому Windows-програма не потрібна для MQTT-команд. Стан надходить із PWR_LED, а не з heartbeat.\n- До випуску також входить відновлення історії датчиків після тимчасового конфлікту запису SQLite.\n\n## Збірка та перевірка\n\n- Windows x64, portable EXE. Версія **1.0.9**.\n- [Точний вихідний коміт](https://github.com/Abstinence6/ESP32S3-8Fan-8ARGB-Software/commit/8e743b2b17834d4f2bfcf1ea6f8038cd9d9dc137) та [успішна Windows-збірка](https://github.com/Abstinence6/ESP32S3-8Fan-8ARGB-Software/actions/runs/48098432838).\n- Windows suite: **378 тестів, 15 пропущено; всі виконані тести пройшли**. Окремо локально пройшли production USB/LAN сценарії з firmware drivers для CDC/UART, Chromium, reconnect і фоновим heartbeat.\n- Зібрано 1.0.9 та окрему fixture 0.0.0; перевірено оновлення, перезапуск і побайтове відновлення попереднього EXE при невдалому запуску.\n- Перевірено API/ZIP/EXE/JSON SHA-256, x64 PE-версію, вбудований source commit, склад Python-модулів і п'ять UI assets із точного коміту. Тести виконувалися без фізичного контролера чи материнської плати.\n\n## Файли\n\n`FanARGBLight.exe` та `FanARGBLight.exe.json` з версією, вихідним комітом, розміром і SHA-256 для вбудованого оновлювача.\n",
+    "tag": "light-windows-v1.0.10",
+    "title": "FanARGB Light Windows v1.0.10",
+    "notes": "## Виправлення автопідключення\n\n- Сторонній native USB-пристрій ESP32 більше не блокує автоматичне LAN-підключення, коли повна коректна відповідь `VERSION?` явно вказує на іншу прошивку. Light повторно перевіряє USB-ідентичність, закриває порт і переходить до збереженого LAN-контролера або одного однозначного mDNS-кандидата.\n- Таке USB-відхилення зберігається тільки в пам’яті для конкретного пристрою й порту. Повторна перевірка відбувається після виявленого від’єднання, зміни COM/ідентичності, неоднозначного списку пристроїв або повторного ввімкнення автопідключення. Сторонній пристрій отримує лише запит ідентифікації. Зайнятий порт, тайм-аут чи некоректна відповідь не дозволяють цей перехід до LAN.\n- Вимкнення «Автопідключення» тепер скасовує незавершену автоматичну LAN-спробу: початковий пошук, підключення до збереженого контролера або reconnect. Запізнілий результат закривається без нової сесії та heartbeat. Навіть якщо опцію знову ввімкнути до завершення старої спроби, потрібна нова перевірка контролера.\n- Чинне підключення та явно запущена ручна спроба продовжують роботу. Оновлено README та опис API.\n\n## Перевірка\n\n- Додано 15 регресійних тестів для USB fallback і скасування автоматичного LAN-підключення. Початкові дефекти відтворено до виправлення.\n- Повний локальний набір: **393 тести, 5 платформних пропусків; усі виконані пройшли**. Прогін охоплював Chromium і production USB/LAN сценарії з моделями прошивки C6 CDC/UART.\n- Обидва Windows workflows: **393 тести, 15 пропущено; усі виконані пройшли**. Усунуто нестабільність HTTP-тесту раннього відхилення застарілої USB-сесії у Windows.\n- Зібрано candidate 1.0.10 та окрему fixture 0.0.0; пройшли перевірки запуску пакета, оновлення, перезапуску та побайтового rollback попереднього EXE.\n- Незалежно перевірено розмір і SHA-256 ZIP/EXE/JSON, Windows x64 PE-версію, вбудований source commit, склад пакета та п’ять файлів інтерфейсу з точного Git-коміту.\n- [Вихідний коміт](https://github.com/Abstinence6/ESP32S3-8Fan-8ARGB-Software/commit/e0fd53f921b00e7b0e6f254db8f407da0e930603), [release-збірка](https://github.com/Abstinence6/ESP32S3-8Fan-8ARGB-Software/actions/runs/48103941730), [основна Windows-збірка](https://github.com/Abstinence6/ESP32S3-8Fan-8ARGB-Software/actions/runs/48103941939).\n- Фізичний контролер і материнська плата в цих перевірках не використовувалися.\n\n## Сумісність і файли\n\nДля функцій присутності ПК та керування живленням використовуйте [C6 CDC r19](https://github.com/Abstinence6/ESP32S3-8Fan-8ARGB-Firmware/releases/tag/light-waveshare-c6-zero-r19) або [C6 UART r20](https://github.com/Abstinence6/ESP32S3-8Fan-8ARGB-Firmware/releases/tag/light-waveshare-c6-zero-r20). Windows 1.0.10 сумісний з обома; для цього виправлення повторне прошивання цих версій не потрібне.\n\n`FanARGBLight.exe` — portable-програма Windows x64. `FanARGBLight.exe.json` містить версію, вихідний коміт, розмір і SHA-256 для вбудованого оновлювача.\n",
     "make_latest": "true",
     "metadata": {
       "board": "windows-x64",
-      "commit": "8e743b2b17834d4f2bfcf1ea6f8038cd9d9dc137",
+      "commit": "e0fd53f921b00e7b0e6f254db8f407da0e930603",
       "component": "windows",
       "file": "FanARGBLight.exe",
       "repo": "Abstinence6/ESP32S3-8Fan-8ARGB-Software",
       "schema": 1,
-      "sha256": "845fac6259650cb2f3cdca58ca36f56671ed22b63b71538a75f2e94e195e1d8b",
-      "size": 99546076,
-      "tag": "light-windows-v1.0.9",
+      "sha256": "0a20528c6381b5b787a467cc028b9d8836f1b5fde3e92f2702db9855c55c62a7",
+      "size": 99545406,
+      "tag": "light-windows-v1.0.10",
       "transport": "portable-exe",
-      "version": "1.0.9"
+      "version": "1.0.10"
     },
-    "metadata_sha256": "c09231c4b02ebea7284dbb12edffb75e3dd565a8a9c348719ac9c3749f16c2c3"
+    "metadata_sha256": "4457f5f9083189bc12a22b4ec9593169ffb64e8123a5795a5e56f5df01ae2fa4"
   }
 ]
