@@ -947,7 +947,7 @@ function renderCase() {
   const dims = draft.geometry.dimensions;
   const vinga = dims.every((n, j) => n === vingaDimensions[j]);
   if (!vinga && caseView === 'vinga') caseView = 'side';
-  byId('case-view').querySelector('[value="vinga"]').disabled = !vinga;
+
   const bar = draft.geometry.strips[i];
   casePart = 'argb';
   const {entry, strip, fixed, label, fan, basis, half} = caseObject(i, casePart);

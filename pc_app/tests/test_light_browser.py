@@ -344,7 +344,7 @@ class LightBrowserSmoke(unittest.TestCase):
     def test_case_map_drag_keeps_mount_normal_and_group_order_is_local(self):
         self.page.set_viewport_size({"width": 1200, "height": 1000})
         self.page.goto(ORIGIN)
-        self.page.get_by_label('Проєкція корпусу').select_option('vinga')
+        self.page.evaluate("caseView = 'vinga'; renderCase()")  # legacy data rendering, not a selectable view
         point = self.page.locator('[data-case-channel="1"] .map-pick').bounding_box()
         self.assertIsNotNone(point)
         x, y = point["x"] + point["width"] / 2, point["y"] + point["height"] / 2
@@ -375,7 +375,7 @@ class LightBrowserSmoke(unittest.TestCase):
         self.page.set_viewport_size({'width': 1440, 'height': 1000})
         self.page.goto(ORIGIN)
         drawing = self.page.locator('#case-drawing')
-        self.page.get_by_label('Проєкція корпусу').select_option('xy')
+        self.page.evaluate("caseView = 'xy'; renderCase()")  # legacy data rendering, not a selectable view
         self.page.get_by_text('Геометрія зони', exact=True).click()
         x = self.page.get_by_label('ARGB X', exact=True)
         angle = self.page.get_by_label('Поворот LED, градуси')
@@ -450,7 +450,10 @@ class LightBrowserSmoke(unittest.TestCase):
         self.page.get_by_label("Довжина планки, мм", exact=True).fill("273")
         self.page.get_by_label("Довжина планки, мм", exact=True).press("Tab")
         expect(self.page.get_by_label("Довжина планки, мм", exact=True)).to_have_value("273")
-        for view in ('iso', 'side', 'front', 'top', 'xy', 'vinga'):
+        expect(self.page.locator('#case-view option')).to_have_count(4)
+        self.assertEqual(self.page.locator('#case-view option').evaluate_all('(nodes) => nodes.map(n => n.value)'),
+                         ['side', 'iso', 'front', 'top'])
+        for view in ('iso', 'side', 'front', 'top'):
             self.page.get_by_label('Проєкція корпусу').select_option(view)
             expect(drawing.locator('[data-case-channel="1"]')).to_have_count(1)
             expect(drawing.locator('[data-case-channel="1"] .map-fan-blade')).to_have_count(0)
@@ -1155,7 +1158,7 @@ class LightBrowserSmoke(unittest.TestCase):
         from pc_app.light.transport import LightSerial
 
         self.serve_loopback(LightSerial(lambda: [], self.fail), lambda: ([], None))
-        self.page.get_by_label('Проєкція корпусу').select_option('vinga')
+        self.page.evaluate("caseView = 'vinga'; renderCase()")  # legacy data rendering, not a selectable view
         drawing = self.page.locator('#case-drawing')
         expect(drawing).to_have_attribute('viewBox', '0 0 555 493')
         expect(drawing.locator('use[href="#vinga-chassis"]')).to_have_count(1)
@@ -1176,7 +1179,7 @@ class LightBrowserSmoke(unittest.TestCase):
         from pc_app.light.transport import LightSerial
 
         self.serve_loopback(LightSerial(lambda: [], self.fail), lambda: ([], None))
-        self.page.get_by_label('Проєкція корпусу').select_option('vinga')
+        self.page.evaluate("caseView = 'vinga'; renderCase()")  # legacy data rendering, not a selectable view
         self.page.emulate_media(reduced_motion='reduce')
         drawing = self.page.locator('#case-drawing')
         marker_transforms = drawing.locator('[data-case-channel]').evaluate_all('(nodes) => nodes.map(n => n.getAttribute("transform"))')
@@ -1197,7 +1200,7 @@ class LightBrowserSmoke(unittest.TestCase):
 
         wire = ControllerWire()
         self.open_loopback(wire)
-        self.page.get_by_label('Проєкція корпусу').select_option('vinga')
+        self.page.evaluate("caseView = 'vinga'; renderCase()")  # legacy data rendering, not a selectable view
         expect(self.page.locator('#case-effect-readback')).to_contain_text('30 LED · ESP32')
         expect(self.page.locator('[data-case-channel="1"] .map-preview circle')).to_have_count(30)
         self.page.locator('[data-case-channel="2"] .map-pick').click()
