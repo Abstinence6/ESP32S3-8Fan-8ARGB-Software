@@ -74,8 +74,12 @@ class SensorHistory:
                 db.executemany('INSERT INTO samples VALUES (?, ?, ?, ?, ?)', rows)
                 if wall >= self._next_prune:
                     self._prune(db, wall)
-        except (OSError, sqlite3.Error):
-            self.error = 'Could not save local sensor history.'
+        except (OSError, sqlite3.Error) as exc:
+            # Another SQLite connection may briefly own the writer lock.
+            # Do not mark receipts as recorded until the transaction succeeds.
+            code = getattr(exc, 'sqlite_errorcode', 0) & 0xff
+            if not isinstance(exc, sqlite3.Error) or code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                self.error = 'Could not save local sensor history.'
             return
         self._last.update(accepted)
         self._last = {key: ts for key, ts in self._last.items() if monotonic - ts < 60}
