@@ -37,13 +37,18 @@ class LightUiHttpTest(unittest.TestCase):
         self.addCleanup(self.server.shutdown)
         self.addCleanup(self.controller.disconnect)
 
-    def request(self, path, body=None, **headers):
+    def request(self, path, body=None, *, headers_only=False, **headers):
         defaults = {'Origin': self.server.origin}
+        payload = json.dumps(body).encode('utf-8') if body is not None else None
         if body is not None:
             defaults['Content-Type'] = 'application/json'
+        if headers_only:
+            # Session rejection must complete before the body is read. A late
+            # body after HTTP/1.0 close can reset Windows TCP before readback.
+            defaults['Content-Length'] = str(len(payload))
         with closing(http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=4)) as client:
             client.request('GET' if body is None else 'POST', path,
-                           json.dumps(body) if body is not None else None,
+                           None if headers_only else payload,
                            {**defaults, **headers})
             response = client.getresponse()
             return response.status, dict(response.getheaders()), response.read()
@@ -99,8 +104,8 @@ class LightUiHttpTest(unittest.TestCase):
             with self.subTest(payload=payload):
                 self.assertEqual(self.request('/api/diagnostics/command', payload, **session)[0], 400)
         payload = {'command': 'HELLO', 'confirm': True}
-        self.assertEqual(self.request('/api/diagnostics/command', payload)[0], 400)
-        self.assertEqual(self.request('/api/diagnostics/command', payload,
+        self.assertEqual(self.request('/api/diagnostics/command', payload, headers_only=True)[0], 400)
+        self.assertEqual(self.request('/api/diagnostics/command', payload, headers_only=True,
                                      **{'X-Light-USB-Session': 'a' * 32})[0], 409)
         # The server may independently poll lighting while processing HTTP.
         self.assertTrue(all(command == 'ARGBSTATE?' for command in self.wire.commands), self.wire.commands)

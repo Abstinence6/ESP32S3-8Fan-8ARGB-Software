@@ -46,6 +46,10 @@ class BusyConnect(RequestError):
     """An open attempt was busy, not a failed console handshake."""
 
 
+class IncompatibleUsbTarget(RequestError):
+    """A complete identity reply explicitly names a different firmware target."""
+
+
 def _wire_fields(line, start=1):
     tokens = [token.split("=", 1) for token in line.split()[start:]]
     result = dict(tokens)
@@ -209,6 +213,7 @@ class LightSerial:
         self._auto_scan_at = 0.0
         self._auto_attempt_port = None
         self._auto_attempt_identity = None
+        self._auto_rejected_usb = None
         self._auto_usb_present = False
         self._auto_inventory_valid = False
         self._auto_ambiguous = False
@@ -295,12 +300,14 @@ class LightSerial:
         with self._lock:
             return dict(enabled=self._auto_enabled, armed=self._auto_armed(),
                         lan_allowed=self._auto_armed() and self._serial is None
-                        and self._auto_inventory_valid and not self._auto_usb_present)
+                        and self._auto_inventory_valid
+                        and (not self._auto_usb_present or self._auto_rejected_usb is not None))
 
     def _auto_reset_attempt(self, scan_at=0.0):
         self._auto_scan_at = scan_at
         self._auto_attempt_port = None
         self._auto_attempt_identity = None
+        self._auto_rejected_usb = None
         self._auto_busy_attempts = 0
 
     def service_auto_connect(self):
@@ -325,6 +332,11 @@ class LightSerial:
                 # no individual candidate passes resolves().
                 native = [row for row in ports if (row.get('vid'), row.get('pid')) == (0x303A, 0x1001)
                           and UsbIdentity.from_record(row) is not None]
+                if (self._auto_rejected_usb is not None
+                        and (len(native) != 1 or candidates != [self._auto_rejected_usb])):
+                    # A rejection only describes one continuously present,
+                    # unambiguous device at this port, never a replacement.
+                    self._auto_reset_attempt(self._auto_scan_at)
                 self._auto_usb_present = bool(native)
                 self._auto_ambiguous = len(native) > 1
                 if len(candidates) != 1 or self._auto_ambiguous:
@@ -335,6 +347,8 @@ class LightSerial:
                 if self._auto_attempt_identity not in (None, identity):
                     self._auto_reset_attempt(self._auto_scan_at)
                 self._auto_attempt_identity = identity
+                if self._auto_rejected_usb == (port, identity):
+                    return False
             matches = identity.matching_ports(ports)
             self._auto_usb_present = bool(matches)
             self._auto_ambiguous = len(matches) > 1
@@ -354,6 +368,9 @@ class LightSerial:
             self._auto_attempt_port = port
             try:
                 self._connect_locked(port, expected=identity, verify_light=self._remembered_usb is None)
+            except IncompatibleUsbTarget:
+                self._auto_rejected_usb = (port, identity)
+                return False
             except BusyConnect:
                 self._auto_busy_attempts += 1
                 if self._auto_busy_attempts < AUTO_BUSY_ATTEMPTS:
@@ -1323,12 +1340,21 @@ class LightSerial:
             if verify_light:
                 self._serial.reset_input_buffer()
                 caps = self._version()
-                if (caps.get('TARGET') not in LIGHT_TARGETS or caps.get('SERIAL') != '8'
-                        or not re.fullmatch(r'[1-9][0-9]{0,9}', caps.get('VERSION', ''))):
+                if (not re.fullmatch(r'[1-9][0-9]{0,9}', caps.get('VERSION', ''))
+                        or not re.fullmatch(r'[1-9][0-9]{0,9}', caps.get('SERIAL', ''))
+                        or not re.fullmatch(r'[A-Z][A-Z0-9_]{0,63}', caps.get('TARGET', ''))):
+                    raise OSError('The USB device did not identify as a supported FanARGB Light controller.')
+                self._require_usb_identity(expected, port)
+                if caps['TARGET'] not in LIGHT_TARGETS:
+                    raise IncompatibleUsbTarget('The USB firmware reports a different target than FanARGB Light.', 409)
+                if caps['SERIAL'] != '8':
                     raise OSError('The USB device did not identify as a supported FanARGB Light controller.')
             self._handshake()
             self._poll_zones()
             self._require_usb_identity(expected, port)
+        except IncompatibleUsbTarget as exc:
+            self._lost(exc)
+            raise
         except OSError as exc:
             raise self._lost(exc) from exc
         self._port, self._session, self._error = port, token_hex(16), None

@@ -1,4 +1,5 @@
 """Headless discovery and PC heartbeat use the real owners, with no hardware/browser."""
+import errno
 import json
 from http.client import HTTPConnection
 from pathlib import Path
@@ -85,9 +86,142 @@ class FirstUsbDiscoveryTests(unittest.TestCase):
         self.assertEqual(self.wire.commands, ['VERSION?'])
         self.assertTrue(self.wire.closed)
         self.assertFalse(self.path.exists())
+        self.assertTrue(self.owner.automatic_connection_policy()['lan_allowed'])
+        for _ in range(3):
+            self.owner._auto_scan_at = 0
+            self.assertFalse(self.owner.service_auto_connect())
+            self.assertTrue(self.owner.automatic_connection_policy()['lan_allowed'])
+        self.opener.assert_called_once()  # Failed identity is not repeatedly probed.
+
+    def test_unconfirmed_identity_replies_do_not_authorize_lan_fallback(self):
+        for version in ('FW VERSION=14 SERIAL=8',
+                        'FW VERSION=14 SERIAL=8 TARGET=',
+                        'FW VERSION=unknown SERIAL=8 TARGET=ESP32S3_FULL',
+                        'FW VERSION=14 SERIAL=unknown TARGET=ESP32S3_FULL',
+                        'FW VERSION=14 TARGET=ESP32S3_FULL',
+                        'FW VERSION=14 SERIAL=8 TARGET=ESP32S3=FULL',
+                        'FW VERSION=14 SERIAL=8 TARGET=ESP32S3_FULL TARGET=ESP32C6_LIGHT',
+                        'FW VERSION=14 SERIAL=7 TARGET=ESP32C6_LIGHT',
+                        'ERR unknown command', ''):
+            with self.subTest(version=version):
+                wire = PresenceWire(version)
+                opener = Mock(return_value=wire)
+                owner = LightSerial(lambda: self.ports, opener, timeout=.02)
+                self.addCleanup(owner.disconnect)
+                self.assertFalse(owner.service_auto_connect())
+                self.assertFalse(owner.automatic_connection_policy()['lan_allowed'])
+                self.assertTrue(wire.closed)
+                owner._auto_scan_at = 0
+                self.assertFalse(owner.service_auto_connect())
+                self.assertFalse(owner.automatic_connection_policy()['lan_allowed'])
+                self.assertEqual(wire.commands, ['VERSION?'])
+                opener.assert_called_once_with('COM7')
+
+    def test_busy_native_port_keeps_usb_priority_after_bounded_retries(self):
+        self.opener.side_effect = OSError(errno.EBUSY, 'port busy')
+        for _ in range(4):
+            self.owner._auto_scan_at = 0
+            self.assertFalse(self.owner.service_auto_connect())
+            self.assertFalse(self.owner.automatic_connection_policy()['lan_allowed'])
+        self.assertEqual(self.opener.call_count, 3)
+        self.assertEqual(self.wire.commands, [])
+
+    def test_foreign_reply_does_not_describe_a_replacement_usb_identity(self):
+        self.wire.version = 'FW VERSION=14 SERIAL=8 TARGET=ESP32S3_FULL'
+        original_write = self.wire.write
+
+        def replace_after_reply(payload):
+            count = original_write(payload)
+            if payload == b'VERSION?\n':
+                self.ports = [native(serial='replacement')]
+            return count
+
+        with patch.object(self.wire, 'write', side_effect=replace_after_reply):
+            self.assertFalse(self.owner.service_auto_connect())
+        self.assertFalse(self.owner.automatic_connection_policy()['lan_allowed'])
+        self.assertEqual(self.wire.commands, ['VERSION?'])
+        self.assertTrue(self.wire.closed)
+
+    def test_foreign_rejection_is_rechecked_after_usb_inventory_changes(self):
+        for change in ('unplug', 'port', 'identity', 'second_native', 'duplicate_path'):
+            with self.subTest(change=change):
+                ports = [native()]
+                foreign = PresenceWire('FW VERSION=14 SERIAL=8 TARGET=ESP32S3_FULL')
+                light = PresenceWire()
+                opener = Mock(side_effect=[foreign, light])
+                owner = LightSerial(lambda current=ports: current, opener, timeout=.02)
+                self.addCleanup(owner.disconnect)
+                self.assertFalse(owner.service_auto_connect())
+                self.assertTrue(owner.automatic_connection_policy()['lan_allowed'])
+                if change in ('unplug', 'second_native', 'duplicate_path'):
+                    ports[:] = ([] if change == 'unplug' else
+                                [native(), native('COM8', 'other')] if change == 'second_native' else
+                                [native(), dict(device='COM7', label='duplicate path')])
+                    owner._auto_scan_at = 0
+                    self.assertFalse(owner.service_auto_connect())
+                    self.assertEqual(owner.automatic_connection_policy()['lan_allowed'], change == 'unplug')
+                    opener.assert_called_once_with('COM7')
+                target = native('COM22') if change == 'port' else native(serial='replacement') if change == 'identity' else native()
+                ports[:] = [target]
+                owner._auto_scan_at = 0
+                self.assertTrue(owner.service_auto_connect())
+                self.assertEqual(opener.call_count, 2)
+                self.assertEqual(opener.call_args.args, (target['device'],))
+                self.assertEqual(foreign.commands, ['VERSION?'])
+                self.assertEqual(light.commands, ['VERSION?', 'PING', 'ARGBSTATE?'])
+                self.assertIsNotNone(owner.usb_rgb_session())
+                self.assertFalse(owner.automatic_connection_policy()['lan_allowed'])
+
+    def test_foreign_rejection_does_not_bypass_scan_failure_or_maintenance(self):
+        self.wire.version = 'FW VERSION=14 SERIAL=8 TARGET=ESP32S3_FULL'
+        self.assertFalse(self.owner.service_auto_connect())
+        self.assertTrue(self.owner.automatic_connection_policy()['lan_allowed'])
+        with patch.object(self.owner, '_enumerate_ports', side_effect=OSError('inventory unavailable')):
+            self.owner._auto_scan_at = 0
+            self.assertFalse(self.owner.service_auto_connect())
+            self.assertFalse(self.owner.automatic_connection_policy()['lan_allowed'])
         self.owner._auto_scan_at = 0
         self.assertFalse(self.owner.service_auto_connect())
-        self.opener.assert_called_once()  # Failed identity is not repeatedly probed.
+        self.assertTrue(self.owner.automatic_connection_policy()['lan_allowed'])
+        self.owner._firmware['active'] = True
+        self.assertFalse(self.owner.automatic_connection_policy()['lan_allowed'])
+        self.assertFalse(self.owner.service_auto_connect())
+        self.owner._firmware['active'] = False
+        self.owner._auto_requires_manual = True
+        self.owner.set_auto_connect(True)
+        self.assertFalse(self.owner.automatic_connection_policy()['lan_allowed'])
+        self.assertFalse(self.owner.service_auto_connect())
+        self.opener.assert_called_once_with('COM7')
+
+    def test_uncertain_port_close_prevents_foreign_target_lan_fallback(self):
+        self.wire.version = 'FW VERSION=14 SERIAL=8 TARGET=ESP32S3_FULL'
+        with patch.object(self.wire, 'close', side_effect=OSError('close failed')):
+            self.assertFalse(self.owner.service_auto_connect())
+        self.assertFalse(self.owner.automatic_connection_policy()['armed'])
+        self.assertFalse(self.owner.automatic_connection_policy()['lan_allowed'])
+
+    def test_rearming_rechecks_foreign_usb_and_manual_choice_keeps_its_handshake(self):
+        for manual in (False, True):
+            with self.subTest(manual=manual):
+                foreign = PresenceWire('FW VERSION=14 SERIAL=8 TARGET=ESP32S3_FULL')
+                chosen = PresenceWire()
+                opener = Mock(side_effect=[foreign, chosen])
+                owner = LightSerial(lambda: self.ports, opener, timeout=.02)
+                self.addCleanup(owner.disconnect)
+                self.assertFalse(owner.service_auto_connect())
+                self.assertTrue(owner.automatic_connection_policy()['lan_allowed'])
+                owner.disconnect()
+                self.assertFalse(owner.automatic_connection_policy()['lan_allowed'])
+                if manual:
+                    owner.connect('COM7')
+                else:
+                    owner.set_auto_connect(False)
+                    self.assertFalse(owner.automatic_connection_policy()['lan_allowed'])
+                    owner.set_auto_connect(True)
+                    self.assertFalse(owner.automatic_connection_policy()['lan_allowed'])
+                    self.assertTrue(owner.service_auto_connect())
+                self.assertEqual(opener.call_count, 2)
+                self.assertEqual(chosen.commands, ([] if manual else ['VERSION?']) + ['PING', 'ARGBSTATE?'])
 
     def test_ambiguous_native_ports_require_selection_and_generic_bridges_are_not_probed(self):
         for ports in ([native(), native('COM8', 'other-C6')], [native(), native('COM8')],
@@ -243,6 +377,19 @@ class LanAutoDiscoveryTests(unittest.TestCase):
         self.assertEqual(json.loads((self.directory / 'lan-connection.json').read_text()), vars(selection))
         self.assertEqual(self.wire.commands, ['ARGBSTATE?', 'PCHEARTBEAT'])
         self.usb_open.assert_not_called()
+
+    def test_confirmed_foreign_native_usb_allows_headless_lan_fallback(self):
+        self.ports = [native()]
+        foreign = PresenceWire('FW VERSION=14 SERIAL=8 TARGET=ESP32S3_FULL')
+        self.usb_open.return_value = foreign
+        server = self.server()
+        self.await_condition(server, lambda: server.lan.state()['session'])
+        self.usb_open.assert_called_once_with('COM7')
+        self.assertEqual(foreign.commands, ['VERSION?'])
+        self.assertTrue(foreign.closed)
+        self.assertIsNone(server.controller.usb_rgb_session())
+        self.assertFalse((self.directory / 'usb-connection.json').exists())
+        self.assertEqual(server.lan.state()['remembered_identity'], vars(Selection(IP, ID, TARGET)))
 
     def test_multiple_advertised_identities_never_choose_an_arbitrary_controller(self):
         self.candidates.append(LanCandidate('001122334455', '192.168.1.99', TARGET))

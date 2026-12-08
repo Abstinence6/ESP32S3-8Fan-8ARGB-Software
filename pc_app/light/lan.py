@@ -1,5 +1,5 @@
 """C6 LAN API 2, with typed operations and no USB console forwarding."""
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import CancelledError, ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 import json
 from pathlib import Path
@@ -174,6 +174,7 @@ class LightLan:
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='LightLAN')
         self._search_cancel = Event()
         self._search = self._opening = None
+        self._opening_automatic = False
         self._cancel = None
         self._selection = None
         self._wire = self._session = self._gpio_offer = None
@@ -230,6 +231,11 @@ class LightLan:
         self._auto_search_at = 0.0
         if not enabled:
             self._reconnecting = False
+            if self._opening is not None and self._opening_automatic:
+                self._cancel.set()
+                self._opening.cancel()  # Also stop a worker still queued behind discovery.
+                self._selection = self._error = None
+                # Keep the future reserved until service() closes any late wire.
         elif self._selection is not None and self._wire is None and self._opening is None:
             self._reconnecting = True
             self._retry_at = 0.0
@@ -244,7 +250,7 @@ class LightLan:
             self._error = None
             self._attempts = 0
             self._reconnecting = True
-            self._start_open(rediscover=True)
+            self._start_open(rediscover=True, automatic=True)
             return True
         if self._search_generation != self._auto_search_generation:
             self._auto_search_generation = self._search_generation
@@ -252,7 +258,7 @@ class LightLan:
             self._auto_ambiguous = len(identities) > 1
             if len(identities) == 1:
                 identifier, ip, target = next(iter(identities))
-                self.connect(self.validate_selection(ip, identifier, target))
+                self.connect(self.validate_selection(ip, identifier, target), automatic=True)
                 return True
         now = time.monotonic()
         if self._search is None and now >= self._auto_search_at:
@@ -284,15 +290,16 @@ class LightLan:
                 raise RequestError('The LAN discovery selection changed; search again.', 409)
         return selection
 
-    def connect(self, selection):
+    def connect(self, selection, *, automatic=False):
         self._auto_paused = self._auto_ambiguous = False
         self._selection = selection
         self._cancel = Event()
         self._error = None
         self._attempts = 0
-        self._start_open(rediscover=False)
+        self._start_open(rediscover=False, automatic=automatic)
 
-    def _start_open(self, *, rediscover):
+    def _start_open(self, *, rediscover, automatic):
+        self._opening_automatic = automatic
         self._opening = self._executor.submit(self._open_ready, self._selection, self._cancel, rediscover)
 
     def _open_ready(self, selection, cancelled, rediscover):
@@ -345,9 +352,10 @@ class LightLan:
         now = time.monotonic()
         if self._opening is not None and self._opening.done():
             future, self._opening = self._opening, None
+            self._opening_automatic = False
             try:
                 wire, verified, channels = future.result()
-            except (RequestError, OSError, ValueError, ImportError):
+            except (CancelledError, RequestError, OSError, ValueError, ImportError):
                 if self._selection is not None:
                     self._error = 'Не вдалося підтвердити ESP32-C6 у локальній мережі.'
                     if self._reconnecting:
@@ -370,7 +378,7 @@ class LightLan:
                         self._error = 'Підключено, але не вдалося зберегти LAN-підключення.'
         if self._opening is None and self._reconnecting and now >= self._retry_at:
             self._attempts += 1
-            self._start_open(rediscover=True)
+            self._start_open(rediscover=True, automatic=True)
         if self._wire is not None and now >= self._poll_at:
             try:
                 self._channels = _read_zones(self._wire)
