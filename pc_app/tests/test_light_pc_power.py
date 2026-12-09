@@ -39,7 +39,8 @@ class PowerHttpTests(HttpTest):
         session = self.request('GET', '/api/state')[1]['usb_session']
         headers = {'X-Light-USB-Session': session}
         with patch.object(self.serial, 'pc_power_pulse', return_value={'accepted':True}) as pulse:
-            self.assertEqual(self.request('POST','/api/pc-power',{'action':'press','confirm':True}, origin=None, headers=headers)[0],403)
+            self.assertEqual(self.request('POST','/api/pc-power',{'action':'press','confirm':True},
+                                          origin=None, headers=headers, headers_only=True)[0],403)
             self.assertNotEqual(self.request('POST','/api/pc-power',{'action':'press','confirm':True})[0],200)
             self.assertEqual(self.request('POST','/api/pc-power',{'action':'press','confirm':False},headers=headers)[0],400)
             pulse.assert_not_called()

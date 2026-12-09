@@ -283,11 +283,17 @@ class ReleaseWorkflow(unittest.TestCase):
             worker = Thread(target=server.serve_forever, kwargs={'poll_interval': .01}, daemon=True)
             worker.start()
 
-            def call(path, payload=None, origin=None):
+            def call(path, payload=None, origin=None, *, headers_only=False):
                 conn = HTTPConnection('127.0.0.1', server.server_port, timeout=3)
                 try:
-                    conn.request('GET' if payload is None else 'POST', path, payload,
-                                 {'Origin': origin or server.origin, 'Content-Type': 'application/json'})
+                    body = payload.encode('utf-8') if isinstance(payload, str) else payload
+                    headers = {'Origin': origin or server.origin, 'Content-Type': 'application/json'}
+                    if headers_only:
+                        # Header rejection must not wait for a body. Sending it
+                        # after HTTP/1.0 close can reset Windows TCP readback.
+                        headers['Content-Length'] = str(len(body))
+                    conn.request('GET' if payload is None else 'POST', path,
+                                 None if headers_only else body, headers)
                     response = conn.getresponse()
                     return response.status, json.loads(response.read())
                 finally:
@@ -304,7 +310,8 @@ class ReleaseWorkflow(unittest.TestCase):
                 self.assertEqual(state['updates']['windows']['state'], 'ready')
                 self.assertFalse((root / 'staged.exe').exists())
                 accepted = json.dumps({'version': '2.2.0', 'digest': sha256(candidate).hexdigest()})
-                self.assertEqual(call('/api/releases/windows', accepted, 'http://other.test')[0], 403)
+                self.assertEqual(call('/api/releases/windows', accepted, 'http://other.test',
+                                      headers_only=True)[0], 403)
                 self.assertEqual(call('/api/releases/windows', accepted.replace('2.2.0', '9.0.0'))[0], 409)
                 self.assertFalse(launched.is_set())
                 try:
