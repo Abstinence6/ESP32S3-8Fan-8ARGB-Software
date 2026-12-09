@@ -143,9 +143,45 @@ class ProfileBrowserTest(unittest.TestCase):
         self.dialog.get_by_role('button', name='Застосувати: Яскравість', exact=True).click()
         self.dialog.get_by_role('button', name='Застосувати', exact=True).click()
         expect(self.dialog.get_by_role('alert')).to_contain_text('не підтвердив')
+        receipt = self.dialog.locator('#argb-profile-result')
+        expect(receipt).to_be_visible()
+        expect(receipt).to_contain_text('ARGB 01 · Не застосовано повністю')
+        expect(receipt).to_contain_text('ARGB 02 · Підтверджено')
         expect(self.page.locator('#argb-profile-status')).not_to_contain_text('Застосовано')
         self.assertEqual([post['action'] for post, _, _ in self.posts], ['create', 'apply'])
         self.assertEqual(self.wire.writes(), ['BRIGHT 1 70'])
+        self.assertEqual(self.page_errors, [])
+
+    def test_native_exchange_previews_xyz_sources_and_keeps_audio_consent_separate(self):
+        from pc_app.tests.test_light_profiles_extended import REACTIVE, AUDIO, SOURCE
+        from pc_app.tests.test_light_spatial3d import row
+
+        self.page.locator('#disconnect').click()
+        expect(self.page.locator('#disconnect')).to_be_hidden()
+        self.manage()
+        scene = dict(zones=[dict(channel=1, effect='reactive', brightness=64, rfx=REACTIVE),
+                            dict(channel=2, effect='audio', brightness=71, audio=AUDIO)], groups=[],
+                     geometry=dict(version=1, box=[555, 250, 493], channels=[row()]),
+                     bindings=[dict(slot=1, source=SOURCE)])
+        document = dict(application='FanARGBLight', version=1, profiles=[dict(name='<XYZ і звук>', scene=scene)])
+        self.dialog.locator('#argb-profile-file').set_input_files({
+            'name': 'light.json', 'mimeType': 'application/json', 'buffer': json.dumps(document).encode(),
+        })
+        expect(self.dialog).to_contain_text('<XYZ і звук> · ARGB 01, 02')
+        expect(self.dialog).to_contain_text('XYZ · корпус 555 × 250 × 493 мм')
+        expect(self.dialog).to_contain_text(f'Датчик ПК · слот 1 · {SOURCE}')
+        expect(self.dialog).to_contain_text('Захоплення аудіо вмикається окремо')
+        self.assertTrue(self.page.evaluate('document.documentElement.scrollWidth === innerWidth'))
+        self.dialog.get_by_role('button', name='Імпортувати', exact=True).click()
+        export = self.dialog.get_by_role('button', name='Експорт Light: <XYZ і звук>', exact=True)
+        expect(export).to_be_enabled()
+        with self.page.expect_download() as download:
+            export.click()
+        self.assertEqual(download.value.suggested_filename, 'FanARGB-Light-profile.json')
+        self.assertEqual(json.loads(download.value.path().read_text()), document)
+        self.assertEqual([value['action'] for value, _, _ in self.posts], ['import_preview', 'import', 'export'])
+        self.assertEqual(self.wire.writes(), [])
+        self.assertTrue(all(session is None for _, _, session in self.posts))
         self.assertEqual(self.page_errors, [])
 
     def test_scope_change_disables_confirmation_and_manager_fits_both_viewports(self):

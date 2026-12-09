@@ -6,7 +6,7 @@ import time
 
 from ..argb_effects import MODES, render_effect
 from ..openrgb_native import OpenRGBNativeServer
-from .openrgb import RGB_POLL_SECONDS
+from .openrgb import OpenRgbBridge, RGB_POLL_SECONDS
 from .transport import RequestError
 
 
@@ -52,9 +52,10 @@ class Studio:
 
 
 class RgbOwner:
-    def __init__(self, bridge, native_port):
+    def __init__(self, bridge, native_port, *, e131_port=None):
         self.bridge = bridge
         self.native_port = native_port
+        self.e131_port = bridge.address[1] if bridge is not None else e131_port
         self.owner = 'e131' if bridge else None  # Preserve --openrgb's opt-in behavior.
         self.sdk = None
         self.game = None
@@ -70,6 +71,7 @@ class RgbOwner:
         active = bool(session) and (self.owner == 'e131' or session == self.session)
         owner = self.owner if active else None
         return dict(owner=owner, error=self.error, sdk_allowed=self.native_port is not None,
+                    e131_allowed=self.e131_port is not None,
                     sdk_address=self.sdk.address if owner == 'sdk' and self.sdk else None,
                     e131_address=self.bridge.address if self.bridge else None,
                     channels=(list(self.studio.channels(self.counts)) if owner == 'studio' and self.studio else
@@ -110,16 +112,20 @@ class RgbOwner:
                 or len(set(channels)) != len(channels) or not _integer(brightness, 0, 255)):
             raise RequestError('Choose distinct available game channels and brightness from 0 to 255.')
 
-    def start_game(self, controller, channels, brightness):
+    def start_game(self, controller, channels, brightness, *, game='cs2', port=None):
         self.validate_game(channels, brightness)
         if self.game is None:
             raise RequestError('Game integration is unavailable.', 409)
+        try:
+            self.game.validate_selection(game, port)
+        except ValueError as exc:
+            raise RequestError(str(exc)) from exc
         session, counts = controller.usb_rgb_layout()
         if any(not counts[ch - 1] for ch in channels):
             raise RequestError('Configure LEDs on every selected game channel first.', 409)
         self.stop()
         try:
-            self.game.configure(True, channels, brightness)
+            self.game.configure(True, channels, brightness, game=game, port=port)
         except ValueError as exc:
             raise RequestError('Invalid game lighting settings.') from exc
         except OSError as exc:
@@ -138,13 +144,18 @@ class RgbOwner:
                 self.stop()
             return self.snapshot(controller.usb_rgb_session())
         if source == 'sdk' and self.native_port is None:
-            raise RequestError('Start Light with --openrgb-sdk to allow the local SDK server.', 409)
-        if source == 'e131' and self.bridge is None:
-            raise RequestError('Start Light with --openrgb to enable the local E1.31 listener.', 409)
+            raise RequestError('Дозвольте OpenRGB SDK у налаштуваннях OpenRGB / мережа.', 409)
+        if source == 'e131' and self.e131_port is None:
+            raise RequestError('Дозвольте E1.31 у налаштуваннях OpenRGB / мережа.', 409)
         studio = Studio.parse(config) if source == 'studio' else None
         session, counts = controller.usb_rgb_layout()
         if not any(counts) or (studio and studio.targets and any(not counts[ch - 1] for ch in studio.targets)):
             raise RequestError('No LEDs configured for this RGB target.', 409)
+        if source == 'e131' and self.bridge is None:
+            try:
+                self.bridge = OpenRgbBridge(self.e131_port)
+            except OSError as exc:
+                raise RequestError(f'Не вдалося відкрити E1.31 на 127.0.0.1:{self.e131_port}/UDP.', 409) from exc
         self.stop()
         if source == 'sdk':
             assert self.native_port is not None

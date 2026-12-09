@@ -12,6 +12,8 @@ import time
 from threading import Lock
 from typing import cast
 
+from ..openrgb_native import PORT as SDK_PORT
+from ..sacn_bridge import SACN_PORT
 from . import firmware_update as firmware
 from . import profiles
 from .connection import settings_path
@@ -23,6 +25,7 @@ from .layout import parse_json
 from .lighting_inputs import LightingInputs
 from .openrgb import OpenRgbBridge
 from .rgb import MODES as STUDIO_MODES, RgbOwner
+from .rgb_settings import RgbSettings
 from .sensors import LightSensors
 from .transport import LightSerial, RequestError
 from .update_flow import Updates
@@ -77,6 +80,7 @@ POST_FIELDS = {
     "/api/lighting": {"action", "value"},
     "/api/lighting/inputs": {"action", "value"},
     "/api/rgb": {"action", "source", "config"},
+    "/api/rgb/settings": {"sdk", "e131", "confirm"},
     "/api/gpio": {"revision", "channel", "pin", "confirm"},
     "/api/gpio/map": {"revision", "pins", "confirm"},
     "/api/gpio/reboot": {"revision", "confirm"},
@@ -110,8 +114,15 @@ class LightServer(HTTPServer):
     allow_reuse_port = False
 
     def __init__(self, port, controller, sensors, openrgb_port, openrgb_native_port, usb_flash, ota_send, updates,
-                 profiles_path=None, lan=None, auto_discovery=None):
-        self.rgb = RgbOwner(None, openrgb_native_port)
+                 profiles_path=None, lan=None, auto_discovery=None, rgb_settings_path=None):
+        if rgb_settings_path is None and controller is None:
+            rgb_settings_path = settings_path().with_name('rgb-settings.json')
+        self.rgb_settings = RgbSettings(rgb_settings_path, sdk=openrgb_native_port is not None,
+                                        e131=openrgb_port is not None)
+        self._rgb_sdk_port = SDK_PORT if openrgb_native_port is None else openrgb_native_port
+        self._rgb_e131_port = SACN_PORT if openrgb_port is None else openrgb_port
+        self.rgb = RgbOwner(None, self._rgb_sdk_port if self.rgb_settings.sdk else None,
+                            e131_port=self._rgb_e131_port if self.rgb_settings.e131 else None)
         self.updates = None  # Only a successfully bound server owns the update workers.
         self.reactive_sensors = lambda: []
         self.lighting_inputs = LightingInputs(lambda: self.reactive_sensors())
@@ -121,9 +132,10 @@ class LightServer(HTTPServer):
         self._host_queue = deque(maxlen=8)
         self._host_status = dict(state='AWAKE', event='process_start', source='application')
         super().__init__((HOST, port), LightHandler)
-        if openrgb_port is not None:
+        if openrgb_port is not None and not self.rgb_settings.saved and not self.rgb_settings.error:
             try:
-                self.rgb = RgbOwner(OpenRgbBridge(openrgb_port), openrgb_native_port)
+                self.rgb.bridge = OpenRgbBridge(openrgb_port)
+                self.rgb.owner = 'e131'  # Preserve the legacy launch flag until an explicit GUI save.
             except OSError as exc:
                 self.server_close()
                 raise OSError(f"OpenRGB could not bind 127.0.0.1:{openrgb_port}/UDP: {exc}") from exc
@@ -177,6 +189,23 @@ class LightServer(HTTPServer):
 
     def stop_rgb(self, *, keep_e131=False):
         self.rgb.stop(keep_e131=keep_e131)
+
+    def configure_rgb(self, sdk, e131):
+        try:
+            # Commit preferences before touching any active listener or source.
+            self.rgb_settings.save(sdk, e131)
+        except ValueError as exc:
+            raise RequestError(str(exc)) from exc
+        except OSError as exc:
+            raise RequestError('Не вдалося зберегти дозволи OpenRGB.', 503) from exc
+        if (self.rgb.owner == 'sdk' and not sdk) or (self.rgb.owner == 'e131' and not e131):
+            self.stop_rgb()
+        if not e131 and self.rgb.bridge is not None:
+            bridge, self.rgb.bridge = self.rgb.bridge, None
+            bridge.close()
+        self.rgb.native_port = self._rgb_sdk_port if sdk else None
+        self.rgb.e131_port = self._rgb_e131_port if e131 else None
+        return self.rgb_settings.snapshot()
 
     def pause_rgb_for_update(self):
         self.lighting_inputs.reset()
@@ -239,9 +268,9 @@ class LightServer(HTTPServer):
 
 def create_server(controller=None, sensors=None, *, port=PORT, openrgb_port=None, openrgb_native_port=None,
                   usb_flash=firmware.flash_app, ota_send=firmware.send_ota, updates: Updates | None = None,
-                  profiles_path=None, lan=None, auto_discovery=None):
+                  profiles_path=None, lan=None, auto_discovery=None, rgb_settings_path=None):
     return LightServer(port, controller, sensors, openrgb_port, openrgb_native_port, usb_flash, ota_send, updates,
-                       profiles_path, lan, auto_discovery)
+                       profiles_path, lan, auto_discovery, rgb_settings_path)
 
 
 class LightHandler(BaseHTTPRequestHandler):
@@ -315,6 +344,9 @@ class LightHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._allowed():
             return
+        if self.path == '/api/rgb/settings':
+            self._json(200, self.light.rgb_settings.snapshot())
+            return
         if self.path == '/api/games':
             self._json(200, self.light.games.snapshot())
             return
@@ -364,7 +396,8 @@ class LightHandler(BaseHTTPRequestHandler):
                 if state['lan']['reserved']:
                     state['auto_connect']['armed'] = lan_auto['armed']
             device_session = state.get('lan', {}).get('session') or state['session']
-            state['rgb'] = {**self.light.rgb.snapshot(device_session), 'studio_modes': STUDIO_MODES}
+            state['rgb'] = {**self.light.rgb.snapshot(device_session), 'studio_modes': STUDIO_MODES,
+                            'permissions': self.light.rgb_settings.snapshot()}
             state['games'] = self.light.games.snapshot()
             state['host_lifecycle'] = self.light._host_status
             state.update(self.light.profiles.index())
@@ -453,8 +486,10 @@ class LightHandler(BaseHTTPRequestHandler):
             body = parse_json(raw.decode("utf-8"))
         except (ValueError, TimeoutError, RecursionError) as exc:
             raise RequestError("Expected a valid JSON object.") from exc
-        if not isinstance(body, dict) or (body.keys() != POST_FIELDS[self.path] and
-                not (self.path == '/api/wifi/read' and body.keys() == {'session'})):
+        optional = {'game', 'port'} if self.path in ('/api/games', '/api/games/config') else set()
+        if not isinstance(body, dict) or (not (POST_FIELDS[self.path] <= body.keys()
+                and not body.keys() - POST_FIELDS[self.path] - optional)
+                and not (self.path == '/api/wifi/read' and body.keys() == {'session'})):
             raise RequestError("Unexpected request fields.")
         return body
 
@@ -527,6 +562,12 @@ class LightHandler(BaseHTTPRequestHandler):
             if (self.path == '/api/connect' and self.light.lan is not None
                     and self.light.lan.reserved):
                 raise RequestError('Disconnect LAN before changing the USB connection.', 409)
+            if self.path == '/api/rgb/settings':
+                body = self._read_body()
+                if body['confirm'] is not True:
+                    raise RequestError('Підтвердіть зміну дозволів OpenRGB.')
+                self._json(200, self.light.configure_rgb(body['sdk'], body['e131']))
+                return
             if self.path == '/api/windows-host':
                 host = self.light.windows_host
                 if host is None:
@@ -560,11 +601,14 @@ class LightHandler(BaseHTTPRequestHandler):
                 self._json(200, {'ok': True})
                 return
             if self.path == '/api/games/config':
-                if self._read_body()['confirm'] is not True:
+                body = self._read_body()
+                if body['confirm'] is not True:
                     raise RequestError('Confirm the game configuration download.')
                 try:
-                    self._json(200, self.light.games.export_config())
-                except (OSError, ValueError) as exc:
+                    self._json(200, self.light.games.export_config(game=body.get('game', 'cs2'), port=body.get('port')))
+                except ValueError as exc:
+                    raise RequestError(str(exc)) from exc
+                except OSError as exc:
                     raise RequestError('Could not prepare the local game configuration.', 503) from exc
                 return
             if self.path == '/api/games':
@@ -573,7 +617,8 @@ class LightHandler(BaseHTTPRequestHandler):
                     raise RequestError('Confirm a game lighting start or stop.')
                 controller, _ = self._request_device(required=True)
                 if body['action'] == 'start':
-                    self.light.rgb.start_game(controller, body['channels'], body['brightness'])
+                    self.light.rgb.start_game(controller, body['channels'], body['brightness'],
+                                               game=body.get('game', 'cs2'), port=body.get('port'))
                 else:
                     self.light.rgb.validate_game(body['channels'], body['brightness'])
                     if self.light.rgb.owner == 'game':
@@ -679,7 +724,8 @@ class LightHandler(BaseHTTPRequestHandler):
                     controller, session = self._request_device(required=True)
                 if action == 'apply' and self.light.rgb.snapshot(session)['owner']:
                     raise RequestError('Спочатку зупиніть потік RGB. Профіль не змінює джерело підсвітки.', 409)
-                self._json(200, self.light.profiles.operate(controller, action, value, session))
+                self._json(200, self.light.profiles.operate(controller, action, value, session,
+                                                           inputs=self.light.lighting_inputs))
                 return
             elif self.path == '/api/lighting/inputs':
                 result = self.light.lighting_inputs.apply(controller, session,
@@ -734,7 +780,11 @@ class LightHandler(BaseHTTPRequestHandler):
                 self.light.stop_rgb()
                 controller.apply(body["channel"], body["kind"], body["value"])
         except RequestError as exc:
-            self._error(exc.status, str(exc))
+            report = getattr(exc, 'profile_apply', None) if self.path == '/api/argb/profiles' else None
+            if isinstance(report, dict):
+                self._json(exc.status, {'error': str(exc), 'profile_apply': report})
+            else:
+                self._error(exc.status, str(exc))
             return
         self._json(200, {"ok": True})
 

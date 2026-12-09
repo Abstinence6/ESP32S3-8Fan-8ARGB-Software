@@ -4,6 +4,7 @@ import unittest
 from urllib.parse import urlsplit
 
 from pc_app.tests import test_light_browser as browser_fixture
+from pc_app.light.game_protocols import catalog
 from playwright.sync_api import expect
 
 
@@ -29,13 +30,17 @@ class GamesBrowserTest(unittest.TestCase):
                 self.game_requests.append((value, request.headers))
                 self.game.update(enabled=value['action'] == 'start', listening=value['action'] == 'start',
                                  channels=value['channels'], brightness=value['brightness'])
+                self.game.update({key: value[key] for key in ('game', 'port') if key in value})
                 route.fulfill(json={'ok': True, 'games': self.game})
             else:
                 route.fulfill(json=self.game)
             return
         if path == '/api/games/config':
             self.game_requests.append((request.post_data_json, request.headers))
-            route.fulfill(json={'filename': 'gamestate_integration_fanargb_light.cfg', 'text': 'synthetic-local-config'})
+            game = request.post_data_json.get('game', 'cs2')
+            filename = ('gamestate_integration_fanargb_light.cfg' if game == 'cs2' else
+                        'gamestate_integration_fanargb_light_dota2.cfg' if game == 'dota2' else f'fanargb_light_{game}_setup.txt')
+            route.fulfill(json={'filename': filename, 'text': 'synthetic-local-config'})
             return
         return browser_fixture.LightBrowserSmoke.route(self, route)
 
@@ -98,4 +103,64 @@ class GamesBrowserTest(unittest.TestCase):
         self.state['lan']['authenticated'] = True
         self.page.evaluate('readState()')
         expect(self.page.locator('#game-start')).to_be_enabled()
+        self.assertEqual(self.page_errors, [])
+
+    def test_real_catalog_defaults_to_dota_and_exports_selected_udp_port_without_start(self):
+        self.game['catalog'] = catalog()
+        self.open_games()
+        expect(self.page.locator('#game-select')).to_have_value('dota2')
+        self.assertEqual(self.page.locator('#game-select option').count(), 9)
+        self.page.locator('#game-select').select_option('forza')
+        expect(self.page.locator('#game-port')).to_have_value('20055')
+        self.page.locator('#game-port').fill('24567')
+        self.page.locator('#light-game-integration summary').click()
+        expect(self.page.locator('#game-setup-text')).to_contain_text('Data Out')
+        expect(self.page.locator('#game-titles')).to_contain_text('Forza Horizon 6')
+        expect(self.page.locator('#game-endpoint')).to_contain_text('127.0.0.1:24567')
+        with self.page.expect_download() as captured:
+            self.page.locator('#game-config-export').click()
+        self.assertEqual(captured.value.suggested_filename, 'fanargb_light_forza_setup.txt')
+        self.assertEqual(self.game_requests[0][0], {'game': 'forza', 'port': 24567, 'confirm': True})
+        self.assertFalse(self.game['enabled'])
+        self.assertNotIn('synthetic-local-config', self.page.content())
+        self.assertEqual(self.page_errors, [])
+
+    def test_selected_game_version_and_custom_port_require_an_explicit_session_action(self):
+        self.game['catalog'] = catalog()
+        self.open_games()
+        self.page.locator('#game-select').select_option('f1_26')
+        self.page.locator('#game-port').fill('24568')
+        self.assertEqual(self.game_requests, [])
+        self.page.locator('#game-start').click()
+        expect(self.page.locator('#game-stop')).to_be_enabled()
+        body, headers = self.game_requests[0]
+        self.assertEqual(body['game'], 'f1_26')
+        self.assertEqual(body['port'], 24568)
+        self.assertEqual(headers.get('x-light-usb-session'), browser_fixture.USB_SESSION)
+        self.page.locator('#game-select').select_option('beamng')
+        expect(self.page.locator('#game-port')).to_have_value('4444')
+        self.assertEqual(len(self.game_requests), 1)
+        self.page.locator('#game-stop').click()
+        expect(self.page.locator('#game-status')).to_contain_text('вимкнено')
+        self.assertEqual(self.game_requests[-1][0]['game'], 'f1_26')
+        self.assertEqual(self.game_requests[-1][0]['port'], 24568)
+        self.assertEqual(self.page_errors, [])
+
+    def test_invalid_port_diagnostics_and_new_catalog_fit_small_screen(self):
+        self.game.update(catalog=catalog(), received=12, rejected=3, ignored=4,
+                         last_rejection='Unsupported F1 format, packet version, or session.')
+        self.open_games()
+        self.page.locator('#game-select').select_option('forza')
+        for value in ('0', '5300', '65536', '1.5'):
+            self.page.locator('#game-port').fill(value)
+            expect(self.page.locator('#game-start')).to_be_disabled()
+            expect(self.page.locator('#game-config-export')).to_be_disabled()
+        self.page.locator('#game-port').fill('20055')
+        expect(self.page.locator('#game-start')).to_be_enabled()
+        expect(self.page.locator('#game-diagnostics')).to_contain_text('відхилено: 3')
+        self.page.locator('#light-game-integration summary').click()
+        for width in (360, 1440):
+            self.page.set_viewport_size({'width': width, 'height': 900})
+            self.assert_page_fits()
+        self.assertEqual(self.game_requests, [])
         self.assertEqual(self.page_errors, [])

@@ -76,9 +76,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Run the PC-local FanARGB Light browser UI.")
     parser.add_argument("--no-browser", action="store_true", help="Start without opening a browser.")
     parser.add_argument(START_IN_TRAY, action="store_true", help="Start in the Windows notification area.")
-    parser.add_argument("--openrgb", action="store_true", help="Enable the local OpenRGB E1.31 to USB bridge (127.0.0.1:5568/UDP).")
+    parser.add_argument("--openrgb", action="store_true", help="Legacy E1.31 opt-in (127.0.0.1:5568/UDP); saved GUI permissions take precedence.")
     parser.add_argument("--openrgb-sdk", action="store_true",
-                        help="Allow starting the local OpenRGB SDK server in Light (127.0.0.1:6743/TCP).")
+                        help="Legacy SDK opt-in (127.0.0.1:6743/TCP); saved GUI permissions take precedence.")
     args = parser.parse_args(argv)
     try:
         restart_args = tuple(flag for flag in allowed_restart_args if flag in argv)
@@ -120,9 +120,9 @@ def run(server, args, verify):
         server.reactive_sensors = sensors.reactive_snapshot
         print(f"FanARGB Light: {server.origin}", flush=True)
         if server.openrgb is not None:
-            print(f"OpenRGB E1.31: {HOST}:{SACN_PORT}/UDP (connect USB in Light)", flush=True)
-        if args.openrgb_sdk:
-            print(f"OpenRGB SDK: {HOST}:{SDK_PORT}/TCP (start in Light after connecting USB)", flush=True)
+            print(f"OpenRGB E1.31: {HOST}:{SACN_PORT}/UDP (connect USB or paired LAN in Light)", flush=True)
+        if server.rgb_settings.sdk:
+            print(f"OpenRGB SDK: {HOST}:{SDK_PORT}/TCP (start in Light after connecting USB or paired LAN)", flush=True)
         try:
             if verify is not None:
                 def verify_and_open():

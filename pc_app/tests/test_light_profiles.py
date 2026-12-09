@@ -168,6 +168,8 @@ class ProfileTest(unittest.TestCase):
         status, result = self.action('apply', **target)
         self.assertEqual(status, 409, result)
         self.assertNotIn('verified', result)
+        self.assertEqual(result['profile_apply']['zones'], [dict(channel=1, state='failed')])
+        self.assertFalse(result['profile_apply']['complete'])
         self.wire.fail_brightness = False
         status, result = self.action('apply', **target)
         self.assertEqual(status, 200, result)

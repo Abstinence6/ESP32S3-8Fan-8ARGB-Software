@@ -46,6 +46,43 @@ class LightingInputs:
                 rows[key] = row
         return rows
 
+    def capture_profile(self, wire, session, slots):
+        """Copy only sources explicitly bound in this live controller session."""
+        wire.require_usb_session(session)
+        if self._session != session:
+            raise RequestError('Прив’яжіть датчики ПК у поточному з’єднанні перед збереженням профілю.', 409)
+        readings = self._readings()
+        result = [dict(slot=slot, source=self._slots[slot - 1]) for slot in sorted(slots)]
+        if any(row['source'] not in readings for row in result):
+            raise RequestError('Реактивний профіль потребує доступного датчика ПК для кожного використаного слота.', 409)
+        return result
+
+    def prepare_profile(self, wire, session, bindings):
+        """Validate sources before any profile writes; do not change host inputs."""
+        wire.require_usb_session(session)
+        readings = self._readings()
+        if any(row['source'] not in readings for row in bindings):
+            raise RequestError('Датчик ПК із профілю недоступний. Виберіть доступне джерело і збережіть профіль знову.', 409)
+        wire.lighting_inputs(session, 'RFX', authorize=True)
+        return dict(session=session, previous_session=self._session, previous_slots=self._slots.copy(),
+                    bindings=[dict(row) for row in bindings])
+
+    def commit_profile(self, wire, plan):
+        """Restore preferences only after device confirmation; never grant audio."""
+        session = plan['session']
+        wire.require_usb_session(session)
+        if self._session != plan['previous_session'] or self._slots != plan['previous_slots']:
+            raise RequestError('Прив’язки датчиків змінилися під час застосування профілю.', 409)
+        readings = self._readings()
+        if any(row['source'] not in readings for row in plan['bindings']):
+            raise RequestError('Датчик ПК став недоступним. Налаштування зон підтверджено, прив’язки не відновлено.', 409)
+        if self._session != session:
+            self.reset()
+            self._session = session
+        for row in plan['bindings']:
+            self._slots[row['slot'] - 1] = row['source']
+        self._next_sensor_send = 0.0
+
     def apply(self, wire, session, action, value):
         wire.require_usb_session(session)
         if self._session != session:

@@ -32,6 +32,8 @@ const gpioPinDrafts = new Map();
 const gpioCountDrafts = new Map();
 let lightingDiagnostics = null;
 let lastDeviceSession = null;
+let rgbPermissionsDirty = false;
+let rgbPermissionsNote = '';
 const usbSession = (state = snapshot) => state?.connected && !state.firmware?.active ? state.session ?? null : null;
 const lanSession = (state = snapshot) => state?.lan?.advanced && !state.firmware?.active ? state.lan.session ?? null : null;
 const deviceSession = (state = snapshot) => usbSession(state) ?? lanSession(state);
@@ -40,7 +42,7 @@ const devicePort = () => lanSession() ? snapshot.lan.identity.ip : snapshot?.por
 const liveChannels = () => lanSession() ? snapshot.lan.channels : snapshot?.channels ?? [];
 const hostRequest = (path) => path === '/api/pc-sensors' || path.startsWith('/api/pc-sensors/') || path.startsWith('/api/lan/') ||
   ['/api/state', '/api/connect', '/api/disconnect', '/api/auto-connect', '/api/releases/windows',
-    '/api/windows-host', '/api/sensor-history', '/api/games/config'].includes(path);
+    '/api/windows-host', '/api/sensor-history', '/api/games/config', '/api/rgb/settings'].includes(path);
 
 function setText(id, text) {
   const node = byId(id);
@@ -304,6 +306,7 @@ async function request(path, body) {
   if (!response.ok) {
     const error = new Error(nonempty(data?.error) ? data.error : `Помилка локального сервера (HTTP ${response.status}).`);
     error.status = response.status;
+    if (data?.profile_apply && typeof data.profile_apply === 'object') error.profile_apply = data.profile_apply;
     throw error;
   }
   if (body !== undefined && (nonempty(data?.error) || data?.ok === false)) {
@@ -1898,6 +1901,34 @@ function rgbAction(action, source, config = {}) {
   });
 }
 
+function renderRgbPermissions() {
+  const permissions = snapshot?.rgb?.permissions;
+  const supported = typeof permissions?.sdk === 'boolean' && typeof permissions?.e131 === 'boolean';
+  const restarting = ['preparing', 'staged', 'restarting'].includes(snapshot?.updates?.windows?.restart);
+  for (const key of ['sdk', 'e131']) {
+    const input = byId(`rgb-${key}-enabled`);
+    if (supported && !rgbPermissionsDirty) input.checked = permissions[key];
+    input.disabled = busy || restarting || !supported;
+  }
+  byId('rgb-permissions-save').disabled = busy || restarting || !supported ||
+    (!rgbPermissionsDirty && permissions.saved && !permissions.error);
+  const message = permissions?.error || (rgbPermissionsDirty ? 'Є незбережені дозволи.' : rgbPermissionsNote);
+  setUiStatus('rgb-permissions-status', message, permissions?.error ? 'error' :
+    rgbPermissionsDirty ? 'warning' : rgbPermissionsNote ? 'success' : 'muted');
+}
+
+function saveRgbPermissions(event) {
+  event.preventDefault();
+  if (byId('rgb-permissions-save').disabled) return;
+  const value = {sdk: byId('rgb-sdk-enabled').checked, e131: byId('rgb-e131-enabled').checked, confirm: true};
+  runAction('/api/rgb/settings', value, () => Boolean(snapshot?.rgb?.permissions), (data) => {
+    requireReadback(data?.sdk === value.sdk && data?.e131 === value.e131 && data?.saved === true,
+      'Локальний сервер не підтвердив збереження дозволів OpenRGB.');
+    rgbPermissionsDirty = false;
+    rgbPermissionsNote = 'Дозволи збережено';
+  });
+}
+
 const studioValue = (key) => byId(`case-studio-${key}`).value;
 const studioScope = (value) => document.querySelector(`input[name="case-scope"][value="${value}"]`);
 const studioHasNumbers = () => ['brightness', 'speed'].every((key) => studioValue(key) !== '');
@@ -1936,6 +1967,7 @@ function studioPreset(load) {
 
 function renderRgb(studio, online) {
   const rgb = snapshot?.rgb;
+  renderRgbPermissions();
   const modes = rgb?.studio_modes;
   const mode = byId('case-studio-mode');
   if (modes?.length && mode.options.length === 0) setOptions('case-studio-mode', modes.map((name) => [name, name]));
@@ -1948,16 +1980,17 @@ function renderRgb(studio, online) {
   byId('case-studio-start').disabled = !canStream || !targets || !studioHasNumbers() || !validStudioDraft(studioDraft());
   byId('case-studio-stop').disabled = !canStream || owner !== 'studio';
   byId('rgb-sdk-start').disabled = !canStream || !rgb?.sdk_allowed || owner === 'sdk';
-  byId('rgb-e131-start').disabled = !canStream || !rgb?.e131_address || owner === 'e131';
+  byId('rgb-e131-start').disabled = !canStream || !(rgb?.e131_allowed ?? rgb?.e131_address) || owner === 'e131';
   byId('rgb-stop').disabled = !canStream || !owner;
   setText('rgb-sdk-address', rgb?.sdk_address ? `${rgb.sdk_address.join(':')}/TCP` : '127.0.0.1:6743/TCP');
   const label = owner === 'studio' ? `Studio · ARGB ${rgb.channels.map(padId).join(', ')}` :
     owner === 'sdk' ? 'OpenRGB SDK активний' :
-    owner === 'e131' ? `E1.31 · ${rgb.e131_address.join(':')}/UDP` : 'Зупинено';
+    owner === 'e131' ? `E1.31 · ${rgb.e131_address.join(':')}/UDP` :
+    owner === 'game' ? 'Ігрове джерело увімкнено' : 'Зупинено';
   const status = [label, rgb?.error].filter(Boolean).join(' · ');
   setUiStatus('rgb-owner', status, rgb?.error ? 'error' : owner ? 'success' : 'muted');
   setUiStatus('case-studio-status', !studio ? '' : rgb?.error ||
-    (owner === 'studio' ? 'Працює' : owner === 'sdk' ? 'Керує OpenRGB' : owner === 'e131' ? 'Керує E1.31' : 'Зупинено'),
+    (owner === 'studio' ? 'Працює' : owner === 'sdk' ? 'Керує OpenRGB' : owner === 'e131' ? 'Керує E1.31' : owner === 'game' ? 'Керує гра' : 'Зупинено'),
     rgb?.error ? 'error' : owner === 'studio' ? 'success' : 'muted');
 }
 
@@ -3038,6 +3071,12 @@ function bindCaseEffects() {
   byId('rgb-sdk-start').addEventListener('click', () => rgbAction('start', 'sdk'));
   byId('rgb-e131-start').addEventListener('click', () => rgbAction('start', 'e131'));
   byId('rgb-stop').addEventListener('click', () => rgbAction('stop', null));
+  byId('rgb-permissions-form').addEventListener('submit', saveRgbPermissions);
+  for (const key of ['sdk', 'e131']) byId(`rgb-${key}-enabled`).addEventListener('change', () => {
+    rgbPermissionsDirty = true;
+    rgbPermissionsNote = '';
+    renderRgbPermissions();
+  });
   byId('case-group-form').addEventListener('input', restartCasePreview);
   previewMotion.addEventListener('change', restartCasePreview);
   document.addEventListener('visibilitychange', restartCasePreview);
@@ -4463,6 +4502,7 @@ let profileLast = null;
 let profileFeedback = null;
 let profileContext = null;
 let profileDialogError = '';
+let profileApplyResult = null;
 let profileMenuKey = '';
 let profileListKey = '';
 
@@ -4525,7 +4565,7 @@ function renderProfileBank() {
   const note = {
     manage: bankError || '', create: '',
     update: `Оновити «${entry?.name}» поточними налаштуваннями?`,
-    apply: `«${entry?.name}» · ефекти, яскравість і групи`,
+    apply: `«${entry?.name}» · ефекти, яскравість і групи${entry?.geometry ? ' · XYZ' : ''}${entry?.bindings ? ' · датчики ПК' : ''}`,
     rename: '', delete: `Видалити «${entry?.name}»?`, import: '',
   };
   setText('argb-profile-dialog-title', title[action]);
@@ -4533,9 +4573,10 @@ function renderProfileBank() {
   setText('argb-profile-dialog-note', dialogNote);
   byId('argb-profile-dialog-note').hidden = !dialogNote;
   const actionable = managing || profileContextCurrent(profileContext);
-  const error = profileDialogError || (!actionable ? 'Профіль, USB-з’єднання або список каналів змінилися. Відкрийте дію знову.' : '');
+  const error = profileDialogError || (!actionable ? 'Профіль, з’єднання або список каналів змінилися. Відкрийте дію знову.' : '');
   setText('argb-profile-error', error);
   byId('argb-profile-error').hidden = !error;
+  paintProfileResult();
   const list = byId('argb-profile-list');
   list.hidden = !managing;
   byId('argb-profile-name-field').hidden = !naming;
@@ -4574,8 +4615,9 @@ function renderProfileBank() {
       button('Оновити', 'update', !canCapture);
       button('Назва', 'rename');
       button('Видалити', 'delete');
-      const download = groupButton('Експорт Main', () => exchangeProfile('export', {id: entry.id, revision: entry.revision}),
-        `Експорт Main: ${entry.name}`);
+      const format = entry.format === 'light' ? 'Light' : 'Main';
+      const download = groupButton(`Експорт ${format}`, () => exchangeProfile('export', {id: entry.id, revision: entry.revision}),
+        `Експорт ${format}: ${entry.name}`);
       download.disabled = busy;
       actions.append(download);
     }
@@ -4602,9 +4644,49 @@ function paintProfilePreview(entries, notes) {
       list.append(line('li', `Група ${padId(group.slot)} · ${nativeModes[group.pattern - 1]} · ${groupLayoutLabels[group.layout]} · ` +
         `порядок ${group.channels.map(padId).join(' → ')} · активні ${active.map(padId).join(', ')}`));
     }
+    if (entry.geometry) {
+      list.append(line('li', `XYZ · спільні розміри корпусу ${entry.geometry.box.join(' × ')} мм`));
+      for (const row of entry.geometry.channels) {
+        list.append(line('li', `ARGB ${padId(row.channel)} · ${row.kind === 'FAN' ? 'вентилятор' : 'стрічка'} · ` +
+          `центр ${row.center.join(', ')} мм · розмір ${row.size} мм · U ${row.u.join(', ')} · V ${row.v.join(', ')}`));
+      }
+    }
+    for (const row of entry.bindings ?? []) list.append(line('li', `Датчик ПК · слот ${row.slot} · ${row.source}`));
+    if (entry.zones.some((row) => row.effect === 'audio')) {
+      list.append(line('li', 'Захоплення аудіо вмикається окремо. Профіль відновлює параметри аудіоефекту.'));
+    }
     return [line('h3', `${entry.name} · ${profileScopeLabel(entry.channels)}`), list];
   }), ...notes.map((note) => line('p', note)));
   preview.hidden = !entries.length;
+}
+
+function paintProfileResult() {
+  const target = byId('argb-profile-result');
+  const saved = profileApplyResult?.context === profileContext ? profileApplyResult : null;
+  target.hidden = !saved;
+  target.replaceChildren();
+  if (!saved) return;
+  const names = {verified: 'Підтверджено', failed: 'Не застосовано повністю',
+    unconfirmed: 'Стан не підтверджено', not_attempted: 'Запис не виконувався', not_included: 'Не входить до профілю'};
+  const line = (label, state) => {
+    const node = document.createElement('p');
+    node.textContent = `${label} · ${names[state] ?? names.unconfirmed}`;
+    node.dataset.state = state;
+    return node;
+  };
+  const title = document.createElement('h3');
+  title.textContent = 'Результат спроби';
+  target.append(title);
+  if (saved.context.session !== managedSession()) {
+    const note = document.createElement('p');
+    note.textContent = 'Це результат попереднього з’єднання. Зчитайте поточний контролер перед новою спробою.';
+    target.append(note);
+  }
+  for (const row of saved.report.zones ?? []) target.append(line(`ARGB ${padId(row.channel)}`, row.state));
+  for (const [key, label] of [['geometry', 'Геометрія XYZ'], ['bindings', 'Прив’язки датчиків ПК']]) {
+    const part = saved.report[key];
+    if (part && part.state !== 'not_included') target.append(line(label, part.state));
+  }
 }
 
 function openProfileDialog(action, entry = null, back = false, incoming = null) {
@@ -4612,6 +4694,7 @@ function openProfileDialog(action, entry = null, back = false, incoming = null) 
   if (busy || (profileOnlineAction(action) && !profileScopeAvailable(channels))) return;
   profileContext = {action, entry, channels, back, incoming, session: managedSession(), mask: draft.argb_mask};
   profileDialogError = '';
+  profileApplyResult = null;
   paintProfilePreview(incoming?.entries ?? (action === 'apply' && !entry.builtin ? [entry] : []), incoming?.notes ?? []);
   const input = byId('argb-profile-name');
   input.value = action === 'rename' ? entry.name : '';
@@ -4643,6 +4726,7 @@ async function submitProfile(event) {
   if (action === 'import') value.document = incoming.document;
   if (['create', 'rename'].includes(action)) value.name = byId('argb-profile-name').value;
   profileDialogError = '';
+  profileApplyResult = null;
   profileFeedback = null;
   busy = true;
   let succeeded = false;
@@ -4654,6 +4738,15 @@ async function submitProfile(event) {
       profileLast = null;
       for (const channel of channels) invalidateChannelReadback(channel);
       for (const key of readbacks.keys()) if (key.startsWith('group:')) readbacks.delete(key);
+      sceneReadbacks.clear();
+      if (entry?.geometry) {
+        confirmedSpatial = null;
+        spatialEditBase = null;
+      }
+      if (entry?.bindings) {
+        inputReadback = null;
+        showSensorChoices();
+      }
       confirmedGroup = null;
       caseGroupNote = '';
     }
@@ -4681,6 +4774,7 @@ async function submitProfile(event) {
     }[action]};
     succeeded = true;
   } catch (error) {
+    if (action === 'apply' && error?.profile_apply) profileApplyResult = {context: ctx, report: error.profile_apply};
     profileDialogError = action === 'apply' ? `${messageFor(error)} Перевірте зчитаний стан перед новою спробою.` : messageFor(error);
   } finally {
     busy = false;
@@ -4738,7 +4832,7 @@ async function exchangeProfile(action, value, file) {
       const url = URL.createObjectURL(new Blob([JSON.stringify(result.document, null, 2) + '\n'], {type: 'application/json'}));
       const link = document.createElement('a');
       link.href = url;
-      link.download = 'FanARGB-Main-ARGB-profile.json';
+      link.download = result.format === 'light' ? 'FanARGB-Light-profile.json' : 'FanARGB-Main-ARGB-profile.json';
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     }

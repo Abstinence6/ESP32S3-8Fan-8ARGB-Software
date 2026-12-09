@@ -1,4 +1,4 @@
-"""Opt-in Counter-Strike 2 GSI input for Light's shared RGB stream owner.
+"""Opt-in game inputs for Light's shared RGB stream owner.
 
 The listener is loopback-only, bounded and token protected. It stores only a
 small visual theme, never raw game payloads, player identifiers or positions.
@@ -17,6 +17,7 @@ import threading
 import time
 
 from ..argb_effects import render_effect
+from . import game_protocols as protocols
 
 PORT = 8767
 FRESH_SECONDS = 5.0
@@ -31,6 +32,17 @@ THEMES = {
     'victory': ('Comet', (0, 255, 70), (180, 255, 90), 1.8),
     'defeat': ('Breathe', (110, 0, 0), (255, 20, 0), .6),
     'planted': ('Scanner', (255, 100, 0), (255, 0, 0), 2.2),
+    'radiant': ('Wave', (0, 180, 80), (170, 255, 30), 1.0),
+    'dire': ('Wave', (255, 40, 10), (160, 20, 130), 1.0),
+    'mana': ('Breathe', (20, 30, 255), (0, 160, 255), 1.4),
+    'cruise': ('Wave', (0, 100, 255), (0, 230, 170), .7),
+    'accelerating': ('Comet', (30, 255, 40), (255, 180, 0), 1.4),
+    'braking': ('Static', (255, 20, 0), (255, 20, 0), 1.0),
+    'shift': ('Breathe', (170, 0, 255), (0, 70, 255), 2.2),
+    'slip': ('Scanner', (255, 100, 0), (255, 20, 0), 1.8),
+    'fuel': ('Breathe', (255, 100, 0), (140, 25, 0), 1.0),
+    'warning': ('Breathe', (255, 20, 0), (120, 0, 0), 1.8),
+    'drs': ('Comet', (0, 230, 255), (0, 255, 50), 1.8),
 }
 
 
@@ -84,7 +96,7 @@ def _bounded(value, depth=0):
         raise ValueError('Non-finite GSI number.')
 
 
-def decode_event(body, secret):
+def decode_event(body, secret, *, game='cs2'):
     if not isinstance(body, bytes) or len(body) > MAX_BODY:
         raise ValueError('GSI body exceeds the limit.')
     data = json.loads(body, object_pairs_hook=_unique)
@@ -94,23 +106,32 @@ def decode_event(body, secret):
     token = _obj(data.get('auth')).get('token')
     if not isinstance(token, str) or not re.fullmatch('[0-9a-f]{48}', token) or not hmac.compare_digest(token, secret):
         raise PermissionError('Invalid GSI token.')
-    return cs2_theme(data)
+    if game == 'cs2':
+        return cs2_theme(data)
+    if game == 'dota2':
+        return protocols.dota2_theme(data)
+    raise ValueError('Unsupported GSI game.')
 
 
-def config_text(secret, port=PORT):
-    if not re.fullmatch('[0-9a-f]{48}', secret) or type(port) is not int or not 1 <= port <= 65535:
+def config_text(secret, port=PORT, *, game='cs2'):
+    entry, port = protocols.selection(game, port)
+    if type(secret) is not str or not re.fullmatch('[0-9a-f]{48}', secret) or entry['transport'] != 'http':
         raise ValueError('Invalid local GSI configuration.')
-    return ('"FanARGB Light CS2"\n{\n'
+    fields = ('"provider" "1" "map" "1" "round" "1" "player_id" "1" "player_state" "1"'
+              if game == 'cs2' else '"provider" "1" "map" "1" "player" "1" "hero" "1"')
+    name = 'CS2' if game == 'cs2' else 'Dota 2'
+    return (f'"FanARGB Light {name}"\n{{\n'
             f'    "uri" "http://127.0.0.1:{port}/gsi"\n'
             '    "timeout" "1.0"\n    "buffer" "0.2"\n    "throttle" "0.2"\n    "heartbeat" "2.0"\n'
             f'    "auth" {{ "token" "{secret}" }}\n'
-            '    "data" { "provider" "1" "map" "1" "round" "1" "player_id" "1" "player_state" "1" }\n}\n')
+            f'    "data" {{ {fields} }}\n}}\n')
 
 
 class EventReceiver:
     """One bounded request at a time; no unbounded worker or request queue."""
-    def __init__(self, secret, accept, *, port=PORT):
+    def __init__(self, secret, accept, *, port=PORT, game='cs2', observe=None):
         self.secret, self.accept = secret, accept
+        self.game, self.observe = game, observe or (lambda *_: None)
         self.closed = threading.Event()
         self._peer_lock, self._peer = threading.Lock(), None
         self.socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -124,7 +145,7 @@ class EventReceiver:
         except BaseException:
             self.socket.close()
             raise
-        self.worker = threading.Thread(target=self._serve, name='LightCS2', daemon=True)
+        self.worker = threading.Thread(target=self._serve, name='LightGameGSI', daemon=True)
 
     def start(self):
         self.worker.start()
@@ -169,9 +190,10 @@ class EventReceiver:
             raise ValueError('GSI body exceeds the limit.')
         while len(body) < length:
             body += receive(length - len(body))
-        theme = decode_event(body, self.secret)
+        theme = decode_event(body, self.secret, game=self.game)
         if not self.closed.is_set():
             self.accept(theme)
+            self.observe('received')
 
     def _serve(self):
         while not self.closed.is_set():
@@ -192,8 +214,10 @@ class EventReceiver:
                     self._request(peer)
                 except PermissionError:
                     status = '403 Forbidden'
+                    self.observe('rejected', 'Invalid GSI token.')
                 except (OSError, ValueError, UnicodeError, RecursionError):
                     status = '400 Bad Request'
+                    self.observe('rejected', 'Invalid or incomplete GSI request.')
                 try:
                     peer.settimeout(.05)
                     peer.sendall(f'HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n'.encode('ascii'))
@@ -215,6 +239,64 @@ class EventReceiver:
             self.worker.join(1.0)
 
 
+class DatagramReceiver:
+    """One loopback UDP socket, one worker, fixed receive buffer, no queues."""
+    def __init__(self, game, accept, *, port, clock=time.monotonic, observe=None):
+        self.accept, self.clock = accept, clock
+        self.observe = observe or (lambda *_: None)
+        self.decoder = protocols.decoder(game)
+        self.closed = threading.Event()
+        self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
+                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 64 * 1024)
+            self.socket.bind(('127.0.0.1', port))
+            self.socket.settimeout(.1)
+            self.port = self.socket.getsockname()[1]
+        except BaseException:
+            self.socket.close()
+            raise
+        self.worker = threading.Thread(target=self._serve, name='LightGameUDP', daemon=True)
+
+    def start(self):
+        self.worker.start()
+
+    def _serve(self):
+        while not self.closed.is_set():
+            try:
+                data, address = self.socket.recvfrom(protocols.MAX_DATAGRAM + 1)
+            except TimeoutError:
+                continue
+            except OSError as exc:
+                # Windows reports an oversized UDP datagram as WSAEMSGSIZE.
+                if getattr(exc, 'winerror', None) == 10040 or getattr(exc, 'errno', None) == 10040:
+                    self.observe('rejected', 'Game datagram exceeds the limit.')
+                    continue
+                return
+            if self.closed.is_set():
+                return
+            try:
+                if address[0] != '127.0.0.1' or len(data) > protocols.MAX_DATAGRAM:
+                    raise ValueError('Game datagram exceeds the limit or is not local.')
+                theme = self.decoder.parse(data, self.clock())
+            except ValueError as exc:
+                self.observe('rejected', str(exc))
+                continue
+            if not self.closed.is_set():
+                if theme is protocols.IGNORE:
+                    self.observe('ignored')
+                else:
+                    self.accept(theme)
+                    self.observe('received')
+
+    def close(self):
+        self.closed.set()
+        self.socket.close()
+        if self.worker.ident is not None and self.worker is not threading.current_thread():
+            self.worker.join(1.0)
+
+
 class GameIntegration:
     def __init__(self, settings: Path | None = None, *, port=PORT, clock=time.monotonic):
         if type(port) is not int or not 0 <= port <= 65535:
@@ -228,6 +310,19 @@ class GameIntegration:
         self._latest = (None, None)
         self._channels, self._brightness = [], 64
         self._error = None
+        self._game, self._selected_port = 'cs2', port or PORT
+        self._received = self._rejected = self._ignored = 0
+        self._last_rejection = None
+
+    validate_selection = staticmethod(protocols.selection)
+
+    def _selection(self, game, port):
+        entry, resolved = self.validate_selection(game, port)
+        # Existing constructor ports remain usable for embedders/tests. An API
+        # request must use 1..65535; only an explicit constructor zero is ephemeral.
+        if port is None and (self.port == 0 or game == 'cs2'):
+            resolved = self.port
+        return entry, resolved
 
     def _token(self):
         if self._secret is not None:
@@ -259,10 +354,17 @@ class GameIntegration:
         self._secret = token
         return token
 
-    def export_config(self):
-        return dict(filename='gamestate_integration_fanargb_light.cfg', text=config_text(self._token(), self.port or PORT))
+    def export_config(self, *, game='cs2', port=None):
+        entry, resolved = self._selection(game, port)
+        if resolved == 0:
+            resolved = self._receiver.port if self._receiver is not None and self._game == game else entry['port']
+        if entry['transport'] == 'http':
+            filename = 'gamestate_integration_fanargb_light.cfg' if game == 'cs2' else 'gamestate_integration_fanargb_light_dota2.cfg'
+            return dict(filename=filename, text=config_text(self._token(), resolved, game=game))
+        return dict(filename=f'fanargb_light_{game}_setup.txt', text=protocols.setup_text(game, resolved))
 
-    def configure(self, enabled, channels, brightness):
+    def configure(self, enabled, channels, brightness, *, game='cs2', port=None):
+        entry, resolved = self._selection(game, port)
         if (type(enabled) is not bool or type(channels) is not list or not 1 <= len(channels) <= 8
                 or any(type(ch) is not int or not 1 <= ch <= 8 for ch in channels)
                 or len(set(channels)) != len(channels)
@@ -270,6 +372,10 @@ class GameIntegration:
             raise ValueError('Choose unique game channels and brightness between 0 and 255.')
         self.stop()
         self._channels, self._brightness, self._error = list(channels), brightness, None
+        self._game, self._selected_port = game, resolved or entry['port']
+        with self._lock:
+            self._received = self._rejected = self._ignored = 0
+            self._last_rejection = None
         if not enabled:
             return self.snapshot()
         generation = self._generation
@@ -279,12 +385,24 @@ class GameIntegration:
                 if generation == self._generation:
                     self._latest = theme, self.clock()
 
+        def observe(kind, detail=None):
+            with self._lock:
+                if generation != self._generation:
+                    return
+                field = '_' + kind
+                setattr(self, field, min(getattr(self, field) + 1, 2**31 - 1))
+                if kind == 'rejected':
+                    self._last_rejection = detail
+
         try:
-            self._receiver = EventReceiver(self._token(), accept, port=self.port)
+            if entry['transport'] == 'http':
+                self._receiver = EventReceiver(self._token(), accept, port=resolved, game=game, observe=observe)
+            else:
+                self._receiver = DatagramReceiver(game, accept, port=resolved, clock=self.clock, observe=observe)
             self._receiver.start()
         except (OSError, ValueError, RuntimeError) as exc:
             self.stop()
-            self._error = 'Could not start the local Counter-Strike 2 receiver.'
+            self._error = f"Could not start the local {entry['name']} receiver; check the port and close other telemetry listeners."
             if isinstance(exc, RuntimeError):
                 raise OSError(self._error) from exc
             raise
@@ -303,12 +421,17 @@ class GameIntegration:
     def snapshot(self):
         with self._lock:
             theme, stamp = self._latest
+            received, rejected, ignored, rejection = self._received, self._rejected, self._ignored, self._last_rejection
         age = None if stamp is None else max(0.0, self.clock() - stamp)
-        active = self._receiver is not None
+        receiver = self._receiver
+        active = receiver is not None
         fresh = bool(active and theme is not None and age is not None and age <= FRESH_SECONDS)
-        return dict(game='cs2', enabled=active, listening=active, channels=list(self._channels),
-                    brightness=self._brightness, port=self._receiver.port if active else (self.port or PORT),
-                    fresh=fresh, theme=theme if fresh else None, age_seconds=age, error=self._error)
+        entry, _ = self.validate_selection(self._game)
+        return dict(game=self._game, enabled=active, listening=active, channels=list(self._channels),
+                    brightness=self._brightness, port=receiver.port if active else self._selected_port,
+                    fresh=fresh, theme=theme if fresh else None, age_seconds=age, error=self._error,
+                    catalog=protocols.catalog(), protocol=entry['protocol'], received=received,
+                    rejected=rejected, ignored=ignored, last_rejection=rejection)
 
     def frames(self, counts, now=None):
         now = self.clock() if now is None else now

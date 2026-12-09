@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from copy import deepcopy
 from pathlib import Path
 import re
 from secrets import token_hex
@@ -12,7 +13,8 @@ from ..case_layout import FIRST_SPATIAL, FIRST_SPATIAL_3D, MAX_LAYOUT, group_com
 from ..native_effects_protocol import MODES, make_fx_set
 from .layout import parse_json
 from .lighting import FX, _cap, _effect, _group, _int, _mask, _need, _positions, _rgb, _send
-from .transport import CHANNELS, RGB, RequestError, _solid_command
+from .transport import CHANNELS, RGB, DeviceRejected, RequestError, _solid_command
+from . import lighting_effects, profile_extensions as extended
 
 BUILTINS = {'zones': 'Кольори зон', 'rainbow': 'Rainbow', 'white': 'Білий', 'off': 'Без підсвітки',
             'warm': 'Теплий', 'cool': 'Холодний'}
@@ -66,7 +68,7 @@ def validate(action, value):
                 raise ValueError('Invalid document size.')
             value['document'] = parse_json(source)
         except (ValueError, RecursionError) as exc:
-            raise RequestError('Потрібен коректний JSON профілів Main (до 64 КіБ).') from exc
+            raise RequestError('Потрібен коректний JSON профілів Light або Main (до 64 КіБ).') from exc
     if 'id' in value:
         ident, rev = value['id'], value['revision']
         if not (_token(ident) and _token(rev) or action == 'apply' and
@@ -82,8 +84,9 @@ def validate(action, value):
         raise RequestError(str(exc)) from exc
 
 
-def _validate_scene(scene):
-    if not isinstance(scene, dict) or scene.keys() != {'zones', 'groups'}:
+def _validate_scene(scene, *, pending_bindings=False):
+    if (not isinstance(scene, dict) or not {'zones', 'groups'} <= scene.keys() or
+            scene.keys() - {'zones', 'groups', 'geometry', 'bindings'}):
         raise ValueError('Invalid profile scene.')
     zones, groups = scene['zones'], scene['groups']
     if not isinstance(zones, list) or not isinstance(groups, list):
@@ -137,20 +140,40 @@ def _validate_scene(scene):
             make_fx_set(ch, **fx)
             _rgb(fx['primary'])
             _rgb(fx['secondary'])
+        elif effect in ('reactive', 'audio'):
+            field = 'rfx' if effect == 'reactive' else 'audio'
+            fields.add(field)
+            lighting_effects._scene_command(effect, ch, zone[field])
         elif effect not in ('off', 'rainbow', 'group'):
             raise ValueError('Unsupported profile mode.')
         if zone.keys() != fields or (effect == 'group') != (ch in owners):
             raise ValueError('Режим каналу не відповідає активній групі.')
+    references = {zone['rfx']['source'] - 24 for zone in zones if zone['effect'] == 'reactive'}
+    if references and not pending_bindings or 'bindings' in scene:
+        extended.bindings(scene.get('bindings', []), references)
+    if 'geometry' in scene:
+        extended.geometry(scene['geometry'], channels)
     return channels
 
 
 def _preview(profile):
     scene = profile['scene']
-    return dict(name=profile['name'], channels=[row['channel'] for row in scene['zones']],
-                zones=[{k: v for k, v in row.items() if k != 'fx'} |
+    result = dict(name=profile['name'], channels=[row['channel'] for row in scene['zones']],
+                zones=[{k: v for k, v in row.items() if k not in ('fx', 'rfx', 'audio')} |
                        ({'pattern': row['fx']['mode']} if row['effect'] == 'native' else {}) for row in scene['zones']],
                 groups=[dict(slot=row['slot'], channels=row['group']['channels'], active=_active(row),
                              pattern=row['group']['mode'], layout=row['group']['layout']) for row in scene['groups']])
+    if 'geometry' in scene:
+        result['geometry'] = deepcopy(scene['geometry'])
+    if scene.get('bindings'):
+        result['bindings'] = deepcopy(scene['bindings'])
+    if _extended(scene):
+        result['format'] = 'light'
+    return result
+
+
+def _extended(scene):
+    return bool(scene.keys() - {'zones', 'groups'} or any(row['effect'] in ('reactive', 'audio') for row in scene['zones']))
 
 
 def _summary(profile):
@@ -275,7 +298,7 @@ class ProfileBank:
             if len(raw) > FILE_LIMIT:
                 raise ValueError('Profile bank too large.')
             data = parse_json(raw.decode('utf-8'))
-            if (data.keys() != {'version', 'profiles'} or type(data['version']) is not int or data['version'] != 1 or
+            if (data.keys() != {'version', 'profiles'} or type(data['version']) is not int or data['version'] not in (1, 2) or
                     not isinstance(data['profiles'], list) or len(data['profiles']) > LIMIT):
                 raise ValueError('Invalid profile bank schema.')
             # New built-in captions must not invalidate previously saved names.
@@ -294,7 +317,8 @@ class ProfileBank:
             raise RequestError('Локальне сховище профілів недоступне або пошкоджене.', 503) from exc
 
     def _save(self, profiles):
-        data = json.dumps({'version': 1, 'profiles': profiles}, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+        version = 2 if any(_extended(row['scene']) for row in profiles) else 1
+        data = json.dumps({'version': version, 'profiles': profiles}, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
         if len(data) > FILE_LIMIT:
             raise RequestError('Досягнуто ліміту локального сховища профілів.', 409)
         temporary = None
@@ -320,16 +344,19 @@ class ProfileBank:
         except RequestError as exc:
             return dict(argb_profiles=self.listing([]), argb_profiles_error=str(exc))
 
-    def operate(self, controller, action, value, session) -> dict[str, Any]:
+    def operate(self, controller, action, value, session, *, inputs=None) -> dict[str, Any]:
         ident = value.get('id')
         builtin = action == 'apply' and ident in BUILTINS
         profiles = [] if builtin else self._load()
         if action in ('import_preview', 'import'):
-            return self._import_main(profiles, value['document'], preview=action == 'import_preview')
+            return self._import(profiles, value['document'], preview=action == 'import_preview')
         profile = next((row for row in profiles if row['id'] == ident), None)
         if action != 'create' and not builtin and (profile is None or profile['revision'] != value['revision']):
             raise RequestError('Профіль змінився. Виберіть його знову.', 409)
         if action == 'export' and profile is not None:
+            if _extended(profile['scene']):
+                return dict(format='light', document=dict(application='FanARGBLight', version=1,
+                            profiles=[dict(name=profile['name'], scene=deepcopy(profile['scene']))]))
             return dict(document=_main_export(profile))
         if 'name' in value:
             used = [*BUILTINS.values(), *(row['name'] for row in profiles if row is not profile)]
@@ -342,15 +369,46 @@ class ProfileBank:
                 raise RequestError('Канали не відповідають збереженому профілю.', 409)
             # Main group labels are local metadata, not device readback fields.
             wire_scene = {**scene, 'groups': [{k: v for k, v in row.items() if k != 'name'} for row in scene['groups']]}
-            controller.argb_profile(session, channels, value['mask'], wire_scene, exact_scope=builtin)
-            return dict(verified=channels)
+            receipt = extended.report(channels, scene)
+            binding_plan = None
+            try:
+                if scene.get('bindings'):
+                    if inputs is None:
+                        receipt['bindings']['state'] = 'failed'
+                        raise RequestError('Джерела датчиків ПК недоступні у цьому з’єднанні.', 409)
+                    try:
+                        binding_plan = inputs.prepare_profile(controller, session, scene['bindings'])
+                    except RequestError:
+                        receipt['bindings']['state'] = 'failed'
+                        raise
+                applied = controller.argb_profile(session, channels, value['mask'], wire_scene, exact_scope=builtin)
+                receipt = getattr(applied, 'profile_apply', receipt)
+                if binding_plan is not None:
+                    try:
+                        inputs.commit_profile(controller, binding_plan)
+                    except RequestError:
+                        receipt['bindings']['state'] = 'unconfirmed'
+                        raise
+                    receipt['bindings']['state'] = 'verified'
+                receipt['complete'] = True
+            except RequestError as exc:
+                exc.profile_apply = extended.detail(exc) or receipt
+                raise
+            return dict(verified=channels, **({'profile_apply': receipt} if _extended(scene) else {}))
         if action == 'create':
             if len(profiles) >= LIMIT:
                 raise RequestError('Досягнуто ліміту локальних профілів.', 409)
             profile = dict(id=token_hex(16), name=value['name'])
             profiles.append(profile)
         if action in ('create', 'update'):
-            profile['scene'] = controller.argb_profile(session, value['channels'], value['mask'])
+            scene = controller.argb_profile(session, value['channels'], value['mask'])
+            references = {row['rfx']['source'] - 24 for row in scene['zones'] if row['effect'] == 'reactive'}
+            if references:
+                if inputs is None:
+                    raise RequestError('Для збереження реактивного профілю потрібні прив’язки датчиків ПК.', 409)
+                scene['bindings'] = inputs.capture_profile(controller, session, references)
+            _validate_scene(scene)
+            profile['scene'] = scene
         elif action == 'rename':
             profile['name'] = value['name']
         elif action == 'delete':
@@ -361,20 +419,40 @@ class ProfileBank:
         self._save(profiles)
         return dict(profile=_summary(profile), profiles=self.listing(profiles))
 
-    def _import_main(self, profiles, document, *, preview):
+    def _import(self, profiles, document, *, preview):
         if not isinstance(document, dict) or not document:
-            raise RequestError('Потрібен JSON профілів підсвітки Main.')
+            raise RequestError('Потрібен JSON профілів підсвітки Light або Main.')
         if {'fan_curves', 'argb'} <= document.keys() or document.get('application') == 'FanARGBControl':
             raise RequestError('Файли конфігурацій і резервні копії Main можуть містити охолодження; імпорт відхилено.')
-        if len(profiles) + len(document) > LIMIT:
+        native = document.get('application') == 'FanARGBLight'
+        if native:
+            if (document.keys() != {'application', 'version', 'profiles'} or type(document['version']) is not int or
+                    document['version'] != 1 or not isinstance(document['profiles'], list) or not document['profiles'] or
+                    any(not isinstance(row, dict) or row.keys() != {'name', 'scene'} for row in document['profiles'])):
+                raise RequestError('Некоректний або непідтримуваний формат профілів Light.')
+            entries = [(row['name'], row['scene']) for row in document['profiles']]
+        else:
+            entries = list(document.items())
+        if len(profiles) + len(entries) > LIMIT:
             raise RequestError('Досягнуто ліміту локальних профілів.', 409)
         names = {name.casefold() for name in (*BUILTINS.values(), *(row['name'] for row in profiles))}
         incoming = []
         notes = set()
-        for name, snapshot in document.items():
+        for name, snapshot in entries:
             try:
                 name = _name(name)
-                scene = _main_channels(snapshot, notes)
+                if native:
+                    _validate_scene(snapshot)
+                    scene = deepcopy(snapshot)
+                    for zone in scene['zones']:
+                        if zone['effect'] == 'solid':
+                            zone['color'] = zone['color'].lower()
+                    if scene.get('bindings'):
+                        notes.add('Прив’язки перевіряються за доступними датчиками ПК під час застосування.')
+                    if any(row['effect'] == 'audio' for row in scene['zones']):
+                        notes.add('Профіль містить параметри аудіоефекту. Захоплення аудіо вмикається окремо.')
+                else:
+                    scene = _main_channels(snapshot, notes)
             except ValueError as exc:
                 raise RequestError(f'Профіль «{name}»: {exc}') from exc
             except (TypeError, KeyError, AttributeError) as exc:
@@ -408,7 +486,7 @@ def _owners(zones, channels):
     return {zones[ch - 1]['group_slot'] for ch in channels} - {0}
 
 
-def _read_scene(wire, caps, zones, channels, groups, *, replacing=False):
+def _read_scene(wire, caps, zones, channels, groups, *, replacing=False, allow_external=False):
     scene = dict(zones=[], groups=[])
     for slot in sorted(_owners(zones, channels)):
         group = groups[slot]
@@ -433,8 +511,16 @@ def _read_scene(wire, caps, zones, channels, groups, *, replacing=False):
             if not fx['active']:
                 raise RequestError('Вбудований ефект змінився під час читання.', 409)
             row['fx'] = {key: fx[key] for key in FX}
+        elif effect in ('reactive', 'audio') and not replacing:
+            _need(caps, 'RFX' if effect == 'reactive' else 'AUDIO')
+            result = lighting_effects._read(wire, effect, ch)
+            if not result['active']:
+                raise RequestError('Реактивний або аудіоефект змінився під час читання.', 409)
+            row['rfx' if effect == 'reactive' else 'audio'] = result['scene']
+        elif effect == 'external' and allow_external:
+            pass  # A still-external zone can be reported as failed/unattempted.
         elif effect not in ('off', 'rainbow', 'group') and not (replacing and effect in ('external', 'audio', 'reactive')):
-            raise RequestError(f'ARGB {ch:02d}: профілі не підтримують активний зовнішній, реактивний або аудіорежим.', 409)
+            raise RequestError(f'ARGB {ch:02d}: зовнішній RGB-потік не зберігається у профілі.', 409)
         scene['zones'].append(row)
     return scene
 
@@ -472,6 +558,15 @@ def _plan(caps, before, desired, groups, channels):
             if ch in group_brightness or old.get('fx') != fx:
                 commands.append((make_fx_set(ch, **fx), 'OK FX'))
                 old_brightness = fx['brightness']
+        elif effect in ('reactive', 'audio'):
+            if caps.get('TARGET') != 'ESP32C6_LIGHT':
+                raise RequestError('Реактивні та аудіопрофілі потребують прошивки C6 Light.', 409)
+            _need(caps, 'RFX' if effect == 'reactive' else 'AUDIO')
+            field = 'rfx' if effect == 'reactive' else 'audio'
+            if ch in group_brightness or old.get(field) != new[field]:
+                commands.append((lighting_effects._scene_command(effect, ch, new[field]),
+                                 'OK RFX' if effect == 'reactive' else 'OK AUDIOCFG'))
+                old_brightness = new[field]['brightness']
         elif ch in group_brightness or old['effect'] != effect or old.get('color') != new.get('color'):
             command = _solid_command(ch, new['color']) if effect == 'solid' else f'{effect.upper()} {ch}'
             commands.append((command, 'OK'))
@@ -483,6 +578,22 @@ def _plan(caps, before, desired, groups, channels):
 
 
 def run(wire, channels, mask, desired, exact_scope):
+    receipt = extended.report(channels, desired) if desired is not None else None
+    try:
+        return _run(wire, channels, mask, desired, exact_scope, receipt)
+    except (OSError, RequestError) as exc:
+        if receipt is not None:
+            exc.profile_apply = receipt
+        raise
+
+
+def _run(wire, channels, mask, desired, exact_scope, receipt):
+    if desired is not None:
+        try:
+            if _validate_scene(desired) != channels:
+                raise ValueError('The profile channels do not match the confirmed scope.')
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            raise RequestError('Некоректний профіль підсвітки.', 409) from exc
     caps = wire._version()
     _need(caps, 'ARGB_RGB')
     zones = wire._read_zones(profile=True)
@@ -507,23 +618,87 @@ def run(wire, channels, mask, desired, exact_scope):
     before = read_groups(zones, slots)
     scene = _read_scene(wire, caps, zones, channels, before, replacing=desired is not None)
     if desired is None:
+        geometry = extended.capture_geometry(wire, caps, channels)
+        if geometry is not None:
+            scene['geometry'] = geometry
         try:
-            _validate_scene(scene)
+            _validate_scene(scene, pending_bindings=True)
         except ValueError as exc:
             raise RequestError(str(exc), 409) from exc
         return scene
+    # All checks below are read-only. Build the complete plan before XYZ or
+    # lighting writes so invalid later zones cannot cause partial application.
+    geometry = None
+    if 'geometry' in desired:
+        geometry, geometry_changed = extended.prepare_geometry(wire, caps, desired['geometry'], channels)
     spatial_members = {ch for group in desired['groups'] if group['group']['layout'] >= FIRST_SPATIAL_3D
                        for ch in group['group']['channels']}
     if spatial_members:
-        from .spatial3d import require_members
-        require_members(wire, sorted(spatial_members))
+        if geometry is not None:
+            if any(not geometry['mask'] & _mask([ch]) for ch in spatial_members):
+                raise RequestError('Профіль потребує налаштованої XYZ-геометрії для всіх учасників групи.', 409)
+        else:
+            from .spatial3d import require_members
+            require_members(wire, sorted(spatial_members))
+    binding_slots = {row['slot'] for row in desired.get('bindings', [])}
+    if binding_slots:
+        for row in zones:
+            if row['channel'] not in channels and row['effect'] == 'reactive':
+                actual = lighting_effects._read(wire, 'reactive', row['channel'])
+                if actual['scene']['source'] - 24 in binding_slots:
+                    raise RequestError('Слот датчика профілю використовується реактивною зоною поза областю. Додайте її до профілю.', 409)
     commands = _plan(caps, scene, desired, before, channels)
-    for command, ack in commands:
-        _send(wire, command, ack)
-    after_zones = wire._read_zones(profile=True)
-    check_scope(after_zones)
-    after = read_groups(after_zones, slots | _owners(after_zones, channels))
-    if (_read_scene(wire, caps, after_zones, channels, after) != desired or
-            any(after[slot]['group']['boot'] != group['group']['boot'] for slot, group in before.items())):
+    if geometry is not None:
+        if geometry_changed:
+            from .spatial3d import _write_verified
+            receipt['geometry']['state'] = 'unconfirmed'
+            try:
+                _write_verified(wire, geometry)
+            except RequestError:
+                receipt['geometry']['state'] = 'failed'
+                raise
+        receipt['geometry']['state'] = 'verified'
+
+    touched = set()
+
+    def affected(command):
+        verb, *parts = command.split()
+        if verb == 'FXGROUP':
+            slot = int(parts[1])
+            return set(before[slot]['group']['channels']) | {
+                ch for row in desired['groups'] if row['slot'] == slot for ch in row['group']['channels']}
+        return {int(parts[1] if verb in ('FX', 'RFX', 'AUDIOCFG') else parts[0])}
+
+    def confirm(*, final):
+        after_zones = wire._read_zones(profile=True)
+        check_scope(after_zones)
+        after = read_groups(after_zones, slots | _owners(after_zones, channels))
+        actual = _read_scene(wire, caps, after_zones, channels, after, allow_external=True)
+        wanted_groups = {row['slot']: row for row in desired['groups']}
+        actual_groups = {row['slot']: row for row in actual['groups']}
+        bad_groups = {slot for slot in wanted_groups.keys() | actual_groups.keys()
+                      if wanted_groups.get(slot) != actual_groups.get(slot)}
+        bad_groups |= {slot for slot, row in before.items() if after[slot]['group']['boot'] != row['group']['boot']}
+        bad_channels = {ch for slot in bad_groups for group in (before.get(slot), after.get(slot))
+                        if group for ch in group['group']['channels']}
+        for status, want, got in zip(receipt['zones'], desired['zones'], actual['zones'], strict=True):
+            status['state'] = ('verified' if want == got and status['channel'] not in bad_channels else
+                               'failed' if final or status['channel'] in touched else 'not_attempted')
+        return all(row['state'] == 'verified' for row in receipt['zones']) and not bad_groups
+
+    try:
+        for command, ack in commands:
+            touched.update(affected(command))
+            for row in receipt['zones']:
+                if row['channel'] in touched:
+                    row['state'] = 'unconfirmed'
+            _send(wire, command, ack)
+    except (DeviceRejected, RequestError):
+        # A complete refusal preserves framing. Inspect once, never replay a
+        # command. Timeouts/malformed replies skip this path and retire transport.
+        confirm(final=False)
+        raise
+    if not confirm(final=True):
         raise RequestError('ESP32 не підтвердив профіль повністю. Частина змін могла застосуватися.', 409)
-    return desired
+    receipt['complete'] = not desired.get('bindings')
+    return extended.AppliedScene(desired, receipt)

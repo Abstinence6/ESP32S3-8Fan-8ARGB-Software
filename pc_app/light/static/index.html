@@ -473,10 +473,20 @@
       </div>
       <section id="lighting-network" class="panel case-panel" aria-labelledby="lighting-network-title" hidden>
         <h3 id="lighting-network-title">OpenRGB / мережа</h3>
+        <form id="rgb-permissions-form" class="case-panel panel">
+          <h4>Дозволи OpenRGB</h4>
+          <div class="case-actions">
+            <label><input id="rgb-sdk-enabled" type="checkbox" disabled> Дозволити OpenRGB SDK</label>
+            <label><input id="rgb-e131-enabled" type="checkbox" disabled> Дозволити E1.31</label>
+            <button id="rgb-permissions-save" type="submit" disabled>Зберегти дозволи</button>
+          </div>
+          <p class="case-help">Вибір зберігається для наступних запусків і автозапуску Windows. Підключіть контролер і запустіть потрібне джерело кнопкою нижче.</p>
+          <p id="rgb-permissions-status" class="case-help" role="status"></p>
+        </form>
         <div class="network-grid">
           <section id="light-game-integration" class="case-panel panel"></section>
           <section class="case-panel panel">
-            <h4>OpenRGB SDK → USB</h4>
+            <h4>OpenRGB SDK</h4>
             <p id="rgb-owner" class="case-readback" role="status"></p>
             <div class="effect-target"><span>Локальний сервер</span><code id="rgb-sdk-address">127.0.0.1:6743/TCP</code></div>
 
@@ -873,9 +883,10 @@
           <input id="argb-profile-name" name="name" maxlength="48" placeholder="Наприклад, Ігри">
         </label>
         <p id="argb-profile-error" role="alert" hidden></p>
+        <div id="argb-profile-result" role="status" aria-live="polite" hidden></div>
         <div class="profile-actions">
           <button id="argb-profile-cancel" type="button">Закрити</button>
-          <button id="argb-profile-import" type="button" hidden>Імпорт Main…</button>
+          <button id="argb-profile-import" type="button" hidden>Імпорт Light / Main…</button>
           <input id="argb-profile-file" type="file" accept=".json,application/json" hidden>
           <button id="argb-profile-new" class="primary" type="button" hidden>Новий профіль</button>
           <button id="argb-profile-confirm" class="primary" type="submit" hidden>Зберегти</button>
