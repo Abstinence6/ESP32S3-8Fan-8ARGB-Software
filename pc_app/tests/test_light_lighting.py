@@ -76,7 +76,10 @@ class LightingWire(ControllerWire):
 class LightLightingTest(unittest.TestCase):
     def setUp(self):
         self.wire = LightingWire()
-        self.serial = LightSerial(lambda: [{'device': 'test'}], lambda _: self.wire, timeout=0.01)
+        # Use the real deadline for complete in-memory transcripts: hosted
+        # Windows can preempt the reader for longer than 10 ms. Dedicated
+        # transport tests retain short budgets for missing/truncated replies.
+        self.serial = LightSerial(lambda: [{'device': 'test'}], lambda _: self.wire)
         self.addCleanup(self.serial.disconnect)
         self.serial.connect('test')
         self.fx = dict(channel='all', mode=20, primary=[1, 2, 3], secondary=[4, 5, 6], speed=5,

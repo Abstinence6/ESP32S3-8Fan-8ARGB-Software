@@ -82,7 +82,7 @@ class ProfileBrowserTest(unittest.TestCase):
         expect(export).to_be_enabled()
         with self.page.expect_download() as result:
             export.click()
-        document = json.loads(result.value.path().read_text())
+        document = json.loads(result.value.path().read_text(encoding='utf-8'))
         self.assertEqual(document['Fixture']['channels'], rows)
         self.assertEqual([value['action'] for value, _, _ in self.posts], ['import_preview', 'import', 'export'])
         self.assertTrue(all(origin == self.origin and session is None for _, origin, session in self.posts))
@@ -178,7 +178,7 @@ class ProfileBrowserTest(unittest.TestCase):
         with self.page.expect_download() as download:
             export.click()
         self.assertEqual(download.value.suggested_filename, 'FanARGB-Light-profile.json')
-        self.assertEqual(json.loads(download.value.path().read_text()), document)
+        self.assertEqual(json.loads(download.value.path().read_text(encoding='utf-8')), document)
         self.assertEqual([value['action'] for value, _, _ in self.posts], ['import_preview', 'import', 'export'])
         self.assertEqual(self.wire.writes(), [])
         self.assertTrue(all(session is None for _, _, session in self.posts))
