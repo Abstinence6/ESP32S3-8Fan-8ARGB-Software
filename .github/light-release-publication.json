@@ -1,31 +1,31 @@
 [
   {
     "repository": "Abstinence6/ESP32S3-8Fan-8ARGB-Software",
-    "source_commit": "f7a3eb942387f08bd8a18e7b4f5ecfdbec9f29c7",
-    "build_run": 48247137231,
+    "source_commit": "5761c3a7a66a3f8dd2170c887ec7cb25231334f0",
+    "build_run": 48258463616,
     "workflow_path": ".github/workflows/light-windows-release.yml",
     "metadata": {
       "board": "windows-x64",
-      "commit": "f7a3eb942387f08bd8a18e7b4f5ecfdbec9f29c7",
+      "commit": "5761c3a7a66a3f8dd2170c887ec7cb25231334f0",
       "component": "windows",
       "file": "FanARGBLight.exe",
       "repo": "Abstinence6/ESP32S3-8Fan-8ARGB-Software",
       "schema": 1,
-      "sha256": "8a0ebdc167ff8dbda84867a5385f87a5a5b734ed2342ddca0d1c098a1be8c14b",
-      "size": 99918150,
-      "tag": "light-windows-v1.0.12",
+      "sha256": "e235a0a1551bf5dc0eafcea0d25bd72e61170668082c444d1bdc9d82f2f4c6c4",
+      "size": 99918636,
+      "tag": "light-windows-v1.0.13",
       "transport": "portable-exe",
-      "version": "1.0.12"
+      "version": "1.0.13"
     },
-    "metadata_sha256": "4db24e8a259f78f5e9d3a66d23aff9932c3ce17206b59b37d44aa2662a4c00fa",
+    "metadata_sha256": "cfaa3f17811089e614157cb74ee6d5482928cafd734ce5b651ac3cc17e83a268",
     "artifact": {
-      "id": 16256768559,
+      "id": 16262652438,
       "name": "FanARGBLight-GitHub-Release-Assets",
-      "archive_sha256": "1d56a1ef92ab48149720745d6d81c464bd319cf8a7c03663d88ec5fc0c7b9872"
+      "archive_sha256": "a89947866427f2445c80e871bef38f58a6dd3de0160643d2fdf2b1e6624f0e7e"
     },
-    "tag": "light-windows-v1.0.12",
-    "title": "FanARGB Light Windows v1.0.12",
+    "tag": "light-windows-v1.0.13",
+    "title": "FanARGB Light Windows v1.0.13",
     "make_latest": "true",
-    "notes": "## Атомарне збереження XYZ\n\nРозміри корпусу та геометрія всіх восьми каналів передаються в C6 однією командою. Після запису Light перевіряє ревізію й повний стан контролера. Конфлікт із паралельною зміною, некоректна геометрія та помилка NVS не призводять до часткового застосування. При втраті підтвердження команда автоматично не повторюється.\n\nІнтерфейс зберігає початкову ревізію редагування попри фонові читання. Старі прошивки залишаються доступними для читання XYZ; запис потребує CDC r23 або UART r24.\n\n## Підтвердження запуску після OTA\n\nПісля передавання образу Light перевіряє ідентичність нової програми, її OTA-розділ і BOOTHEALTH. Успішний запуск відображається лише після HEALTHY. CHECKING, FAILED, тайм-аут, запуск попереднього образу й відсутність підтримки мають окремі стани.\n\nUSB-кероване OTA очікує 18 секунд перед повторним відкриттям порту, щоб DTR USB–UART не перервав перевірку нового образу. Через сполучений LAN статус перевіряється на автентифікованому з’єднанні. Повторного прошивання при втраті підтвердження немає.\n\n## Сумісність\n\nДля обох нових можливостей використовуйте відповідну [CDC r23](https://github.com/Abstinence6/ESP32S3-8Fan-8ARGB-Firmware/releases/tag/light-waveshare-c6-zero-r23) або [UART r24](https://github.com/Abstinence6/ESP32S3-8Fan-8ARGB-Firmware/releases/tag/light-waveshare-c6-zero-r24). Автоматичне повернення прошивки залежить від rollback-сумісного завантажувача й наявності придатного попереднього образу. Перевірка запуску перевіряє локальну ініціалізацію та роботу основного циклу; доступність Wi-Fi/MQTT не є її умовою.\n\n## Перевірки\n\nТочний source commit, успішні Windows CI, браузерні тести, пакування, перезапуск/відновлення EXE та контрольні суми наведені нижче. Фізичний ESP32 і реальні USB/Wi-Fi з’єднання з платою в автоматизованих тестах не використовувалися.\n\n[Вихідний коміт](https://github.com/Abstinence6/ESP32S3-8Fan-8ARGB-Software/commit/f7a3eb942387f08bd8a18e7b4f5ecfdbec9f29c7) · [Релізна Windows CI](https://github.com/Abstinence6/ESP32S3-8Fan-8ARGB-Software/actions/runs/48247137231) · [Загальна Windows CI](https://github.com/Abstinence6/ESP32S3-8Fan-8ARGB-Software/actions/runs/48247137210).\n\nКожен із двох Windows-наборів: 496 тестів, 478 успішних і 18 пропущених додаткових native-перевірок, які потребують іншого середовища. У реальному Chromium пройшли всі 5 нових boot-health і 7 XYZ тестів та сценарій підтвердженого USB/OTA-оновлення. Перевірено готовий portable EXE, його локальний інтерфейс, перехід 0.0.0 → 1.0.12, перезапуск і побайтове відновлення EXE при невдалому запуску.\n\n[Опис XYZ](https://github.com/Abstinence6/ESP32S3-8Fan-8ARGB-Software/blob/f7a3eb942387f08bd8a18e7b4f5ecfdbec9f29c7/pc_app/light/SPATIAL3D.md) · [API і статус OTA](https://github.com/Abstinence6/ESP32S3-8Fan-8ARGB-Software/blob/f7a3eb942387f08bd8a18e7b4f5ecfdbec9f29c7/pc_app/light/API.md).\n\n## Файли\n\n`FanARGBLight.exe` — Windows x64 portable, 99,918,150 байтів. SHA-256: `8a0ebdc167ff8dbda84867a5385f87a5a5b734ed2342ddca0d1c098a1be8c14b`.\n\n`FanARGBLight.exe.json` містить версію, точний вихідний коміт, розмір і SHA-256 для вбудованого оновлювача. Під час незалежної перевірки збіглися API/ZIP/EXE/JSON контрольні суми, PE VERSIONINFO, вбудована ідентичність, набір модулів, іконки та всі 10 UI assets із цього коміту; для текстових файлів враховано лише точне перетворення LF → CRLF Windows checkout.\n"
+    "notes": "## Перше збереження макета з Light\n\nВиправлено повідомлення «ESP has no portable snapshot; seed it from the full desktop app or firmware web UI.» для контролера з порожнім сховищем META.\n\nТепер достатньо підключити ESP через USB або сполучений захищений LAN, відкрити макет і натиснути **Зберегти в ESP**. Light створює запис із поточної локальної чернетки; стандартний макет також можна зберегти без попереднього редагування. Порожній стан відображається окремо, а серверний шаблон не замінює локальну чернетку. Підключення та зчитування не запускають автоматичний запис.\n\nУспіх підтверджується точним повторним зчитуванням. Застаріла ревізія, паралельний запис, помилка збереження, втрачена відповідь або невідповідність даних не позначаються як успіх і не спричиняють повторної команди. Локальна чернетка зберігається. Непорожній запис, який Light не може безпечно прочитати, не вважається порожнім.\n\n## Сумісність\n\nНовий запис містить лише дані макета та ARGB із позначкою `scope: light`: без налаштувань охолодження, FAN-назв, кривих, еталонів обертів або збереженого airflow. Уже наявні повні знімки Light редагує зі збереженням полів охолодження та невідомих даних.\n\nСтарі Main/web-редактори, які очікують повний знімок охолодження й підсвітки, не підтримують новий формат Light і відхиляють його під час імпорту. Обмін ARGB-профілями з Main залишається окремою можливістю.\n\nОновлення прошивки для цього виправлення не потрібне, якщо контролер уже підтримує `META_NVS=1`; поточні CDC r23 / UART r24 підходять. Збереження макета не змінює робочу XYZ-геометрію ефектів, кількість LED чи GPIO та не запускає ефекти. Ці параметри мають окремі дії інтерфейсу.\n\n## Перевірки\n\nОбидві Windows CI на точному вихідному коміті завершилися успішно: по **542 тестові випадки — 522 успішні й 20 пропущених додаткових native/POSIX-перевірок**. У кожній CI пройшли всі 10 нових браузерних сценаріїв макета в Chromium та перевірки відмови HTTP 403. Збережено перевірки готового portable EXE, його локального інтерфейсу, переходу `0.0.0 → 1.0.13`, перезапуску та побайтового відновлення EXE при невдалому запуску.\n\nЛокально пройшли 47 цільових перевірок USB/LAN/API та native-інтеграції. Два native-тести виконують справжній C6 main.cpp через PTY і перевіряють перший запис, повторне читання, перепідключення та незмінність GPIO, підсвітки й робочої XYZ-геометрії. Фізична ESP32-плата для цих перевірок не підключалася.\n\n[Вихідний коміт](https://github.com/Abstinence6/ESP32S3-8Fan-8ARGB-Software/commit/5761c3a7a66a3f8dd2170c887ec7cb25231334f0) · [Релізна Windows CI](https://github.com/Abstinence6/ESP32S3-8Fan-8ARGB-Software/actions/runs/48258463616) · [Загальна Windows CI](https://github.com/Abstinence6/ESP32S3-8Fan-8ARGB-Software/actions/runs/48258463624) · [Опис роботи Light](https://github.com/Abstinence6/ESP32S3-8Fan-8ARGB-Software/blob/5761c3a7a66a3f8dd2170c887ec7cb25231334f0/pc_app/light/README.md) · [API](https://github.com/Abstinence6/ESP32S3-8Fan-8ARGB-Software/blob/5761c3a7a66a3f8dd2170c887ec7cb25231334f0/pc_app/light/API.md).\n\n## Файли\n\n`FanARGBLight.exe` — Windows x64 portable, **99,918,636 байтів**. SHA-256: `e235a0a1551bf5dc0eafcea0d25bd72e61170668082c444d1bdc9d82f2f4c6c4`.\n\n`FanARGBLight.exe.json` містить версію, вихідний коміт, розмір і SHA-256 для вбудованого оновлювача. Незалежна перевірка підтвердила розмір і контрольну суму архіву CI, EXE та JSON, PE VERSIONINFO, вбудовану ідентичність, модулі, іконки й усі 10 UI-файлів із вихідного коміту. Для текстових UI-файлів враховано лише точне перетворення LF → CRLF при Windows checkout.\n"
   }
 ]
