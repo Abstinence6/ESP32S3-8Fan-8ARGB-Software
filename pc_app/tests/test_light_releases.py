@@ -359,6 +359,7 @@ class ReleaseWorkflow(unittest.TestCase):
     def test_chromium_signed_release_usb_and_ota_only_after_confirmation(self):
         from contextlib import ExitStack
         from threading import Thread
+        from unittest.mock import patch
         from pc_app.light import firmware_update as firmware
         from pc_app.light.server import create_server
         from pc_app.light.transport import LightSerial
@@ -372,6 +373,9 @@ class ReleaseWorkflow(unittest.TestCase):
         for method in ('usb', 'ota'):
             with self.subTest(method=method), ExitStack() as stack:
                 root = Path(stack.enter_context(TemporaryDirectory()))
+                # Fake serial handles cannot toggle DTR. The actual 18 s boot
+                # window and reopen exclusion have separate maintenance tests.
+                boot_wait = stack.enter_context(patch.object(firmware, 'wait_usb_boot_window'))
                 key = ec.generate_private_key(ec.SECP256R1())
                 public = key.public_key().public_bytes(serialization.Encoding.X962,
                                                        serialization.PublicFormat.UncompressedPoint).hex()
@@ -460,4 +464,8 @@ class ReleaseWorkflow(unittest.TestCase):
                 expected = ('usb', 'COM7', releases.BOARD, raw) if method == 'usb' else ('ota', '192.168.44.14', signature, raw)
                 self.assertEqual(writes, [expected])
                 self.assertEqual(first.commands.count('OTA ARM'), int(method == 'ota'))
+                if method == 'ota':
+                    boot_wait.assert_called_once_with()
+                else:
+                    boot_wait.assert_not_called()
                 self.assertEqual(errors, [])
