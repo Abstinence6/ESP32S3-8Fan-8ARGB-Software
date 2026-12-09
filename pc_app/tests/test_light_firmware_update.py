@@ -365,6 +365,9 @@ class FirmwareHttpTest(unittest.TestCase):
         from pc_app.light.server import create_server
         from pc_app.light.transport import LightSerial
 
+        # Real reconnects allow startup confirmation before a DTR-capable open.
+        # Dedicated boot-health tests verify that grace and its ordering.
+        self.enterContext(patch('pc_app.light.firmware_update.wait_usb_boot_window'))
         self.raw = app()
         self.headers = {'Content-Type': 'application/octet-stream',
                         'X-Light-Image-SHA256': hashlib.sha256(self.raw).hexdigest()}

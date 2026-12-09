@@ -351,20 +351,25 @@ class LanDevice:
 
     def firmware_version(self):
         def run(wire):
+            from . import firmware_update as firmware
             from .transport import _wire_fields
             caps = _wire_fields(wire._record('VERSION?', 'FW VERSION='))
             version = caps.get('VERSION', '')
             if re.fullmatch(r'[0-9]{1,10}', version) is None:
                 raise OSError('Invalid firmware VERSION? readback.')
             release = None
+            health = dict(supported=False, state='unsupported', rollback=None)
             if caps.get('OTA') == '1':
                 from .lan_update import target_readback
                 try:
                     target, _ = target_readback(wire)
                     release = target.release
+                    health = firmware.read_boot_health(wire, target)
                 except ValueError:
-                    pass
-            return dict(version=version, serial=caps.get('SERIAL'), target=caps.get('TARGET'), usb=caps.get('USB'), release=release)
+                    if caps.get('BOOT_HEALTH') == '1':
+                        raise OSError('Could not verify C6 startup health.')
+            return dict(version=version, serial=caps.get('SERIAL'), target=caps.get('TARGET'), usb=caps.get('USB'), release=release,
+                        **({'boot_health': health} if health['supported'] else {}))
         return self._run(run)
 
     def firmware_compatibility(self):

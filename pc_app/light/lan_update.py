@@ -86,7 +86,7 @@ def start(device, offer, image, signature, send, release_publisher):
     device.release_rgb_stream()
     selection = owner._selection
     owner._firmware = dict(active=True, phase='arm', error=None, version=None, release=None,
-                           port=selection.ip, method='ota')
+                           port=selection.ip, method='ota', boot_health=None)
     # The worker receives the only socket reference used for wire operations.
     # Retiring the token before launching also invalidates queued browser writes.
     owner._wire = owner._session = owner._gpio_offer = None
@@ -137,23 +137,39 @@ def _run(owner, wire, selection, target, image, address, source, signature, send
     expected_slot = next(slot for slot in firmware.APP_SLOTS if slot != target.slot) if error is None else target.slot
     expected_image = image if error is None else target
     deadline = time.monotonic() + owner._firmware_reconnect_timeout
+    health_error = None
+    previous_running = False
+
+    def observe_health(status):
+        owner._firmware['boot_health'] = status
+        if status['supported']:
+            owner._firmware['phase'] = 'boot_check'
+
     while True:
         candidate = None
         try:
             candidate, verified, channels = owner._open_ready(selection, owner._cancel, True)
             observed, _ = target_readback(candidate)
+            previous_running |= bool(error is None and candidate.authenticated
+                and (observed.mac, observed.variant, observed.pin_map, observed.board, observed.slot, observed.elf, observed.release)
+                == (target.mac, target.variant, target.pin_map, target.board, target.slot, target.elf, target.release))
             if (not candidate.authenticated or (observed.mac, observed.variant, observed.pin_map, observed.board)
                     != (target.mac, target.variant, target.pin_map, target.board)
                     or (observed.slot, observed.elf, observed.release)
                     != (expected_slot, expected_image.elf, expected_image.release)):
                 raise ValueError('Reconnected application identity differs.')
+            firmware.wait_boot_health(candidate, observed, deadline, observe_health)
             return candidate, verified, channels, observed, error
-        except (OSError, ValueError, RequestError):
+        except (OSError, ValueError, RequestError) as exc:
+            if isinstance(exc, firmware.FlashRefused):
+                health_error = str(exc)
             if candidate is not None:
                 candidate.close()
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            return None, None, [], None, ((error + ' ') if error else '') + 'Could not verify the same C6 and expected build after LAN update.'
+            reason = health_error or ('The previous C6 application is running; startup of the new application was not confirmed.'
+                if previous_running else 'Could not verify the same C6 and expected build after LAN update.')
+            return None, None, [], None, ((error + ' ') if error else '') + reason
         time.sleep(min(.25, remaining))
 
 

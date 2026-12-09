@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-from pc_app.light.lan_security import Pairing, PairingStore, SessionCipher, key_id
+from pc_app.light.lan_security import COMMAND_LIMIT, FRAME_LIMIT, Pairing, PairingStore, SessionCipher, key_id
 
 ID = '02a1b203dcfe'
 TARGET = 'FANARGB-OTA-V1:ESP32C6-LIGHT-CDC'
@@ -70,7 +70,7 @@ class LanSecurityTest(unittest.TestCase):
 
     def test_bad_command_does_not_consume_counter_and_reply_is_bounded(self):
         cipher = SessionCipher(PAIR, CLIENT, ready())
-        for command in ('', 'VERSION?\n', 'x' * 513, 'nonascii °', 42):
+        for command in ('', 'VERSION?\n', 'x' * (COMMAND_LIMIT + 1), 'nonascii °', 42):
             with self.assertRaises(ValueError):
                 cipher.request(command)
         self.assertEqual(cipher.counter, 0)
@@ -78,6 +78,13 @@ class LanSecurityTest(unittest.TestCase):
         cipher.request('VERSION?')
         with self.assertRaises(OSError):
             cipher.reply(response(b'x' * 1407 + b'\r\n'))
+
+    def test_maximum_atomic_command_fits_existing_encrypted_frame_limit(self):
+        cipher = SessionCipher(PAIR, CLIENT, ready())
+        self.assertEqual(COMMAND_LIMIT, 768)
+        envelope = cipher.request('x' * COMMAND_LIMIT)
+        self.assertLess(len(envelope) + 1, FRAME_LIMIT)
+        self.assertEqual(cipher.reply(response()), ['OK LANSEC'])
 
     def test_pairing_file_is_atomic_scoped_bounded_and_has_no_enabled_policy(self):
         with TemporaryDirectory() as folder:

@@ -194,7 +194,7 @@ def _plan(channel, kind, value, row) -> tuple[str | None, dict]:
 
 class LightSerial:
     def __init__(self, enumerate_ports=list_ports, opener=open_port, *, timeout=2.0,
-                 firmware_reconnect_timeout=10.0, connection_settings=None, agent_probe=None):
+                 firmware_reconnect_timeout=30.0, connection_settings=None, agent_probe=None):
         self._enumerate_ports = enumerate_ports
         self._open = opener
         self._agent_probe = (check_direct_usb if agent_probe is None and opener is open_port and os.name == 'nt'
@@ -640,6 +640,7 @@ class LightSerial:
                 usb = fields.get('USB')
                 variant = firmware.VARIANTS.get(usb)
                 release = None
+                health = dict(supported=False, state='unsupported', rollback=None)
                 if target == 'ESP32C6_LIGHT' and variant and fields.get('OTA') == '1':
                     try:
                         status = self._ota_status()
@@ -649,9 +650,12 @@ class LightSerial:
                     if (status.get('TARGET') == firmware.TARGETS[variant]
                             and re.fullmatch(r'[0-9]{1,10}', counter) and 0 < int(counter) <= 0xffffffff):
                         release = int(counter)
+                    if fields.get('BOOT_HEALTH') == '1':
+                        health = firmware.read_boot_health(self, firmware.target_from_version(fields, lambda: status))
                 return dict(version=version, serial=serial if re.fullmatch(r'[0-9]{1,10}', serial) else None,
                             target=target if re.fullmatch(r'[A-Za-z0-9_-]{1,40}', target) else None,
-                            usb=usb if variant else None, release=release)
+                            usb=usb if variant else None, release=release,
+                            **({'boot_health': health} if health['supported'] else {}))
             except DeviceRejected as exc:
                 raise RequestError('Firmware does not support VERSION? readback.', 409) from exc
             except (OSError, ValueError) as exc:
@@ -799,7 +803,8 @@ class LightSerial:
                                       (send, port, target, image, address, signature, release_publisher, source))
 
     def _start_update_locked(self, method, phase, port, run, args):
-        self._firmware = dict(active=True, phase=phase, error=None, version=None, release=None, port=port, method=method)
+        self._firmware = dict(active=True, phase=phase, error=None, version=None, release=None, port=port, method=method,
+                              boot_health=None)
         worker = Thread(target=run, args=args, name='light-c6-update')
         try:
             worker.start()
@@ -823,6 +828,12 @@ class LightSerial:
     def _firmware_phase(self, phase):
         with self._lock:
             self._firmware['phase'] = phase
+
+    def _firmware_health(self, status):
+        with self._lock:
+            self._firmware['boot_health'] = status
+            if status['supported']:
+                self._firmware['phase'] = 'boot_check'
 
     def _run_usb(self, flash, port, target, image):
         error = None
@@ -881,10 +892,14 @@ class LightSerial:
             self._restore_firmware_port(port, target, image if error is None else None, next_slot, error)
 
     def _restore_firmware_port(self, port, target, expected_image, expected_slot, error):
-        deadline = time.monotonic() + self._reconnect_timeout
         expected_usb = self._remembered_usb
+        health_error = None
+        previous_running = False
         if self._firmware['method'] == 'ota':
-            time.sleep(0.5)  # The firmware delays reboot 350 ms after acceptance.
+            self._firmware_phase('boot_wait')
+            firmware.wait_usb_boot_window()
+            self._firmware_phase('reconnect')
+        deadline = time.monotonic() + self._reconnect_timeout
         while True:
             candidate = None
             try:
@@ -893,9 +908,9 @@ class LightSerial:
             except OSError:
                 pass
             if candidate is not None:
-                with self._lock:
-                    self._serial = candidate
-                    try:
+                try:
+                    with self._lock:
+                        self._serial = candidate
                         self._require_usb_identity(expected_usb, port)
                         self._handshake()
                         observed, _ = self._firmware_target()
@@ -903,15 +918,25 @@ class LightSerial:
                             expected = (target.slot, target.elf, target.release)
                         else:
                             expected = (expected_slot, expected_image.elf, expected_image.release)
+                        previous_running |= bool(expected_image is not None and self._firmware['method'] == 'ota'
+                            and (observed.mac, observed.variant, observed.pin_map, observed.board, observed.slot, observed.elf, observed.release)
+                            == (target.mac, target.variant, target.pin_map, target.board, target.slot, target.elf, target.release))
                         if ((observed.mac, observed.variant, observed.pin_map) != (target.mac, target.variant, target.pin_map)
                                 or observed.board != (expected_image.board if expected_image is not None else target.board)
                                 or (observed.slot, observed.elf, observed.release) != expected):
                             raise ValueError('C6 identity, slot or flashed build did not match.')
                         self._read_zones()
                         self._require_usb_identity(expected_usb, port)
-                    except (ValueError, OSError):
+                    # Maintenance owns this handle. Keep polling the same verified
+                    # application without holding the UI/state lock during waits.
+                    firmware.wait_boot_health(self, observed, deadline, self._firmware_health)
+                except (ValueError, OSError) as exc:
+                    if isinstance(exc, firmware.FlashRefused):
+                        health_error = str(exc)
+                    with self._lock:
                         self._close()
-                    else:
+                else:
+                    with self._lock:
                         self._port, self._session, self._error = port, token_hex(16), None
                         self._firmware.update(active=False, phase='failed' if error else 'complete',
                                               error=error, version=observed.version, release=observed.release)
@@ -920,7 +945,8 @@ class LightSerial:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 with self._lock:
-                    reason = 'Could not verify the same C6 and expected build after update. Light left USB disconnected.'
+                    reason = health_error or ('The previous C6 application is running; startup of the new application was not confirmed.'
+                        if previous_running else 'Could not verify the same C6 and expected build after update. Light left USB disconnected.')
                     self._auto_requires_manual = True
                     self._firmware.update(active=False, phase='failed', error=f'{error} {reason}' if error else reason)
                     self._diagnostics.record('maintenance_failed')

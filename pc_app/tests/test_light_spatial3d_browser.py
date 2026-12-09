@@ -32,11 +32,15 @@ class SpatialBrowserTest(unittest.TestCase):
             if action in ('spatial_read', 'spatial_set'):
                 self.spatial_actions.append((action, deepcopy(value)))
                 spatial3d.validate(action, value)
+                if action == 'spatial_set' and value['revision'] != self.spatial.get('revision'):
+                    route.fulfill(status=409, json={'error': 'XYZ changed since it was read. Read it again.'})
+                    return
                 if action == 'spatial_set' and not self.mismatch:
                     self.spatial['box'] = list(value['box'])
                     for row in value['channels']:
                         self.spatial['channels'][row['channel'] - 1] = deepcopy(row)
                         self.spatial['mask'] |= 1 << (row['channel'] - 1)
+                    self.spatial['revision'] = 0x1020304
                 route.fulfill(json={'ok': True, 'result': self.spatial})
                 return
             if action in ('group_get', 'group_set'):
@@ -54,6 +58,7 @@ class SpatialBrowserTest(unittest.TestCase):
     def test_geometry_editing_is_local_until_explicit_upload_and_readback(self):
         self.page.goto(browser_fixture.ORIGIN)
         self.open_geometry()
+        expect(self.page.locator('#case-spatial-write')).to_be_disabled()
         self.page.locator('#case-spatial-read').click()
         expect(self.page.locator('#case-spatial-values')).to_contain_text('NONE')
         self.page.locator('#case-spatial-write').click()
@@ -61,6 +66,41 @@ class SpatialBrowserTest(unittest.TestCase):
         self.assertEqual(self.spatial['mask'], 1)
         self.assertEqual(self.spatial['channels'][0]['kind'], 'FAN')
         self.assertEqual([action for action, _ in self.spatial_actions if action.startswith('spatial_')], ['spatial_read', 'spatial_set'])
+        self.assertEqual(self.spatial_actions[-1][1]['revision'], empty()['revision'])
+        self.assertEqual(self.page_errors, [])
+
+    def test_legacy_geometry_is_readable_and_atomic_write_controls_explain_upgrade(self):
+        self.spatial = empty(legacy=True)
+        self.page.goto(browser_fixture.ORIGIN)
+        self.open_geometry()
+        self.page.locator('#case-spatial-read').click()
+        expect(self.page.locator('#case-spatial-values')).to_contain_text('NONE')
+        expect(self.page.locator('#case-spatial-status')).to_contain_text('Оновіть прошивку')
+        expect(self.page.locator('#case-spatial-write')).to_be_disabled()
+        self.page.evaluate('''() => { caseGroup=0; draft.groups[0]={...groupDefaults(),channels:[1],layout:27}; renderCase(); }''')
+        expect(self.page.locator('#case-group-apply')).to_be_disabled()
+        expect(self.page.locator('#case-group-note')).to_contain_text('Оновіть прошивку')
+        self.assertFalse(any(action == 'spatial_set' for action, _ in self.spatial_actions))
+        self.assertEqual(self.page_errors, [])
+
+    def test_background_read_cannot_rebase_unsaved_geometry_after_another_writer(self):
+        self.page.goto(browser_fixture.ORIGIN)
+        self.open_geometry()
+        self.page.locator('#case-spatial-read').click()
+        expect(self.page.locator('#case-spatial-values')).to_contain_text('NONE')
+        original = self.spatial['revision']
+        self.spatial['revision'] = 9
+        self.page.evaluate('(value) => { confirmSpatial(value); renderCase(); }', self.spatial)
+        expect(self.page.locator('#case-spatial-status')).to_contain_text('у контролері змінилося')
+        self.page.locator('#case-spatial-write').click()
+        expect(self.page.locator('#error')).to_contain_text('changed since')
+        self.assertEqual(self.spatial_actions[-1][1]['revision'], original)
+        self.assertEqual(self.spatial['mask'], 0)
+        self.page.locator('#case-spatial-read').click()
+        expect(self.page.locator('#case-spatial-status')).to_contain_text('відрізняється від макета')
+        self.page.locator('#case-spatial-write').click()
+        expect(self.page.locator('#case-spatial-status')).to_have_text('XYZ зони підтверджено контролером.')
+        self.assertEqual(self.spatial_actions[-1][1]['revision'], 9)
         self.assertEqual(self.page_errors, [])
 
     def prepare_group(self):
@@ -80,6 +120,16 @@ class SpatialBrowserTest(unittest.TestCase):
         expect(self.page.locator('#case-group-save')).to_be_disabled()
         expect(self.page.locator('#case-group-note')).to_contain_text('XYZ відрізняється')
         self.assertEqual(self.page_errors, [])
+
+    def test_snapshot_version_and_revision_are_validated_in_the_browser(self):
+        self.page.goto(browser_fixture.ORIGIN)
+        result = self.page.evaluate('''(value) => {
+          const valid = window.LightSpatial3D.validReadback;
+          return [valid(value), valid({...value,revision:0}), valid({...value,revision:0xffffffff}),
+            valid({...value,revision:-1}), valid({...value,revision:0x100000000}),
+            valid({...value,revision:true}), valid({...value,revision:1.5}), valid({...value,version:1})];
+        }''', empty())
+        self.assertEqual(result, [True, True, True, False, False, False, False, False])
 
     def test_geometry_mismatch_prevents_group_mutation(self):
         self.mismatch = True

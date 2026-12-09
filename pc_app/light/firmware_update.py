@@ -29,6 +29,9 @@ PORT = re.compile(r'(?i:COM[1-9][0-9]{0,4})|/dev/(?:tty[A-Za-z0-9._-]+|cu\.[A-Za
 OTA_PORT = 8765
 LAN_NETWORKS = tuple(map(IPv4Network, ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')))
 APP_SLOTS = (0x10000, 0x150000)
+# Reopening a USB-UART handle can toggle DTR before the application can read
+# health. Allow the 15 s firmware startup deadline and reboot margin first.
+USB_OTA_BOOT_GRACE_SECONDS = 18.0
 # Exact supported 4 MB Arduino layout (including the regions we never write).
 LAYOUT = (
     (1, 2, 0x9000, 0x5000, b'nvs'), (1, 0, 0xe000, 0x2000, b'otadata'),
@@ -61,6 +64,7 @@ class FlashTarget:
     pin_map: bytes
     release: int
     board: str = ''
+    boot_health: bool = False
 
 
 def inspect_image(data: bytes, expected: str) -> Image:
@@ -162,7 +166,59 @@ def target_from_version(fields, read_ota, *, allow_armed=False) -> FlashTarget:
     if not re.fullmatch(r'[a-f0-9]{16}', pin_map) or not re.fullmatch(r'[0-9]{1,10}', release) or not 1 <= int(release) <= 0xffffffff:
         raise ValueError('C6 build metadata is incomplete.')
     board = WAVESHARE_BOARD if ota.get('BOARD') == WAVESHARE_BOARD else ''
-    return FlashTarget(mac, variant, int(ota['ACTIVE']), version, elf, bytes.fromhex(pin_map), int(release), board)
+    if fields.get('BOOT_HEALTH') not in (None, '0', '1'):
+        raise ValueError('Unsupported C6 boot health capability.')
+    return FlashTarget(mac, variant, int(ota['ACTIVE']), version, elf, bytes.fromhex(pin_map), int(release), board,
+                       fields.get('BOOT_HEALTH') == '1')
+
+
+def read_boot_health(wire, target):
+    """Read fresh health bound to the already verified running application."""
+    if not target.boot_health:
+        return dict(supported=False, state='unsupported', rollback=None)
+    line = wire._record('BOOTHEALTH?', 'BOOTHEALTH ')
+    try:
+        parts = [token.split('=', 1) for token in line.split()[1:]]
+        fields = dict(parts)
+        if (len(line) > 384 or len(fields) != len(parts)
+                or fields.keys() != {'VERSION', 'STATE', 'REASON', 'RELEASE', 'ELF', 'ACTIVE', 'ROLLBACK', 'PENDING', 'UPTIME_MS'}
+                or fields['VERSION'] != '1' or fields['STATE'] not in ('CHECKING', 'HEALTHY', 'FAILED')
+                or re.fullmatch(r'[A-Z0-9_]{1,32}', fields['REASON']) is None
+                or fields['ROLLBACK'] not in ('0', '1') or fields['PENDING'] not in ('0', '1')):
+            raise ValueError
+        numbers = {}
+        for name in ('RELEASE', 'ACTIVE', 'UPTIME_MS'):
+            if re.fullmatch(r'[0-9]{1,10}', fields[name]) is None or not 0 <= int(fields[name]) <= 0xffffffff:
+                raise ValueError
+            numbers[name] = int(fields[name])
+        if ((numbers['RELEASE'], fields['ELF'], numbers['ACTIVE']) != (target.release, target.elf, target.slot)
+                or fields['STATE'] == 'HEALTHY' and (fields['PENDING'] != '0' or fields['REASON'] != 'NONE')):
+            raise ValueError
+    except (KeyError, TypeError, ValueError) as exc:
+        raise FlashRefused('C6 boot health does not confirm the expected application.') from exc
+    return dict(supported=True, state=fields['STATE'].lower(), reason=fields['REASON'],
+                release=target.release, slot=hex(target.slot), rollback=fields['ROLLBACK'] == '1',
+                pending=fields['PENDING'] == '1', uptime_ms=numbers['UPTIME_MS'])
+
+
+def wait_boot_health(wire, target, deadline, observe):
+    """Poll read-only health on the maintenance-owned connection; never reflash."""
+    while True:
+        status = read_boot_health(wire, target)
+        observe(status)
+        if status['state'] in ('healthy', 'unsupported'):
+            return status
+        if status['state'] == 'failed':
+            raise FlashRefused('C6 startup self-check failed; the new application was not confirmed.')
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise FlashRefused('C6 startup self-check did not finish before the verification deadline.')
+        time.sleep(min(.2, remaining))
+
+
+def wait_usb_boot_window():
+    """Let pending OTA self-check/rollback finish before a possible DTR reset."""
+    time.sleep(USB_OTA_BOOT_GRACE_SECONDS)
 
 
 def ota_endpoint(status, *, armed=False, local=False, secure=False):

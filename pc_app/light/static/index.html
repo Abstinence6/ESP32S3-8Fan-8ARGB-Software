@@ -359,8 +359,8 @@
                   <p class="case-help" id="case-placement-note"></p>
                   <div class="case-spatial-sync">
                     <strong>Фізична геометрія XYZ у контролері</strong>
-                    <p class="case-help">Групи XYZ використовують глибину, ширину й висоту цього макета. Записується спільний для всіх XYZ-груп розмір корпусу та геометрія вибраної зони; при застосуванні групи перевіряються всі її учасники.</p>
-                    <div class="case-actions"><button id="case-spatial-read" type="button" disabled>Зчитати XYZ</button><button id="case-spatial-write" type="button" disabled>Записати XYZ зони</button></div>
+                    <p class="case-help">Перед редагуванням зчитайте XYZ контролера. Розміри корпусу й геометрія вибраної зони зберігаються разом; при застосуванні групи разом зберігаються координати всіх її учасників.</p>
+                    <div class="case-actions"><button id="case-spatial-read" type="button" disabled>Зчитати XYZ</button><button id="case-spatial-write" type="button" disabled>Зберегти XYZ зони</button></div>
                     <p id="case-spatial-status" class="case-help" role="status"></p>
                     <div id="case-spatial-readback" hidden><strong>Підтверджені координати</strong><pre id="case-spatial-values"></pre></div>
                   </div>
@@ -754,6 +754,7 @@
               <p id="settings-firmware-port" class="settings-badge" role="status"></p>
             </div>
             <p id="firmware-version" class="firmware-current-version" role="status"></p>
+            <p id="firmware-boot-health" class="settings-meta" role="status" aria-live="polite"></p>
           </div>
           <div class="settings-card-head firmware-update-heading">
             <h4 class="settings-card-title">Оновлення</h4>

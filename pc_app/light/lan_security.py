@@ -22,7 +22,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from ..lan_control import C6_TARGETS
 
 FRAME_LIMIT = 2048
-COMMAND_LIMIT = 512
+COMMAND_LIMIT = 768
 REPLY_LIMIT = 1408
 DOMAIN = 'FANARGB-LAN-SEC-1'
 HEX_ID = re.compile(r'[0-9a-f]{12}')

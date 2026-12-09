@@ -158,7 +158,7 @@ class C6Wire:
 
     def _lines(self, operation, *, limit=512):
         command, self._command = self._command, None
-        if command != 'SPATIAL3D?' or operation != 'SPATIAL3D':
+        if command not in ('SPATIAL3D?', 'SPATIAL3D SNAPSHOT') or operation != 'SPATIAL3D':
             raise OSError('Unsupported multiline LAN read operation.')
         lines = self._reply(command, lambda rows: len(rows) == 10 and rows[-1] == 'SPATIAL3D_END')
         if any(len(line.encode('ascii')) + 2 >= limit for line in lines):
@@ -212,7 +212,7 @@ def _connect(selection, cancelled, rediscover):
 class LightLan:
     """The HTTP owner serializes actions; the worker only browses and opens sockets."""
     def __init__(self, *, connect=_connect, discover=discover_controllers, connection_settings=None,
-                 pairings=None, firmware_reconnect_timeout=20.0):
+                 pairings=None, firmware_reconnect_timeout=30.0):
         self._connect, self._discover = connect, discover
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='LightLAN')
         self._search_cancel = Event()

@@ -10,6 +10,7 @@ from threading import Thread
 import unittest
 
 from pc_app.tests import test_light_c6_pty as pty_fixture
+from pc_app.light.transport import RequestError
 
 FIRMWARE = os.getenv('LIGHT_C6_FIRMWARE_ROOT')
 STATIC = Path(__file__).resolve().parents[1] / 'light' / 'static'
@@ -76,10 +77,59 @@ console.log(JSON.stringify(cases.map(entry=>{
 
 
 @unittest.skipUnless(os.name == 'posix' and FIRMWARE, 'Set LIGHT_C6_FIRMWARE_ROOT for production C6 browser/PTY XYZ checks')
+class NativeSpatialUsbTest(unittest.TestCase):
+    controller = pty_fixture.C6PtyTest.controller
+
+    def test_atomic_usb_command_crosses_poll_budget_and_reads_back_through_finite_cdc_queue(self):
+        from serial import Serial
+
+        writes = []
+        class ChunkedConsoleSerial(Serial):
+            def write(self, payload):
+                transmitted = payload
+                if payload.startswith(b'SPATIAL3D APPLY '):
+                    # Legal whitespace makes the command span more than one
+                    # firmware 512-byte polling budget without changing values.
+                    transmitted = payload.rstrip(b'\n').ljust(600, b' ') + b'\n'
+                    writes.append(transmitted)
+                count = super().write(transmitted)
+                return len(payload) if count == len(transmitted) else 0
+
+        with self.controller(ChunkedConsoleSerial, '--finite-cdc') as (controller, port):
+            controller.connect(port)
+            # The portable native driver has no ESP boot partition or ELF
+            # identity. Its normal browser identity read must remain usable
+            # without advertising a health capability it cannot substantiate.
+            identity = controller.firmware_version()
+            self.assertEqual(identity['target'], 'ESP32C6_LIGHT')
+            self.assertNotIn('boot_health', identity)
+            self.assertTrue(controller.state()['connected'])
+            session = controller.state()['session']
+            before = controller.lighting('spatial_read', {}, session=session)
+            self.assertEqual(before['version'], 2)
+            value = dict(revision=before['revision'], box=[391, 205, 325], channels=[
+                dict(channel=1, kind='FAN', center=[199, 99, 181], u=[1000, 0, 0], v=[0, -1000, 0], size=120),
+                dict(channel=2, kind='STRIP', center=[200, 100, 180], u=[0, 0, 1000], v=[0, -1000, 0], size=160)])
+            actual = controller.lighting('spatial_set', value, session=session)
+            self.assertEqual(actual['box'], value['box'])
+            self.assertEqual(actual['channels'][:2], value['channels'])
+            self.assertEqual(actual['channels'][2:], before['channels'][2:])
+            self.assertNotEqual(actual['revision'], before['revision'])
+            self.assertEqual(actual['mask'], 3)
+            self.assertEqual(len(writes), 1)
+            self.assertEqual(len(writes[0]), 601)
+            self.assertEqual(len(writes[0].split()), 94)
+            with self.assertRaisesRegex(RequestError, 'changed since'):
+                controller.lighting('spatial_set', value, session=session)
+            self.assertEqual(len(writes), 1)
+            self.assertEqual(controller.lighting('spatial_read', {}, session=session), actual)
+
+
+@unittest.skipUnless(os.name == 'posix' and FIRMWARE, 'Set LIGHT_C6_FIRMWARE_ROOT for production C6 browser/PTY XYZ checks')
 class NativeSpatialBrowserTest(unittest.TestCase):
     controller = pty_fixture.C6PtyTest.controller
 
-    def test_real_browser_uploads_box_and_each_member_before_starting_xyz_group(self):
+    def test_real_browser_commits_box_and_all_members_once_before_starting_xyz_group(self):
         from serial import Serial
         from playwright.sync_api import expect, sync_playwright
         from pc_app.light.server import create_server
@@ -116,14 +166,14 @@ class NativeSpatialBrowserTest(unittest.TestCase):
                             self.assertEqual(actual['box'], expected['box'])
                             self.assertEqual(actual['channels'][:2], expected['channels'])
                             self.assertEqual(actual['mask'] & 3, 3)
-                            writes = [command for command in commands if command.startswith(('SPATIAL3D BOX ', 'SPATIAL3D SET ', 'FXGROUP SET '))]
-                            self.assertEqual(len(writes), 4, writes)
-                            self.assertTrue(writes[0].startswith('SPATIAL3D BOX '))
-                            self.assertTrue(writes[1].startswith('SPATIAL3D SET 1 FAN '))
-                            self.assertTrue(writes[2].startswith('SPATIAL3D SET 2 STRIP '))
-                            self.assertTrue(writes[3].startswith('FXGROUP SET 1 27 '))
-                            for command in writes[:3]:
-                                self.assertEqual(commands[commands.index(command) + 1], 'SPATIAL3D?')
+                            writes = [command for command in commands if command.startswith(('SPATIAL3D APPLY ', 'SPATIAL3D BOX ', 'SPATIAL3D SET ', 'FXGROUP SET '))]
+                            self.assertEqual(len(writes), 2, writes)
+                            self.assertTrue(writes[0].startswith('SPATIAL3D APPLY '))
+                            self.assertEqual(len(writes[0].split()), 94)
+                            self.assertTrue(writes[1].startswith('FXGROUP SET 1 27 '))
+                            self.assertEqual(commands[commands.index(writes[0]) + 1], 'SPATIAL3D SNAPSHOT')
+                            self.assertEqual(actual['version'], 2)
+                            self.assertIsInstance(actual['revision'], int)
                             self.assertEqual(errors, [])
                         finally:
                             browser.close()

@@ -17,7 +17,9 @@
       Math.abs(row.u.reduce((sum, n, i) => sum + n * row.v[i], 0)) <= 3000;
   }
   function validReadback(value) {
-    return keys(value, ['version', 'box', 'mask', 'channels']) && value.version === 1 && vector(value.box, 160, 1000) && integer(value.mask, 0, 255) &&
+    const header = value?.version === 2 ? ['version', 'revision', 'box', 'mask', 'channels'] : ['version', 'box', 'mask', 'channels'];
+    return keys(value, header) && (value.version === 1 || value.version === 2 && integer(value.revision, 0, 0xffffffff)) &&
+      vector(value.box, 160, 1000) && integer(value.mask, 0, 255) &&
       Array.isArray(value.channels) && value.channels.length === 8 && value.channels.every((row, i) => validGeometry(row, true) && row.channel === i + 1) &&
       value.mask === value.channels.reduce((mask, row) => mask | (row.kind === 'NONE' ? 0 : 1 << (row.channel - 1)), 0);
   }

@@ -339,6 +339,7 @@ async function readState() {
       setText('mqtt-feedback', '');
       if (gpioReadback || session) gpioFeedback = '';
       gpioReadback = firmwareIdentity = firmwareCompatibility = lightingDiagnostics = receiverReadback = null;
+      firmwareHealthReads = firmwareHealthReadAt = 0;
       pcSenseDraft = null;
       pcSenseFeedback = '';
       pcStateReadAt = 0;
@@ -1746,6 +1747,7 @@ const channelDevices = new Map();
 const channelDrafts = new Map();
 let confirmedGroup = null;
 let confirmedSpatial = null;
+let spatialEditBase = null;
 
 function comparable(value) {
   if (Array.isArray(value)) return value.map(comparable);
@@ -2066,27 +2068,39 @@ function spatialDraft(channels) {
   return {box: [...draft.geometry.dimensions], channels: channels.map(ch => window.LightSpatial3D.fromObject(ch, caseObject(ch - 1)))};
 }
 
-function confirmSpatial(value, expected = null) {
+function confirmSpatial(value, expected = null, refreshBase = false) {
   requireReadback(window.LightSpatial3D.validReadback(value) && (!expected || window.LightSpatial3D.matches(value, expected)),
     'ESP32 не підтвердив фізичну геометрію XYZ. Зчитайте її повторно.');
   confirmedSpatial = {session: deviceSession(), value};
+  // Background group readbacks must not rebase an unsaved geometry draft.
+  if (refreshBase || spatialEditBase?.session !== deviceSession()) spatialEditBase = {session: deviceSession(), value};
 }
+
+const spatialBase = () => deviceSession() && spatialEditBase?.session === deviceSession() ? spatialEditBase.value : null;
+const spatialUpgradeMessage = 'Оновіть прошивку для збереження всієї XYZ-геометрії однією операцією.';
 
 function spatialTask(write) {
   const channel = caseChannel, session = deviceSession();
   const expected = write ? spatialDraft([channel]) : null;
-  workspaceAction(() => !!deviceSession() && deviceSession() === session && (!write || channelAvailable(channel)),
-    () => requestLighting(write ? 'spatial_set' : 'spatial_read', expected || {}), value => confirmSpatial(value, expected));
+  const base = spatialBase();
+  workspaceAction(() => !!deviceSession() && deviceSession() === session &&
+    (!write || base?.version === 2 && channelAvailable(channel)),
+    () => requestLighting(write ? 'spatial_set' : 'spatial_read', write ? {...expected, revision: base.revision} : {}),
+    value => confirmSpatial(value, expected, true));
 }
 
 function renderSpatialGeometry() {
   const session = deviceSession(), readback = session && confirmedSpatial?.session === session ? confirmedSpatial.value : null;
+  const base = spatialBase();
   const managed = !!session && (!lanSession() || snapshot.lan?.authenticated === true);
   byId('case-spatial-read').disabled = busy || !session;
-  byId('case-spatial-write').disabled = busy || !managed || !channelAvailable(caseChannel);
+  byId('case-spatial-write').disabled = busy || !managed || base?.version !== 2 || !channelAvailable(caseChannel);
+  byId('case-spatial-write').title = base?.version === 1 ? spatialUpgradeMessage : !base ? 'Спочатку зчитайте XYZ контролера.' :
+    'Зберегти корпус і геометрію зони разом; інші зони залишаться без змін.';
   const expected = spatialDraft([caseChannel]);
   const matching = !!readback && window.LightSpatial3D.matches(readback, expected);
-  byId('case-spatial-status').textContent = !session ? 'Підключіть контролер, щоб зчитати XYZ.' : !readback ?
+  byId('case-spatial-status').textContent = !session ? 'Підключіть контролер, щоб зчитати XYZ.' : base?.version === 1 ? spatialUpgradeMessage :
+    readback?.version === 2 && base?.revision !== readback.revision ? 'XYZ у контролері змінилося. Зчитайте XYZ та перевірте макет перед збереженням.' : !readback ?
     'Геометрію XYZ ще не зчитано. Зміни макета залишаються локальними до явного запису.' : matching ?
     'XYZ зони підтверджено контролером.' : 'XYZ відрізняється від макета. Запишіть геометрію зони або застосуйте XYZ-групу.';
   byId('case-spatial-readback').hidden = !readback;
@@ -2142,6 +2156,7 @@ function groupTask(action) {
   const group = structuredClone(draft.groups[slot - 1]);
   const positions = structuredClone(draft.positions);
   const physical = group.layout >= 25 ? spatialDraft(group.channels) : null;
+  const base = spatialBase();
   workspaceAction(() => !!deviceSession() && deviceSession() === session && devicePort() === port &&
     (action !== 'group_set' || group.channels.every(channelAvailable)), async () => {
     if (!['group_set', 'group_save'].includes(action)) return requestLighting(action, {slot});
@@ -2150,9 +2165,13 @@ function groupTask(action) {
     if (action === 'group_set') {
       if (physical) {
         requireReadback(deviceSession() === session, 'Підключення змінилося перед записом XYZ.');
-        const geometry = await requestLighting('spatial_set', physical);
+        const initial = base || await requestLighting('spatial_read', {});
+        requireReadback(deviceSession() === session, 'Підключення змінилося перед записом XYZ.');
+        if (!base) confirmSpatial(initial, null, true);
+        requireReadback(initial.version === 2, spatialUpgradeMessage);
+        const geometry = await requestLighting('spatial_set', {...physical, revision: initial.revision});
         requireReadback(deviceSession() === session, 'Підключення змінилося після запису XYZ.');
-        confirmSpatial(geometry, physical);
+        confirmSpatial(geometry, physical, true);
       }
       requireReadback(deviceSession() === session, 'Підключення змінилося перед застосуванням групи.');
       // Applying a live effect cannot change the controller's stored boot flag.
@@ -2920,11 +2939,12 @@ function renderCaseReadback() {
   renderRgb(studio, online);
   const group = draft.groups[caseGroup];
   const hasGroupReadback = !!deviceSession() && !!group && confirmedGroup?.slot === caseGroup + 1;
+  const spatialUpgrade = group?.layout >= 25 && spatialBase()?.version === 1;
   byId('case-group-use').hidden = !hasGroupReadback || (groupSettingsMatch(confirmedGroup.value, group, draft.positions) &&
     confirmedGroup.value.group.boot === group.boot);
   byId('case-group-use').disabled = busy;
   for (const action of ['apply', 'start', 'stop', 'save']) byId(`case-group-${action}`).disabled = busy || !deviceSession() || !group ||
-    (action === 'apply' && (!group.channels.length || !group.channels.every(channelAvailable))) ||
+    (action === 'apply' && (spatialUpgrade || !group.channels.length || !group.channels.every(channelAvailable))) ||
     (['start', 'stop', 'save'].includes(action) && !hasGroupReadback) ||
     (action === 'start' && !confirmedGroup?.value.group.channels.length) ||
     (action === 'save' && (!group.channels.length || !groupMatches(confirmedGroup?.value, group, draft.positions)));
@@ -2942,12 +2962,12 @@ function renderCaseReadback() {
     confirmedGroup.value.group.boot !== group.boot);
   const groupUnavailable = !!group && group.channels.some(ch => !channelAvailable(ch));
   const groupMessage = groupReadError ? `Не вдалося зчитати: ${groupReadError}` : !group ? '' :
-    !deviceSession() ? 'Підключіть контролер' : !groupConfigured ? '' : groupUnavailable ? 'Перевірте канали' :
+    !deviceSession() ? 'Підключіть контролер' : spatialUpgrade ? spatialUpgradeMessage : !groupConfigured ? '' : groupUnavailable ? 'Перевірте канали' :
     groupChanged ? (group.layout >= 25 && groupSettingsMatch(confirmedGroup.value, group, draft.positions) &&
       !window.LightSpatial3D.matches(confirmedGroup.value.spatial3d, spatialDraft(group.channels)) ?
       'XYZ відрізняється від макета; застосуйте групу для запису' : 'Є зміни') : hasGroupReadback ? caseGroupNote ||
       (confirmedGroup.value.active_mask ? 'Працює' : 'Зупинено') : 'Оновлення…';
-  setUiStatus('case-group-note', groupMessage, groupReadError ? 'error' : !deviceSession() || groupUnavailable || groupChanged ?
+  setUiStatus('case-group-note', groupMessage, groupReadError ? 'error' : !deviceSession() || spatialUpgrade || groupUnavailable || groupChanged ?
     'warning' : ['Працює', 'Застосовано', 'Збережено'].includes(groupMessage) ? 'success' : 'muted');
   for (const item of byId('case-order').querySelectorAll('[data-order-channel]')) {
     const ch = Number(item.dataset.orderChannel);
@@ -2961,6 +2981,7 @@ function renderCaseReadback() {
   }
   for (const action of ['apply', 'start', 'stop', 'save']) byId(`case-group-${action}`).title = busy ?
     'Дочекайтеся завершення дії' : !deviceSession() ? 'Підключіть контролер' :
+    action === 'apply' && spatialUpgrade ? spatialUpgradeMessage :
     action === 'apply' && !group?.channels.length ? 'Спочатку додайте канал' :
     action === 'apply' && groupUnavailable ? 'Перевірте позначені канали' :
     ['start', 'stop', 'save'].includes(action) && !hasGroupReadback ? 'Дочекайтеся стану групи' :
@@ -3239,6 +3260,8 @@ for (const button of hostButtons) button.addEventListener('click', async () => {
 
 let firmwareCompatibility = null;
 let firmwareIdentity = null;
+let firmwareHealthReads = 0;
+let firmwareHealthReadAt = 0;
 let firmwareMessage = '';
 const firmwareMaxImage = 0x140000;
 
@@ -3254,6 +3277,20 @@ function renderFirmware() {
   setUiStatus('firmware-version', identity ? `Версія ${identity.version}${identity.release === null ? '' : ` · Випуск ${identity.release}`}` :
     status?.active ? 'Оновлення…' : versionError || (!managedSession() ? 'Підключіть USB або сполучене LAN' : 'Зчитування…'), versionError ? 'error' : 'muted',
     identity ? [identity.target, identity.usb, identity.serial && `SERIAL ${identity.serial}`].filter(Boolean).join(' · ') : '');
+  const health = identity ? identity.boot_health || (identity.target === 'ESP32C6_LIGHT' ? {state: 'unsupported'} : null) :
+    status?.active || status?.phase === 'failed' ? status?.boot_health : null;
+  const healthText = {checking: 'Перевіряємо запуск прошивки…', healthy: 'Запуск підтверджено · самоперевірку пройдено',
+    failed: 'Самоперевірку запуску не пройдено', unsupported: 'Ця прошивка не надає підтвердження самоперевірки.'};
+  const healthReasons = {LOCAL_INIT: 'Не вдалося ініціалізувати локальні налаштування або виходи.',
+    PARTITIONS: 'Розділи прошивки не відповідають підтримуваній конфігурації.', OTA_STATE: 'Стан завантаження не підтверджено.',
+    IDENTITY: 'Не вдалося перевірити ідентифікатор збірки.', WATCHDOG: 'Не вдалося запустити контроль часу перевірки.',
+    CONFIRM: 'Завантажувач не підтвердив нову прошивку.', TIMEOUT: 'Час перевірки запуску вичерпано.',
+    ROLLBACK_DISABLED: 'Завантажувач не підтримує підтвердження цього запуску.'};
+  const healthDetail = health?.state === 'failed' ? healthReasons[health.reason] || 'Запуск потребує перевірки.' :
+    health?.state === 'healthy' ? (health.rollback ? 'Попередня прошивка доступна для відновлення.' : 'Попередньої перевіреної прошивки для повернення немає.') : '';
+  const healthTimedOut = identity && health?.state === 'checking' && firmwareHealthReads >= 20;
+  setUiStatus('firmware-boot-health', healthTimedOut ? 'Підтвердження запуску не отримано за час очікування.' : healthText[health?.state] || '',
+    healthTimedOut ? 'warning' : health?.state === 'healthy' ? 'success' : health?.state === 'failed' ? 'error' : 'muted', healthDetail);
   const compatibility = unavailable ? null : firmwareCompatibility;
   const target = compatibility?.supported && compatibility.manual ? compatibility : null;
   byId('firmware-usb-form').hidden = !target;
@@ -3274,9 +3311,11 @@ function renderFirmware() {
       (!managedSession() ? 'Підключіть USB або сполучене LAN' : 'Перевіряємо сумісність…'),
     compatibility?.supported && target ? 'success' : compatibilityError || compatibility?.supported === false ? 'error' : 'muted', inspected);
   const phases = {arm: 'Підготовка LAN…', upload: 'Передавання образу…', bootloader: 'Очікуємо завантажувач…', partition: 'Перевірка розділів…',
-    write: 'Запис прошивки…', verify: 'Перевірка запису…', reconnect: 'Підключення й перевірка…'};
+    write: 'Запис прошивки…', verify: 'Перевірка запису…', reconnect: 'Підключення й перевірка…',
+    boot_wait: 'Очікуємо завершення запуску перед відкриттям USB…', boot_check: 'Перевірка запуску прошивки…'};
   const progress = status?.active ? (phases[status.phase] ?? 'Оновлення…') : status?.phase === 'complete' ?
-    `Оновлено · версія ${status.version}` : status?.phase === 'failed' ? status.error || 'Не вдалося оновити' : '';
+    `Оновлено · версія ${status.version}${status.boot_health?.state === 'healthy' ? ' · запуск підтверджено' : ''}` :
+    status?.phase === 'failed' ? status.error || 'Не вдалося оновити' : '';
   setUiStatus('firmware-progress', firmwareMessage || progress, firmwareMessage || status?.phase === 'failed' ? 'error' :
     status?.phase === 'complete' ? 'success' : 'muted', status?.active ? 'Збережіть живлення й з’єднання до завершення перевірки.' :
       status?.phase === 'complete' ? `${status.port} · Випуск ${status.release}` : '');
@@ -4280,6 +4319,8 @@ function readAutomatically(periodic = false) {
   if (!session || busy || reading || autoReading || document.hidden || restarting || windowsRestartUntil) return;
   if (periodic && managedSession() && paneOpen('controller-workspace', 'settings-gpio') && currentGpio()?.pc_state &&
       Date.now() - pcStateReadAt >= 2000) readbacks.delete('pc-state');
+  if (periodic && firmwareIdentity?.boot_health?.state === 'checking' && firmwareHealthReads < 20 &&
+      !readbacks.get('version')?.error && Date.now() - firmwareHealthReadAt >= 1000) readbacks.delete('version');
   // Initial Wi-Fi and the identity summary preempt pane reads. Existing bounded
   // Wi-Fi polling runs only when there is no new pane read to serve.
   if (readWifiIfDue()) return;
@@ -4320,7 +4361,11 @@ async function getReadback(key, session) {
       const data = await request('/api/firmware/version');
       requireReadback(typeof data?.version === 'string' && /^[0-9]{1,10}$/.test(data.version) &&
         (data.release === null || tuple([data.release], 1, 1, 0xffffffff)));
-      return () => { firmwareIdentity = data; };
+      return () => {
+        firmwareIdentity = data;
+        firmwareHealthReadAt = Date.now();
+        firmwareHealthReads = data.boot_health?.state === 'checking' ? firmwareHealthReads + 1 : 0;
+      };
     }
     case 'compatibility': {
       const data = await request('/api/firmware/compatibility');
