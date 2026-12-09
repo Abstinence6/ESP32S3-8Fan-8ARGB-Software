@@ -168,7 +168,7 @@ class ProfileBrowserTest(unittest.TestCase):
             'name': 'light.json', 'mimeType': 'application/json', 'buffer': json.dumps(document).encode(),
         })
         expect(self.dialog).to_contain_text('<XYZ і звук> · ARGB 01, 02')
-        expect(self.dialog).to_contain_text('XYZ · корпус 555 × 250 × 493 мм')
+        expect(self.dialog).to_contain_text('XYZ · спільні розміри корпусу 555 × 250 × 493 мм')
         expect(self.dialog).to_contain_text(f'Датчик ПК · слот 1 · {SOURCE}')
         expect(self.dialog).to_contain_text('Захоплення аудіо вмикається окремо')
         self.assertTrue(self.page.evaluate('document.documentElement.scrollWidth === innerWidth'))
