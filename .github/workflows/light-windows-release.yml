@@ -41,7 +41,7 @@ jobs:
           python -m playwright install chromium
       - name: Verify exact source and stable version
         env:
-          VERSION: ${{ inputs.version || '1.0.12' }}
+          VERSION: ${{ inputs.version || '1.0.13' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -52,20 +52,20 @@ jobs:
         run: python -m unittest discover -s pc_app/tests -p "test_light_*.py" -v
       - name: Build the candidate and an isolated prior-version test fixture
         env:
-          VERSION: ${{ inputs.version || '1.0.12' }}
+          VERSION: ${{ inputs.version || '1.0.13' }}
         run: |
           ./pc_app/build_windows.ps1 -LightVersion $env:VERSION
           ./pc_app/build_windows.ps1 -LightVersion 0.0.0
       - name: Verify cross-version restart and rollback before handing off assets
         env:
-          VERSION: ${{ inputs.version || '1.0.12' }}
+          VERSION: ${{ inputs.version || '1.0.13' }}
         run: |
           python -m pc_app.light.verify_bundle --smoke-restart pc_app/dist/light/release-0.0.0/FanARGBLight.exe --replacement "pc_app/dist/light/release-$env:VERSION/FanARGBLight.exe"
       - uses: actions/upload-artifact@v4
         with:
           name: FanARGBLight-GitHub-Release-Assets
           path: |
-            pc_app/dist/light/release-${{ inputs.version || '1.0.12' }}/FanARGBLight.exe
-            pc_app/dist/light/release-${{ inputs.version || '1.0.12' }}/FanARGBLight.exe.json
+            pc_app/dist/light/release-${{ inputs.version || '1.0.13' }}/FanARGBLight.exe
+            pc_app/dist/light/release-${{ inputs.version || '1.0.13' }}/FanARGBLight.exe.json
           if-no-files-found: error
           compression-level: 0

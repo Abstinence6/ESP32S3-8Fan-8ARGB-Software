@@ -962,15 +962,15 @@ class LightSerial:
     def _layout_response(data) -> dict[str, Any]:
         if data is None:
             reason = "Firmware does not advertise portable layout storage."
-        elif not data:
-            reason = "ESP has no portable snapshot; seed it from the full desktop app or firmware web UI."
         else:
             try:
-                return dict(supported=True, writable=True, revision=portable.revision(data),
-                            layout=portable.view(portable.decode(data)), reason=None)
+                doc = portable.decode(data) if data else portable.initial_document()
+                return dict(supported=True, writable=True, empty=not data, revision=portable.revision(data),
+                            layout=portable.view(doc), reason=None)
             except (ValueError, TypeError, KeyError, IndexError, OverflowError, RecursionError, zlib.error):
                 reason = "The ESP snapshot cannot be safely interpreted by Light."
-        return dict(supported=data is not None, writable=False, revision=None, layout=None, reason=reason)
+        return dict(supported=data is not None, writable=False, empty=False,
+                    revision=None, layout=None, reason=reason)
 
     def layout(self):
         with self._lock:
@@ -997,10 +997,10 @@ class LightSerial:
                 if current["revision"] != revision:
                     raise RequestError("ESP layout changed; reload before saving.", 409)
                 try:
-                    doc = portable.decode(base)
+                    doc = portable.decode(base) if base else portable.initial_document()
                     previous = doc["settings"].copy()
                     portable.merge(doc, edits)
-                    if doc["settings"] == previous:
+                    if base and doc["settings"] == previous:
                         return current
                     data = portable.encode(doc)
                 except (ValueError, TypeError, KeyError, IndexError, OverflowError, RecursionError) as exc:

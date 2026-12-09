@@ -1961,15 +1961,15 @@ function renderRgb(studio, online) {
     rgb?.error ? 'error' : owner === 'studio' ? 'success' : 'muted');
 }
 
-function layoutEdits(base, target) {
+function layoutEdits(base, target, complete = false) {
   const result = {};
   for (const field of ['positions', 'sizes', 'groups', 'group_names', 'argb_mask', 'argb_names']) {
-    if (!same(base[field], target[field])) result[field] = target[field];
+    if (complete || !same(base[field], target[field])) result[field] = target[field];
   }
   const geometry = {};
   for (const field of ['dimensions', 'fans', 'strips']) {
     const value = (layout) => field === 'fans' ? layout.geometry.fans.map(({plane, xyz, rotation}) => ({plane, xyz, rotation})) : layout.geometry[field];
-    if (!same(value(base), value(target))) geometry[field] = value(target);
+    if (complete || !same(value(base), value(target))) geometry[field] = value(target);
   }
   if (Object.keys(geometry).length) result.geometry = geometry;
   return result;
@@ -1983,8 +1983,10 @@ function readLayoutResponse(data) {
     }
     throw new Error('Некоректна відповідь сховища ESP32.');
   }
-  requireReadback(data.supported === true && /^[a-f0-9]{64}$/.test(data.revision));
-  return {revision: data.revision, layout: parseCase(data.layout)};
+  requireReadback(data.supported === true && data.writable === true && typeof data.revision === 'string' && /^[a-f0-9]{64}$/.test(data.revision) &&
+    (data.empty === undefined || typeof data.empty === 'boolean') &&
+    (data.empty !== true || data.revision === 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'));
+  return {revision: data.revision, layout: parseCase(data.layout), empty: data.empty === true};
 }
 
 function fanLedRestoreState() {
@@ -2004,7 +2006,7 @@ function fanLedRestoreState() {
 }
 
 function useEspLayout() {
-  if (!espLayout || !managedSession() || busy || !fanLedRestoreState().ready) return;
+  if (!espLayout || espLayout.empty || !managedSession() || busy || !fanLedRestoreState().ready) return;
   case3DViewer?.cancelDrag();
   const before = structuredClone(draft);
   // Airflow and PC positions stay local; supported LED splits come from channel readback.
@@ -2033,7 +2035,7 @@ function saveEspLayout() {
   case3DViewer?.cancelDrag();
   const before = structuredClone(draft);
   const baseline = espLayout;
-  const changes = baseline && layoutEdits(baseline.layout, before);
+  const changes = baseline && layoutEdits(baseline.layout, before, baseline.empty);
   if (!managedSession() || !changes || baseline.revision !== layoutReadyRevision || !Object.keys(changes).length) return;
   workspaceAction(() => Boolean(managedSession()), async () => {
     espLayout = null; // A conflict or timeout needs a fresh GET before another save.
@@ -2041,7 +2043,8 @@ function saveEspLayout() {
     layoutNote = '';
     return readLayoutResponse(await request('/api/layout', {revision: baseline.revision, layout: changes}));
   }, (current) => {
-    requireReadback(current && Object.keys(layoutEdits(before, current.layout)).length === 0);
+    requireReadback(current && !current.empty && (!baseline.empty || current.revision !== baseline.revision) &&
+      Object.keys(layoutEdits(before, current.layout)).length === 0);
     espLayout = current;
     layoutReadyRevision = current.revision;
     readbacks.set('layout', {});
@@ -2874,22 +2877,26 @@ function renderCaseReadback() {
   renderFanLedControls();
   renderSpatialGeometry();
   const port = managedSession() ? devicePort() : null;
+  const emptyLayout = espLayout?.empty === true;
   const hasEdits = !!espLayout && Object.keys(layoutEdits(espLayout.layout, draft)).length > 0;
+  const canSaveLayout = emptyLayout || hasEdits;
   const ledRestore = fanLedRestoreState();
   const layoutError = port ? readbacks.get('layout')?.error : null;
   const layoutMessage = caseStoreNote || (layoutError ? `Не вдалося зчитати: ${layoutError}` :
+    emptyLayout && port ? 'Макет ще не збережений у контролері. Натисніть «Зберегти в ESP», щоб створити його з поточного макета.' :
     hasEdits ? (port ? 'Є зміни' : 'Потрібен USB або сполучене LAN') : port ? layoutNote ||
       (!espLayout && readbacks.get('layout')?.pending ? 'Оновлення…' : '') : '');
-  setUiStatus('case-source', layoutMessage, caseStoreNote || layoutError ? 'error' : hasEdits ? 'warning' :
+  setUiStatus('case-source', layoutMessage, caseStoreNote || layoutError ? 'error' : emptyLayout ? 'muted' : hasEdits ? 'warning' :
     ['Збережено', 'Відновлено'].includes(layoutNote) ? 'success' : layoutNote ? 'warning' : 'muted',
-    hasEdits && port && layoutReadyRevision !== espLayout.revision ? 'Зчитайте макет перед збереженням' : '');
-  byId('case-use-esp').hidden = !port || !espLayout || !(hasEdits || ledRestore.changed);
-  byId('case-use-esp').disabled = busy || !ledRestore.ready;
+    canSaveLayout && port && layoutReadyRevision !== espLayout.revision ? 'Зчитайте макет перед збереженням' : '');
+  byId('case-use-esp').hidden = !port || !espLayout || emptyLayout || !(hasEdits || ledRestore.changed);
+  byId('case-use-esp').disabled = busy || emptyLayout || !ledRestore.ready;
   byId('case-use-esp').title = !ledRestore.ready ? 'Зчитування кількості LED…' : 'Відновити макет і кількість LED з ESP';
-  byId('case-save-esp').disabled = busy || !port || !hasEdits || espLayout.revision !== layoutReadyRevision;
+  byId('case-save-esp').disabled = busy || !port || !canSaveLayout || espLayout.revision !== layoutReadyRevision;
   byId('case-previous').disabled = busy || !(priorImport ?? priorCase);
   byId('case-save-esp').title = busy ? 'Дочекайтеся завершення дії' : !port ? 'Для збереження макета підключіть USB або сполучене LAN' :
-    !hasEdits ? 'Немає змін для збереження' : espLayout.revision !== layoutReadyRevision ? 'Спочатку зчитайте макет' : 'Зберегти макет в ESP';
+    !canSaveLayout ? 'Немає змін для збереження' : espLayout.revision !== layoutReadyRevision ? 'Спочатку зчитайте макет' :
+      emptyLayout ? 'Створити макет у контролері з поточного макета' : 'Зберегти макет в ESP';
   byId('case-previous').title = priorImport ?? priorCase ? 'Відновити попередню версію макета' : 'Немає попередньої версії';
   const channel = liveChannels().find((row) => row.channel === caseChannel && row.available);
   const online = !!channel && !!deviceSession() && !!(draft.argb_mask & 1 << (caseChannel - 1));
@@ -4385,6 +4392,12 @@ async function getReadback(key, session) {
         espLayout = readLayoutResponse(data);
         if (!espLayout) return;
         layoutNote = '';
+        if (espLayout.empty) {
+          // An empty read offers an explicit first save; it never replaces the
+          // local draft with the server's default template or writes by itself.
+          layoutReadyRevision = espLayout.revision;
+          return;
+        }
         if (!Object.keys(layoutEdits(espLayout.layout, draft)).length) layoutReadyRevision = espLayout.revision;
         if (!priorCase && !priorImport && !drag && !case3DDrag && same(draft, defaultCase()) &&
             !document.activeElement?.closest('#lighting-control input, #lighting-control select, #case-dimensions')) useEspLayout();

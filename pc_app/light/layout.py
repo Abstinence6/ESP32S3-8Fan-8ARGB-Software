@@ -21,6 +21,7 @@ SIZES = "caseFanSizesV1"
 GROUP_NAMES = "caseGroupNamesV28"
 ARGB_MASK = "installedArgbMaskV1"
 ARGB_NAMES = tuple(f"channelNames/ARGB/{ch}" for ch in range(1, 9))
+LIGHT_KEYS = {GEOMETRY, XY, SIZES, GROUP_NAMES, ARGB_MASK, *ARGB_NAMES}
 FAN = {"plane", "xyz", "rotation", "airflow"}
 STRIP = {"xyz", "size", "rotation"}
 GROUP = set(default_group())
@@ -58,6 +59,39 @@ def _json(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
 
+def initial_document():
+    """A fresh Light-owned layout; no cooling settings or stored airflow."""
+    sizes = [120] * 8
+    xy = load_xy("")
+    geometry = parse_json(CaseGeometry.load("", xy["positions"], sizes).dumps())
+    for fan in geometry["fans"]:
+        del fan["airflow"]
+    settings = {GEOMETRY: _json(geometry), XY: _json(xy), SIZES: _json(sizes),
+                GROUP_NAMES: _json([f"Група {i:02d}" for i in range(1, 9)]), ARGB_MASK: "255",
+                **{name: "" for name in ARGB_NAMES}}
+    return {"version": 1, "scope": "light", "settings": settings}
+
+
+def _validate_scope(doc):
+    if "scope" not in doc:
+        return
+    if doc["scope"] != "light":
+        raise ValueError("Unsupported portable metadata scope.")
+    settings = doc["settings"]
+    if (doc.keys() != {"version", "scope", "settings"} or settings.keys() != LIGHT_KEYS
+            or any(type(value) is not str for value in settings.values())):
+        raise ValueError("Invalid Light-only metadata fields.")
+    geometry = parse_json(settings[GEOMETRY], exact=True)
+    if (not isinstance(geometry, dict) or geometry.keys() != {"version", "dimensions", "fans", "strips"}
+            or type(geometry["version"]) is not int or geometry["version"] != 2
+            or not isinstance(geometry["fans"], list) or len(geometry["fans"]) != 8
+            or any(not isinstance(row, dict) or row.keys() != FAN - {"airflow"} for row in geometry["fans"])
+            or not isinstance(geometry["strips"], list) or len(geometry["strips"]) != 8
+            or any(row is not None and (not isinstance(row, dict) or row.keys() != STRIP)
+                   for row in geometry["strips"])):
+        raise ValueError("Invalid Light-only geometry; cooling metadata is not supported.")
+
+
 def decode(data):
     inflater = zlib.decompressobj()
     raw = inflater.decompress(data, RAW_MAX + 1)
@@ -67,10 +101,12 @@ def decode(data):
     if (not isinstance(doc, dict) or type(doc.get("version")) is not int or doc["version"] != 1
             or not isinstance(doc.get("settings"), dict)):
         raise ValueError("Unsupported portable metadata")
+    _validate_scope(doc)
     return doc
 
 
 def encode(doc):
+    _validate_scope(doc)
     raw = _json(doc).encode("utf-8")
     if len(raw) > RAW_MAX:
         raise ValueError("Layout exceeds the ESP raw size limit.")
@@ -98,6 +134,7 @@ def _project(entry, fields):
 
 
 def view(doc):
+    _validate_scope(doc)
     v = doc["settings"]
     sizes = parse_json(v[SIZES])
     if (not isinstance(sizes, list) or len(sizes) != 8 or
@@ -108,8 +145,13 @@ def view(doc):
         raise ValueError("Invalid case map version.")
     raw_xy["groups"] = [_project(g, GROUP) for g in raw_xy["groups"]]
     xy = load_xy(_json(raw_xy))
-    parse_json(v[GEOMETRY], exact=True)  # Check hidden fields before projecting the legacy geometry.
-    geometry = parse_json(CaseGeometry.loads(v[GEOMETRY], sizes).dumps())
+    raw_geometry = parse_json(v[GEOMETRY], exact=True)
+    if doc.get("scope") == "light":
+        # The renderer requires airflow; it stays local and is never serialized
+        # into Light-owned metadata. The UI preserves its existing local value.
+        for fan in raw_geometry["fans"]:
+            fan["airflow"] = "in"
+    geometry = parse_json(CaseGeometry.loads(_json(raw_geometry), sizes).dumps())
     # Do not infer or rewrite a stored ARGB mask from the fan channel mask.
     mask = v[ARGB_MASK]
     if type(mask) is not str or not re.fullmatch(r"[0-9]{1,3}", mask) or int(mask) > 255:
@@ -132,7 +174,7 @@ def _merge_rows(old, edits, allowed, *, fans=False):
         if not isinstance(edit, dict) or edit.keys() - allowed:
             raise ValueError("Unexpected layout entry fields.")
         if fans:
-            if "airflow" in edit and edit["airflow"] != previous["airflow"]:
+            if "airflow" in edit and edit["airflow"] != previous.get("airflow", "in"):
                 raise ValueError("Fan airflow is read-only in Light.")
             edit = {k: v for k, v in edit.items() if k != "airflow"}
         if allowed == STRIP and "size" in edit:

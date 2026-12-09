@@ -151,10 +151,10 @@ class LanDevice:
             if current['revision'] != revision:
                 raise RequestError('ESP layout changed; reload before saving.', 409)
             try:
-                doc = layout.decode(base)
+                doc = layout.decode(base) if base else layout.initial_document()
                 previous = doc['settings'].copy()
                 layout.merge(doc, edits)
-                if previous == doc['settings']:
+                if base and previous == doc['settings']:
                     return current
                 data = layout.encode(doc)
             except (ValueError, TypeError, KeyError, IndexError, OverflowError, RecursionError) as exc:

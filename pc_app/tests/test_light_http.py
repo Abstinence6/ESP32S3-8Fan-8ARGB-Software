@@ -6,6 +6,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
+from pc_app.light import layout
 from pc_app.light.server import create_server
 from pc_app.light.transport import LightSerial
 from pc_app.tests.test_light_layout import MetadataWire
@@ -114,6 +115,42 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(saved["layout"]["argb_mask"], 9)
         self.assertNotEqual(saved["revision"], before["revision"])
         self.assertEqual(self.request("GET", "/api/layout", origin=None), (200, saved))
+
+    def test_empty_layout_can_be_created_through_the_existing_session_bound_api(self):
+        self.wire = MetadataWire()
+        self.wire.data = b''
+        self.assertEqual(self.request("POST", "/api/connect", {"port": "COM7"})[0], 200)
+        session = self.request("GET", "/api/state")[1]["usb_session"]
+        headers = {"X-Light-USB-Session": session}
+        status, before = self.request("GET", "/api/layout", origin=None, headers=headers)
+        self.assertEqual(status, 200)
+        self.assertTrue(before["empty"])
+        self.assertTrue(before["writable"])
+        self.assertEqual(self.wire.data, b'')
+        self.assertFalse(any(command.startswith('META BEGIN ') for command in self.wire.commands))
+        status, saved = self.request("POST", "/api/layout", {
+            "revision": before["revision"], "layout": {"argb_names": ["Передня зона"] + [""] * 7}
+        }, headers=headers)
+        self.assertEqual(status, 200)
+        self.assertFalse(saved["empty"])
+        self.assertEqual(saved["layout"]["argb_names"][0], "Передня зона")
+        self.assertNotEqual(saved["revision"], before["revision"])
+        self.assertEqual(layout.decode(self.wire.data)["scope"], "light")
+        self.assertEqual(sum(command.startswith('META COMMIT ') for command in self.wire.commands), 1)
+        self.assertEqual(self.request("GET", "/api/layout", origin=None, headers=headers), (200, saved))
+
+    def test_stale_session_cannot_create_an_empty_layout_or_read_the_device(self):
+        self.wire = MetadataWire()
+        self.wire.data = b''
+        self.assertEqual(self.request("POST", "/api/connect", {"port": "COM7"})[0], 200)
+        _, before = self.request("GET", "/api/layout", origin=None)
+        commands = self.wire.commands.copy()
+        status, _ = self.request("POST", "/api/layout", {
+            "revision": before["revision"], "layout": {"argb_mask": 255}
+        }, headers={"X-Light-USB-Session": "0" * 32})
+        self.assertEqual(status, 409)
+        self.assertEqual(self.wire.commands, commands)
+        self.assertEqual(self.wire.data, b'')
 
     def test_lighting_post_wraps_device_readback(self):
         self.wire = LightingWire()
