@@ -42,6 +42,13 @@ class LightPackageTest(unittest.TestCase):
             with self.subTest(filename=filename), self.assertRaisesRegex(ValueError, 'Non-Light payload'):
                 verify.verify_contents(self.modules, self.entries | {f'pc_app/light/static/{filename}': 'x'})
 
+    def test_removed_game_integration_cannot_be_packaged(self):
+        for module in ("pc_app.light.games", "pc_app.light.game_protocols"):
+            with self.subTest(module=module), self.assertRaisesRegex(ValueError, "Non-Light payload"):
+                verify.verify_contents(self.modules | {module}, self.entries)
+        with self.assertRaisesRegex(ValueError, "Non-Light payload"):
+            verify.verify_contents(self.modules, self.entries | {"pc_app/light/static/games.js": "x"})
+
     def test_network_settings_module_must_be_present_in_bundle(self):
         with self.assertRaisesRegex(ValueError, 'pc_app.light.network'):
             verify.verify_contents(self.modules - {'pc_app.light.network'}, self.entries)

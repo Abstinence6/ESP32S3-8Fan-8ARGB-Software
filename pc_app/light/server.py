@@ -17,7 +17,6 @@ from ..sacn_bridge import SACN_PORT
 from . import firmware_update as firmware
 from . import profiles
 from .connection import settings_path
-from .games import GameIntegration
 from .history import SensorHistory
 from .lan import LightLan
 from .diagnostics import support_zip
@@ -42,15 +41,12 @@ ASSETS = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/case-3d.css": ("case-3d.css", "text/css; charset=utf-8"),
     "/case-3d.js": ("case-3d.js", "text/javascript; charset=utf-8"),
-    "/games.js": ("games.js", "text/javascript; charset=utf-8"),
     "/presence.js": ("presence.js", "text/javascript; charset=utf-8"),
     "/spatial3d.js": ("spatial3d.js", "text/javascript; charset=utf-8"),
     "/fanargb-light.png": ("fanargb-light.png", "image/png"),
     "/favicon.ico": ("favicon.ico", "image/x-icon"),
 }
 POST_FIELDS = {
-    '/api/games': {'action', 'channels', 'brightness', 'confirm'},
-    '/api/games/config': {'confirm'},
     '/api/pairing/read': set(),
     '/api/pairing/install': {'confirm'},
     '/api/pc/presence/read': set(),
@@ -127,7 +123,6 @@ class LightServer(HTTPServer):
         self.reactive_sensors = lambda: []
         self.lighting_inputs = LightingInputs(lambda: self.reactive_sensors())
         self.lan = None
-        self.games = None
         self._host_lock = Lock()
         self._host_queue = deque(maxlen=8)
         self._host_status = dict(state='AWAKE', event='process_start', source='application')
@@ -147,8 +142,6 @@ class LightServer(HTTPServer):
         self.lan = LightLan(connection_settings=connection_path.with_name('lan-connection.json')
                             if connection_path is not None else None) if lan is None else lan
         self.lan.set_auto_connect(self.controller.automatic_connection_policy()['enabled'])
-        self.games = GameIntegration(settings_path().with_name('game-gsi.json'))
-        self.rgb.game = self.games
         self.sensors = sensors
         self.updates = updates
         self.profiles = profiles.ProfileBank(profiles_path if profiles_path is not None
@@ -175,8 +168,6 @@ class LightServer(HTTPServer):
         if self.updates is not None:
             self.updates.close()
         self.stop_rgb()
-        if self.games is not None:
-            self.games.close()
         if self.rgb.bridge is not None:
             self.rgb.bridge.close()
             self.rgb.bridge = None
@@ -347,9 +338,6 @@ class LightHandler(BaseHTTPRequestHandler):
         if self.path == '/api/rgb/settings':
             self._json(200, self.light.rgb_settings.snapshot())
             return
-        if self.path == '/api/games':
-            self._json(200, self.light.games.snapshot())
-            return
         if self.path == '/api/windows-host':
             self._json(200, self.light.windows_host.snapshot() if self.light.windows_host else {'supported': False})
             return
@@ -398,7 +386,6 @@ class LightHandler(BaseHTTPRequestHandler):
             device_session = state.get('lan', {}).get('session') or state['session']
             state['rgb'] = {**self.light.rgb.snapshot(device_session), 'studio_modes': STUDIO_MODES,
                             'permissions': self.light.rgb_settings.snapshot()}
-            state['games'] = self.light.games.snapshot()
             state['host_lifecycle'] = self.light._host_status
             state.update(self.light.profiles.index())
             state.update(self._sensor_state())
@@ -486,9 +473,8 @@ class LightHandler(BaseHTTPRequestHandler):
             body = parse_json(raw.decode("utf-8"))
         except (ValueError, TimeoutError, RecursionError) as exc:
             raise RequestError("Expected a valid JSON object.") from exc
-        optional = {'game', 'port'} if self.path in ('/api/games', '/api/games/config') else set()
         if not isinstance(body, dict) or (not (POST_FIELDS[self.path] <= body.keys()
-                and not body.keys() - POST_FIELDS[self.path] - optional)
+                and not body.keys() - POST_FIELDS[self.path])
                 and not (self.path == '/api/wifi/read' and body.keys() == {'session'})):
             raise RequestError("Unexpected request fields.")
         return body
@@ -599,33 +585,6 @@ class LightHandler(BaseHTTPRequestHandler):
                                else 'PC sensor sampler is unavailable.')
                     raise RequestError(message, 503) from exc
                 self._json(200, {'ok': True})
-                return
-            if self.path == '/api/games/config':
-                body = self._read_body()
-                if body['confirm'] is not True:
-                    raise RequestError('Confirm the game configuration download.')
-                try:
-                    self._json(200, self.light.games.export_config(game=body.get('game', 'cs2'), port=body.get('port')))
-                except ValueError as exc:
-                    raise RequestError(str(exc)) from exc
-                except OSError as exc:
-                    raise RequestError('Could not prepare the local game configuration.', 503) from exc
-                return
-            if self.path == '/api/games':
-                body = self._read_body()
-                if body['confirm'] is not True or body['action'] not in ('start', 'stop'):
-                    raise RequestError('Confirm a game lighting start or stop.')
-                controller, _ = self._request_device(required=True)
-                if body['action'] == 'start':
-                    self.light.rgb.start_game(controller, body['channels'], body['brightness'],
-                                               game=body.get('game', 'cs2'), port=body.get('port'))
-                else:
-                    self.light.rgb.validate_game(body['channels'], body['brightness'])
-                    if self.light.rgb.owner == 'game':
-                        self.light.stop_rgb()
-                    else:
-                        self.light.games.stop()
-                self._json(200, {'ok': True, 'games': self.light.games.snapshot()})
                 return
             if self.path in ('/api/pairing/read', '/api/pairing/install'):
                 session = self._check_usb_session(required=True)

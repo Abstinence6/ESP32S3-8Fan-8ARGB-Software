@@ -567,14 +567,7 @@ dialog::backdrop { background: #0009; }
 #case-pc-inspector .case-axes { margin-block: 4px; }
 #case-pc-inspector .case-actions { justify-content: space-between; gap: 6px; }
 #case-pc-inspector .case-actions button { font-size: 13px; white-space: nowrap; }
-/* Local CS2 input and verified physical XYZ geometry. */
-.game-channel-list { display:grid; grid-template-columns:repeat(auto-fit,minmax(110px,1fr)); gap:8px; }
-.game-channel-list label { display:flex; align-items:center; gap:6px; }
-.game-channel-field { min-width:0; border:1px solid var(--border,#344252); padding:10px; border-radius:8px; }
-#light-game-integration { min-width:0; }
-#light-game-integration code { overflow-wrap:anywhere; }
-#light-game-integration select, #light-game-integration input[type=number] { width:100%; min-width:0; max-width:100%; }
-#light-game-integration select, #light-game-integration option { white-space:normal; overflow-wrap:anywhere; }
+/* Verified physical XYZ geometry. */
 .case-spatial-sync { grid-column:1 / -1; min-width:0; border-top:1px solid var(--border,#344252); padding-top:12px; }
 .case-spatial-sync .case-actions { display:flex; flex-wrap:wrap; gap:8px; }
 #case-spatial-values { white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; }

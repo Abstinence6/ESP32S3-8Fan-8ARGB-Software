@@ -32,7 +32,7 @@ LIGHT_MODULES = {"pc_app", "pc_app.light"} | {
     f"pc_app.light.{name}" for name in (
         "__main__", "sensors", "server", "transport", "connection", "layout", "lighting", "openrgb", "firmware_update",
         "network", "gpio", "pc_state", "profiles", "release_updates", "rgb", "diagnostics", "lighting_effects", "lighting_inputs", "update_flow", "tray", "windows_host", "history", "lan",
-        "games", "game_protocols", "profile_extensions", "rgb_settings", "icons", "windows_power", "spatial3d", "lan_device", "lan_security", "lan_update", "presence",
+        "profile_extensions", "rgb_settings", "icons", "windows_power", "spatial3d", "lan_device", "lan_security", "lan_update", "presence",
     )
 }
 REQUIRED_MODULES = IPC_MODULES | LIGHT_MODULES | LIGHT_PROTOCOL_MODULES | {
@@ -44,7 +44,6 @@ ASSETS = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css"),
           "/app.js": ("app.js", "text/javascript"),
           "/case-3d.css": ("case-3d.css", "text/css"),
           "/case-3d.js": ("case-3d.js", "text/javascript"),
-          "/games.js": ("games.js", "text/javascript"),
           "/presence.js": ("presence.js", "text/javascript"),
           "/spatial3d.js": ("spatial3d.js", "text/javascript"),
           "/fanargb-light.png": ("fanargb-light.png", "image/png"),
@@ -181,6 +180,7 @@ def verify_contents(modules: set[str], entries: dict[str, str]) -> None:
         raise ValueError(f"Expected only light_entry as the application entry, found {sorted(scripts)}")
     unexpected.update(name for name in names if (
         name.rsplit("/", 1)[-1] in {"sensorhelper.exe", "gnwinfo.exe", "gnwinfox86.exe", "nwinfox86.exe"}
+        or name == "pc_app/light/static/games.js"
         or (name.startswith("pc_app/light/static/demo-") and name.endswith(".js"))
         or (name.rsplit("/", 1)[-1].startswith("qt6") and name.endswith(".dll")
             and name.rsplit("/", 1)[-1] not in REQUIRED_NATIVE | {'qt6svg.dll'})

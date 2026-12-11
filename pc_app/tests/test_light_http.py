@@ -51,6 +51,23 @@ class HttpTest(unittest.TestCase):
         finally:
             connection.close()
 
+    def test_removed_game_routes_are_not_exposed(self):
+        status, state = self.request("GET", "/api/state", origin=None)
+        self.assertEqual(status, 200)
+        self.assertNotIn("games", state)
+        self.assertIsNone(state["rgb"]["owner"])
+        for path in ("/api/games", "/api/games/config", "/games.js"):
+            with self.subTest(path=path):
+                self.assertEqual(self.request("GET", path, origin=None)[0], 404)
+        for path, body in (
+            ("/api/games", {"action": "start", "channels": [1], "brightness": 64, "confirm": True}),
+            ("/api/games/config", {"confirm": True}),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(self.request("POST", path, body, headers_only=True)[0], 404)
+        self.assertEqual(self.wire.commands, [])
+        self.assertIsNone(self.request("GET", "/api/state")[1]["rgb"]["owner"])
+
     def test_connect_write_read_disconnect(self):
         status, before = self.request("GET", "/api/state", origin=None)
         self.assertEqual(status, 200)

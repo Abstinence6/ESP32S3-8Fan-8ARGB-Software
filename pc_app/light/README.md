@@ -27,9 +27,9 @@ After pairing, save the discovered target or a private IPv4 address, disconnect 
 
 Pairing keys live in `lan-pairings.json` beside the PC connection preferences. The file is not encrypted at rest: POSIX uses mode 0600; Windows relies on the user's profile ACL, including permissions chosen for a custom data directory. Keys never appear in HTTP state, diagnostics, profile exchange or the browser. Pairing does not install or replace OTA publisher trust.
 
-**Дозволити прямий RGB** is a separate explicit receiver permission. SDK, E1.31 bridge, Studio and game integrations obtain an authenticated control-session reservation before sending ordinary DDP UDP frames to the same controller. DDP payloads and MQTT themselves are not encrypted; keep them on a trusted private network. Claims are peer/session-bound and revoked on disconnect or USB takeover. No binary RGB is tunneled through the text socket.
+**Дозволити прямий RGB** is a separate explicit receiver permission. SDK, E1.31 bridge and Studio obtain an authenticated control-session reservation before sending ordinary DDP UDP frames to the same controller. DDP payloads and MQTT themselves are not encrypted; keep them on a trusted private network. Claims are peer/session-bound and revoked on disconnect or USB takeover. No binary RGB is tunneled through the text socket.
 
-Recovery verifies the same ID and connector, including DHCP changes, while automatic connection is enabled. Every socket gets fresh nonces and a new UI session. Failed writes, sensor bindings, audio consent, SDK/Studio/game activation and pending mutations are not replayed. Manual disconnect, auto-off and maintenance retain their existing ownership fences.
+Recovery verifies the same ID and connector, including DHCP changes, while automatic connection is enabled. Every socket gets fresh nonces and a new UI session. Failed writes, sensor bindings, audio consent, SDK/Studio activation and pending mutations are not replayed. Manual disconnect, auto-off and maintenance retain their existing ownership fences.
 
 ### Lighting when the PC stops sending
 
@@ -102,18 +102,16 @@ The result shows confirmed, failed, unconfirmed and unattempted zones, with sepa
 
 All lighting brightness controls use **0–100% sliders** with a visible percentage: channel settings, static effects, native/reactive/audio scenes, groups and Studio. Readbacks and profile-import previews also show percentages. Existing controller and preset values retain their exact protocol bytes until the displayed brightness is edited.
 
-## OpenRGB, Studio and games over USB or paired LAN
+## OpenRGB and Studio over USB or paired LAN
 
 Connect the controller in Light. USB streaming requires `USB_RGB=1` (the compatible older full S3 capability remains supported). Paired C6 LAN requires authenticated management and the enabled direct RGB receiver; Light reserves a channel mask and sends standard DDP to port 4048.
 
 - **Native SDK:** In **OpenRGB / мережа → Дозволи OpenRGB**, enable **Дозволити OpenRGB SDK** and save. Connect the controller, explicitly start SDK, then connect the OpenRGB SDK Client to `127.0.0.1:6743/TCP`. The virtual controller exposes eight zones with current reported LED counts.
 - **E1.31 bridge:** Enable and save **Дозволити E1.31** in the same panel, then explicitly start E1.31. Use `127.0.0.1:5568/UDP`, unicast universes 1–8, start channel 1, universe size 512 and actual LED counts. Fresh packets are required; no Receiver plugin is needed.
 - **ARGB Studio:** Choose **Власний ефект (Studio)**, colors, brightness, speed and explicit target zones. Starting the stream is separate from editing or saving a browser preset.
-- **Games:** Choose Dota 2, Forza Motorsport/Horizon, BeamNG.drive, Live for Speed, or the exact EA F1 UDP format (2023–2026) under **Підсвітка в іграх**. The catalog provides setup instructions, a configurable local port, selected zones, brightness, and accepted/rejected packet diagnostics. CFG export is available for Valve GSI; UDP games export their setup as TXT. Start is always explicit. Existing CS2 support stays available as a compatibility choice. Exact title/packet coverage, limitations and the optional OpenRGB companion route are listed in [GAMES.md](GAMES.md).
+Permissions are PC-local and can be saved with no controller connected. They live in `rgb-settings.json` beside connection preferences and take precedence over old `--openrgb` / `--openrgb-sdk` launch arguments. Saving or restarting Light does not start a listener or stream. Disabling an input stops it if active; unrelated Studio streaming keeps running. An unsuccessful save leaves the previous permission and source intact. A damaged preferences file disables both inputs and asks for an explicit repair save. With no saved preferences, the legacy command-line behavior remains compatible: `--openrgb` initially selects E1.31, while `--openrgb-sdk` only allows an explicit SDK start.
 
-Permissions are PC-local and can be saved with no controller connected. They live in `rgb-settings.json` beside connection preferences and take precedence over old `--openrgb` / `--openrgb-sdk` launch arguments. Saving or restarting Light does not start a listener or stream. Disabling an input stops it if active; unrelated Studio/game streaming keeps running. An unsuccessful save leaves the previous permission and source intact. A damaged preferences file disables both inputs and asks for an explicit repair save. With no saved preferences, the legacy command-line behavior remains compatible: `--openrgb` initially selects E1.31, while `--openrgb-sdk` only allows an explicit SDK start.
-
-The sources share one RGB owner. Source changes, disconnect, maintenance and explicit stop discard queued work and close the previous listener where applicable. SDK, Studio and games require explicit restart after losing a session. Selected E1.31 resumes only with fresh packets. Manual lighting stops host streaming. Firmware owns gating, current limits and previous-scene restoration; accepted frames do not prove emitted light.
+The sources share one RGB owner. Source changes, disconnect, maintenance and explicit stop discard queued work and close the previous listener where applicable. SDK and Studio require explicit restart after losing a session. Selected E1.31 resumes only with fresh packets. Manual lighting stops host streaming. Firmware owns gating, current limits and previous-scene restoration; accepted frames do not prove emitted light.
 
 ## Build the Windows CI package locally
 

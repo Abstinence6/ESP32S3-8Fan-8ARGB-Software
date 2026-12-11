@@ -32,9 +32,9 @@ class IconAssetsTest(unittest.TestCase):
             verify.verify_icon_assets(bytes(bad_png), self.ico)
 
     def test_assets_and_native_icon_are_required_by_build_and_verifier(self):
-        for name in ('fanargb-light.png', 'favicon.ico', 'games.js', 'spatial3d.js', 'presence.js'):
+        for name in ('fanargb-light.png', 'favicon.ico', 'spatial3d.js', 'presence.js'):
             self.assertIn(f'pc_app/light/static/{name}', verify.REQUIRED_FILES)
-        self.assertEqual(len(verify.ASSETS), 10)
+        self.assertEqual(len(verify.ASSETS), 9)
         build = (STATIC.parents[1] / 'build_windows.ps1').read_text()
         self.assertIn('--icon $Icon', build)
         self.assertIn('light/static', build)

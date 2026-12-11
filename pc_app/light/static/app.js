@@ -42,7 +42,7 @@ const devicePort = () => lanSession() ? snapshot.lan.identity.ip : snapshot?.por
 const liveChannels = () => lanSession() ? snapshot.lan.channels : snapshot?.channels ?? [];
 const hostRequest = (path) => path === '/api/pc-sensors' || path.startsWith('/api/pc-sensors/') || path.startsWith('/api/lan/') ||
   ['/api/state', '/api/connect', '/api/disconnect', '/api/auto-connect', '/api/releases/windows',
-    '/api/windows-host', '/api/sensor-history', '/api/games/config', '/api/rgb/settings'].includes(path);
+    '/api/windows-host', '/api/sensor-history', '/api/rgb/settings'].includes(path);
 
 function setText(id, text) {
   const node = byId(id);
@@ -1986,11 +1986,11 @@ function renderRgb(studio, online) {
   const label = owner === 'studio' ? `Studio · ARGB ${rgb.channels.map(padId).join(', ')}` :
     owner === 'sdk' ? 'OpenRGB SDK активний' :
     owner === 'e131' ? `E1.31 · ${rgb.e131_address.join(':')}/UDP` :
-    owner === 'game' ? 'Ігрове джерело увімкнено' : 'Зупинено';
+    'Зупинено';
   const status = [label, rgb?.error].filter(Boolean).join(' · ');
   setUiStatus('rgb-owner', status, rgb?.error ? 'error' : owner ? 'success' : 'muted');
   setUiStatus('case-studio-status', !studio ? '' : rgb?.error ||
-    (owner === 'studio' ? 'Працює' : owner === 'sdk' ? 'Керує OpenRGB' : owner === 'e131' ? 'Керує E1.31' : owner === 'game' ? 'Керує гра' : 'Зупинено'),
+    (owner === 'studio' ? 'Працює' : owner === 'sdk' ? 'Керує OpenRGB' : owner === 'e131' ? 'Керує E1.31' : 'Зупинено'),
     rgb?.error ? 'error' : owner === 'studio' ? 'success' : 'muted');
 }
 

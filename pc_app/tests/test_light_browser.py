@@ -28,7 +28,6 @@ ASSETS = {"/": ("index.html", "text/html"),
           "/case-3d.css": ("case-3d.css", "text/css"),
           "/presence.js": ("presence.js", "text/javascript"),
           "/spatial3d.js": ("spatial3d.js", "text/javascript"),
-          "/games.js": ("games.js", "text/javascript"),
           "/fanargb-light.png": ("fanargb-light.png", "image/png"),
           "/favicon.ico": ("favicon.ico", "image/vnd.microsoft.icon")}
 
@@ -106,11 +105,6 @@ class LightBrowserSmoke(unittest.TestCase):
                     route.fulfill(path=path, content_type=f"{content_type}; charset=utf-8")
                 else:
                     route.fulfill(status=404, body=f"Missing static asset: {name}")
-                return
-            if request.method == "GET" and url.path == "/api/games":
-                route.fulfill(json={'enabled': False, 'game': 'cs2', 'channels': [], 'brightness': 64,
-                                    'listening': False, 'port': 8767, 'fresh': False, 'theme': None,
-                                    'age_seconds': None, 'error': None})
                 return
             if request.method == "GET" and url.path == "/api/state":
                 if self.state_unavailable:

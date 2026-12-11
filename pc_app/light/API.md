@@ -56,7 +56,7 @@ Common typed routes accept exactly one current `X-Light-USB-Session` or `X-Light
 | Native/reactive/audio scenes, groups, channel setup, budget | Typed ACK/readback | Same typed operations |
 | Profiles, portable layout editing and explicit first layout save | Current session | Current authenticated session |
 | Independent physical XYZ layouts 25–32 | `SPATIAL3D=1` | Same capability/member checks |
-| SDK, E1.31 bridge, Studio, games | Binary USB RGB | Secure channel claim then standard DDP |
+| SDK, E1.31 bridge, Studio | Binary USB RGB | Secure channel claim then standard DDP |
 | Selected PC sensors and granted audio | Explicit input session | Same consent/lifetime |
 | GPIO, PC feedback, state-aware power, reboot | Existing typed operations | Authenticated operations; unknown power refuses |
 | Wi-Fi/MQTT, receivers, policy, diagnostics | Existing owner | Authenticated owner |
@@ -147,7 +147,7 @@ Temperature is a UI projection of the existing reactive scene: an explicitly bou
 
 Requires the current USB or authenticated LAN session and a same-origin JSON body (512 bytes maximum): `{action, source, config}`. `action` is `start` or `stop`; `source` is `sdk`, `e131` or `studio` (`null` stops whichever source owns RGB). `config` is `{}` except for Studio start, which takes `{channel, mode, colors, brightness, speed}`. `channel` is a controller channel 1–8, an explicit list of distinct channels, or `"all"` for all nonzero controller outputs; `mode` is a name from `rgb.studio_modes`, `colors` is two RGB byte triplets, `brightness` is 0–255, and `speed` is 10–250 (50 = 1×).
 
-The response and `/api/state.rgb` report host `owner` (or `null`), `sdk_allowed`, `e131_allowed`, `sdk_address` (active TCP address or `null`), `e131_address` (UDP listener address or `null`), `channels` (Studio/game targets), and `error`. `/api/state.rgb` also lists `studio_modes` and `permissions` as described below. SDK binds only `127.0.0.1:6743/TCP`; E1.31 binds `127.0.0.1:5568/UDP`. Sources share one RGB owner: USB uses its binary format; paired LAN verifies counts/permission, reserves the target mask and sends DDP on the control connection's local interface. Stop, source changes, maintenance and session changes discard pending work; SDK/Studio/game require explicit restart after losing session or geometry. These are host control states, not optical or network reception readback.
+The response and `/api/state.rgb` report host `owner` (or `null`), `sdk_allowed`, `e131_allowed`, `sdk_address` (active TCP address or `null`), `e131_address` (UDP listener address or `null`), `channels` (Studio targets), and `error`. `/api/state.rgb` also lists `studio_modes` and `permissions` as described below. SDK binds only `127.0.0.1:6743/TCP`; E1.31 binds `127.0.0.1:5568/UDP`. Sources share one RGB owner: USB uses its binary format; paired LAN verifies counts/permission, reserves the target mask and sends DDP on the control connection's local interface. Stop, source changes, maintenance and session changes discard pending work; SDK/Studio require explicit restart after losing session or geometry. These are host control states, not optical or network reception readback.
 
 ### PC-local input permissions: `/api/rgb/settings`
 
@@ -156,12 +156,6 @@ The response and `/api/state.rgb` report host `owner` (or `null`), `sdk_allowed`
 The version-1 `rgb-settings.json` is written beside PC connection preferences. Stored permissions override legacy launch flags, including Windows logon and updater restart arguments. Missing preferences preserve legacy behavior (`--openrgb` initially selects E1.31; `--openrgb-sdk` permits a separate SDK start). Invalid or unreadable saved preferences fail closed until an explicit successful save. No ports, active-source preference, firmware receiver permission or launch-task ownership are changed by this route.
 
 No claim is made that reported settings reflect actual LED output, limiter behavior, or physical channel placement.
-
-### Game integrations
-
-`GET /api/games` returns a secrets-free host snapshot, including a supported `catalog` with IDs, labels, transports, default ports, setup instructions and config kinds. `POST /api/games` takes `{action:"start"|"stop",channels:[...],brightness,confirm:true}` plus optional `game` and `port`, with the current managed device session for either action. Omitted `game` keeps the legacy `cs2` contract; the new UI defaults to Dota 2. Explicit `port` must be an integer from 1 to 65535 (Forza additionally refuses 5200–5300). Start validates selection before changing the RGB owner and requires configured LEDs on each chosen channel. Stop closes the running game without stopping an unrelated RGB owner. Enabled state is not persisted and selecting/exporting does not open listeners.
-
-`POST /api/games/config` accepts `{confirm:true}` plus optional `game`/`port` and returns `{filename,text}`. It is host-only. Only GSI CFG export exposes the local token; UDP setup export contains no token. Receivers bind loopback only, use bounded packets and work on the same PC as the game. The controller may use USB or paired LAN. Diagnostics report `received`, `rejected`, `ignored`, `last_rejection` and `protocol`; raw telemetry and player IDs are not exposed. Known but unused F1 packets do not refresh lighting. Unsupported input and stale data cannot start or indefinitely renew a stream. OutGauge has no explicit pause flag; its limitation is documented. See [GAMES.md](GAMES.md) for exact formats, freshness, setup and external integration boundaries.
 
 ## Named ARGB profiles: `POST /api/argb/profiles`
 
