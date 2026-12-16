@@ -1,31 +1,31 @@
 [
   {
     "repository": "Abstinence6/ESP32S3-8Fan-8ARGB-Software",
-    "source_commit": "4f2069087385f77f7af93e87d8a165d786ba9965",
-    "build_run": 49872465194,
+    "source_commit": "ff5e8021ceac78379be5c002f593ec001d3cf919",
+    "build_run": 49887158146,
     "workflow_path": ".github/workflows/light-windows-release.yml",
     "metadata": {
       "board": "windows-x64",
-      "commit": "4f2069087385f77f7af93e87d8a165d786ba9965",
+      "commit": "ff5e8021ceac78379be5c002f593ec001d3cf919",
       "component": "windows",
       "file": "FanARGBLight.exe",
       "repo": "Abstinence6/ESP32S3-8Fan-8ARGB-Software",
       "schema": 1,
-      "sha256": "50cde6ca9080109954b4ac5dcde038f9bc2d98ac057afb9a69dd66abbf3e4cbf",
-      "size": 99918454,
-      "tag": "light-windows-v1.0.15",
+      "sha256": "23ef33d274ca6d485d86edb141e0824c2662d1c58b9c6b9f75c50763eecc9966",
+      "size": 99922150,
+      "tag": "light-windows-v1.0.16",
       "transport": "portable-exe",
-      "version": "1.0.15"
+      "version": "1.0.16"
     },
-    "metadata_sha256": "4125df9a3d3eded1b801890b7a70e338f58835612e6e39b1c5510573c2262a75",
+    "metadata_sha256": "ea84a3c14af022ce1c6de78f7fb30292f970dc39bc422c470b34aca257a283fe",
     "artifact": {
-      "id": 17033993780,
+      "id": 17041454249,
       "name": "FanARGBLight-GitHub-Release-Assets",
-      "archive_sha256": "85fb1497acae1e63fcb7b5179650831d73521a5ea6eb149c60c4a5a847cddcfc"
+      "archive_sha256": "4922d634e0bfdbdabe37d7a4ecc10dd50f38db28d07f08d15e585abf3c4ce5c9"
     },
-    "tag": "light-windows-v1.0.15",
-    "title": "FanARGB Light Windows v1.0.15",
+    "tag": "light-windows-v1.0.16",
+    "title": "FanARGB Light Windows v1.0.16",
     "make_latest": "true",
-    "notes": "## GPIO14 на Waveshare ESP32-C6-Zero\n\n- Дозволено GPIO14 у налаштуваннях GPIO Light для карт, які явно повідомляють про його доступність; інші плати без GPIO14 не змінюються.\n- Для керування ПК призначте GPIO18 = PWR_SW, GPIO14 = PWR_LED. Призначення та полярність не змінюються автоматично.\n- Спочатку оновіть Windows-програму, потім прошивку C6 Zero CDC r29 або UART r30; попередня Windows-програма відхиляє розширений список GPIO.\n- Тест GPIO14 перевіряє заборону за відсутності піна у відповіді прошивки, збереження та підтвердження після перезавантаження.\n\n## Перевірки\n\n[Релізна CI](https://github.com/Abstinence6/ESP32S3-8Fan-8ARGB-Software/actions/runs/49872465194) на точному [вихідному коміті](https://github.com/Abstinence6/ESP32S3-8Fan-8ARGB-Software/commit/4f2069087385f77f7af93e87d8a165d786ba9965) пройшла тести Light, збірку та перевірку оновлення/відкату. Незалежно перевірено SHA-256 та розмір ZIP, EXE/JSON, ідентичність версії та заголовок PE x64. Фізична плата не перевірялась.\n\nEXE: 99,918,454 байтів. SHA-256: `50cde6ca9080109954b4ac5dcde038f9bc2d98ac057afb9a69dd66abbf3e4cbf`.\n"
+    "notes": "## Вентилятори 92 і 100 мм у 3D-макеті\n\n- Додано фізичний розмір 100 мм; наявний 92 мм збережено. Повний список: 80, 92, 100, 120, 140 мм.\n- Розміри застосовуються до 2D/3D геометрії вентиляторів та зберігаються в локальній чернетці і в портативному макеті контролера через USB/сполучений LAN.\n- Кількість LED, призначення GPIO та параметри підсвітки не змінюються. ESP32-C6 Zero CDC r29 / UART r30 сумісні, оновлення прошивки для цієї функції не потрібне.\n- Старі версії застосунку не приймають 100 мм у збереженому макеті; перед відкатом змініть та збережіть розмір на підтримуваний або використайте попередній експорт.\n\n## Відновлення зчитування через USB\n\n- При неповній відповіді VERSION? у встановленому сеансі та ARGBSTATE? під час опитування і ARGB-керування виконується один повтор лише зчитування після підтвердженої межі протоколу.\n- Для C6 з CONSOLE_SYNC використовується унікальний маркер; для старих прошивок — перевірений LEDCOUNTS. Межа дозволяє пропустити довгий запізнілий запис або обірваний хвіст.\n- Команди зміни стану, включно з керуванням ПК, не повторюються. Якщо синхронізація або повторне зчитування не вдалися, USB-сеанс закривається.\n- Це підвищує стійкість до короткочасних обривів відповідей, але не усуває фізичне від'єднання USB або перезапуск MCU. Причина конкретного фізичного збою не підтверджена.\n\n## Перевірки\n\n[Релізна CI](https://github.com/Abstinence6/ESP32S3-8Fan-8ARGB-Software/actions/runs/49887158146) на точному [вихідному коміті](https://github.com/Abstinence6/ESP32S3-8Fan-8ARGB-Software/commit/ff5e8021ceac78379be5c002f593ec001d3cf919) пройшла тести Light, збірку та перевірку оновлення/відкату. Незалежно перевірено SHA-256 та розмір ZIP, EXE/JSON, ідентичність версії та заголовок PE x64. Локально пройшли 149 Python-тестів без браузера, 19 тестів геометрії та макета, 12 Node.js-тестів; браузерний тест включено в CI. Фізична плата не перевірялась.\n\nEXE: 99,922,150 байтів. SHA-256: `23ef33d274ca6d485d86edb141e0824c2662d1c58b9c6b9f75c50763eecc9966`.\n"
   }
 ]
