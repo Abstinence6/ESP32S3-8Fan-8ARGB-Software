@@ -1944,7 +1944,10 @@ class LightBrowserSmoke(unittest.TestCase):
         wire = TruncatedWire()
         self.open_loopback(wire)
         self.page.get_by_role("button", name="Канали ARGB", exact=True).click()
-        expect(self.page.get_by_role("alert")).to_contain_text("Incomplete USB reply line during ARGB readback.")
+        # The initial read and its one fenced retry each allow five seconds.
+        expect(self.page.get_by_role("alert")).to_contain_text(
+            "Incomplete USB reply line during ARGB readback.", timeout=15_000
+        )
         expect(self.page.locator("#status")).to_have_text("Не підключено")
         expect(self.page.locator("#channel-note")).to_contain_text("Incomplete USB reply line")
         expect(self.page.get_by_role("button", name="Налаштувати GPIO")).to_be_hidden()
