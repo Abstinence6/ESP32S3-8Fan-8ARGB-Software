@@ -30,6 +30,8 @@ class ControllerWire:
             self.out.append(b"LEDCOUNTS 30 0 0 0 0 0 0 0\r\n")
         elif text == "VERSION?\n":
             self.out.append(b"FW VERSION=7 SERIAL=8\r\n")
+        elif verb == "CONSOLE_SYNC":
+            self.out.append((text[:-1] + "\r\n").encode("ascii"))
         elif verb == "STRIPCFG?":
             assert args == ["1"]
             self.out.append(b"ERR unknown command\r\n")
@@ -160,6 +162,90 @@ class TransportTest(unittest.TestCase):
         self.assertFalse(state["connected"])
         self.assertIsNone(state["channels"][0]["color"])
         self.assertEqual(self.wire.commands, ["PING", "ARGBSTATE?", "ARGBSTATE?", "LEDS", "ARGBSTATE?"])
+
+    def test_version_recovers_a_truncated_reply_via_unique_fence(self):
+        self.serial.connect("COM7")
+        wire = self.wire
+        write = wire.write
+        version = b"FW VERSION=13 SERIAL=8 TARGET=ESP32C6_LIGHT CONSOLE_SYNC=1\r\n"
+        versions = 0
+
+        def interrupt(payload):
+            nonlocal versions
+            length = write(payload)
+            if payload == b"VERSION?\n":
+                versions += 1
+                wire.out[-1] = version if versions != 2 else b"FW VERSION=13 SERIAL="
+            elif payload.startswith(b"CONSOLE_SYNC "):
+                # A late, long stale VERSION arrives before the unique fence.
+                # The incomplete final line may be glued to the marker.
+                wire.out.appendleft(b"FW VERSION=1 OLD=" + b"x" * 700 + b"\r\n")
+                wire.out[-1] = b"truncated-tail " + wire.out[-1]
+            return length
+
+        with patch.object(wire, "write", side_effect=interrupt), \
+                patch("pc_app.light.transport.token_hex", return_value="0123456789abcdef"):
+            self.assertFalse(self.serial.gpio()["supported"])  # cache CONSOLE_SYNC
+            self.assertFalse(self.serial.gpio()["supported"])  # recover VERSION
+        self.assertEqual(versions, 3)
+        self.assertEqual(wire.commands[-3:], ["VERSION?", "CONSOLE_SYNC 0123456789abcdef", "VERSION?"])
+        self.assertTrue(self.serial.state()["connected"])
+        self.assertIn("usb_readback_recovered", [row["event"] for row in self.serial.diagnostics_report()["journal"]])
+
+    def test_version_uses_legacy_fence_only_once_and_fails_closed_on_second_timeout(self):
+        self.serial.connect("COM7")
+        write = self.wire.write
+
+        def interrupt(payload):
+            length = write(payload)
+            if payload == b"VERSION?\n":
+                self.wire.out[-1] = b"FW VERSION="
+            return length
+
+        with patch.object(self.wire, "write", side_effect=interrupt):
+            with self.assertRaisesRegex(RequestError, "Incomplete USB reply line during VERSION"):
+                self.serial.gpio()
+        self.assertEqual(self.wire.commands[-3:], ["VERSION?", "LEDS", "VERSION?"])
+        self.assertTrue(self.wire.closed)
+        self.assertFalse(self.serial.state()["connected"])
+
+    def test_version_does_not_retry_without_a_verified_fence(self):
+        self.serial.connect("COM7")
+        write = self.wire.write
+
+        def interrupt(payload):
+            length = write(payload)
+            if payload == b"VERSION?\n":
+                self.wire.out[-1] = b"FW VERSION="
+            elif payload == b"LEDS\n":
+                self.wire.out[-1] = b"LEDCOUNTS bad\r\n"
+            return length
+
+        with patch.object(self.wire, "write", side_effect=interrupt):
+            with self.assertRaisesRegex(RequestError, "Incomplete USB reply line during VERSION"):
+                self.serial.gpio()
+        self.assertEqual(self.wire.commands[-2:], ["VERSION?", "LEDS"])
+        self.assertTrue(self.wire.closed)
+
+    def test_argb_post_write_readback_can_recover_without_replaying_mutation(self):
+        self.serial.connect("COM7")
+        write = self.wire.write
+        dropped = False
+
+        def interrupt(payload):
+            nonlocal dropped
+            length = write(payload)
+            if payload == b"ARGBSTATE?\n" and "BRIGHT 1 80" in self.wire.commands and not dropped:
+                self.wire.out[-1] = b"ARGBSTATE_E"
+                dropped = True
+            return length
+
+        with patch.object(self.wire, "write", side_effect=interrupt):
+            self.serial.apply(1, "brightness", 80)
+        self.assertTrue(dropped)
+        self.assertEqual(self.wire.commands.count("BRIGHT 1 80"), 1)
+        self.assertEqual(self.wire.commands[-4:], ["BRIGHT 1 80", "ARGBSTATE?", "LEDS", "ARGBSTATE?"])
+        self.assertEqual(self.serial.state()["channels"][0]["brightness"], 80)
 
     def test_unacknowledged_mutation_is_not_fenced_or_replayed(self):
         self.serial.connect("COM7")

@@ -545,7 +545,12 @@ class LightSerial:
         raise AssertionError("USB read loop must return a record or raise")
 
     def _version(self):
-        record = self._record("VERSION?", "FW VERSION=", limit=2048)
+        def read():
+            return self._record("VERSION?", "FW VERSION=", limit=2048)
+        # During a new device probe, do not send additional commands to an
+        # unidentified serial device. During an established session, VERSION?
+        # is read-only and can be retried after a verified reply boundary.
+        record = self._retry_readback(read) if self._session and not self._firmware['active'] else read()
         try:
             self._capabilities = _wire_fields(record)
             return self._capabilities
@@ -1361,24 +1366,42 @@ class LightSerial:
             zones[ch] = row
         raise AssertionError("USB read loop must return a frame or raise")
 
-    def _poll_zones(self) -> list[dict[str, Any]]:
-        try:
-            return self._read_zones()
-        except ReplyTimeout as exc:
-            first_timeout = exc
-        try:
-            # The console replies in order. Unlike C6 PING, LEDS doesn't
-            # reset the RGB session. Discard old ARGB bytes through the
-            # distinct complete reply, even if glued to a truncated tail.
+    def _readback_fence(self):
+        # The exclusive console replies in order. Prefer the firmware's
+        # read-only, nonce-bearing marker so stale lines cannot confirm the
+        # retry. On older firmware, LEDS is the established distinct fence.
+        # The larger bound permits a delayed or truncated VERSION? record.
+        caps = self._capabilities or {}
+        if caps.get('TARGET') == 'ESP32C6_LIGHT' and caps.get('CONSOLE_SYNC') == '1':
+            marker = 'CONSOLE_SYNC ' + token_hex(8)
+            self._write(marker)
+            for line in self._lines("USB readback resync", limit=2048):
+                if line.endswith(marker):
+                    return
+        else:
             self._write("LEDS")
-            for line in self._lines("ARGB readback resync"):
+            for line in self._lines("USB readback resync", limit=2048):
                 _, marker, counts = line.rpartition("LEDCOUNTS ")
                 if marker:
                     _parse_led_counts(marker + counts)
-                    break
+                    return
+        raise AssertionError("USB read loop must return a fence or raise")
+
+    def _retry_readback(self, read):
+        try:
+            return read()
+        except ReplyTimeout as exc:
+            first_timeout = exc
+        try:
+            self._readback_fence()
         except OSError as exc:
             raise first_timeout from exc
-        return self._read_zones()  # One retry, with a fresh frame/parser.
+        result = read()  # Exactly one fresh, read-only query; never replay a write.
+        self._diagnostics.record('usb_readback_recovered')
+        return result
+
+    def _poll_zones(self) -> list[dict[str, Any]]:
+        return self._retry_readback(self._read_zones)
 
     def _lost(self, exc):
         # No request IDs: never reuse a connection without a known reply boundary.
@@ -1483,7 +1506,7 @@ class LightSerial:
         with self._lock:
             self._require_connection()
             try:
-                row = self._read_zones()[channel - 1]
+                row = self._poll_zones()[channel - 1]
                 if not row["available"]:
                     raise RequestError("ARGB channel is unavailable.", 409)
                 command, expected = _plan(channel, kind, value, row)
@@ -1491,7 +1514,7 @@ class LightSerial:
                     return
                 self._write(command)
                 self._expect("OK", "ARGB write")
-                row = self._read_zones()[channel - 1]
+                row = self._poll_zones()[channel - 1]
             except OSError as exc:
                 raise self._lost(exc) from exc
             if not row["available"] or any(row[key] != wanted for key, wanted in expected.items()):
