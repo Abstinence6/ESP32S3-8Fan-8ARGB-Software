@@ -45,9 +45,10 @@ class AutoConnectTest(unittest.TestCase):
             self.on_open()
         return self.wire
 
-    def serve(self, *, agent_probe=None, **kwargs):
+    def serve(self, *, agent_probe=None, background_open=False, **kwargs):
         controller = LightSerial(lambda: self.ports, self.open, timeout=0.02,
-                                 connection_settings=self.path, firmware_reconnect_timeout=0, agent_probe=agent_probe)
+                                 connection_settings=self.path, firmware_reconnect_timeout=0, agent_probe=agent_probe,
+                                 background_open=background_open)
         server = self.enterContext(create_server(controller, port=0, **kwargs))
         thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
         thread.start()
@@ -123,7 +124,7 @@ class AutoConnectTest(unittest.TestCase):
         self.assertEqual(self.attempts, ["COM22", "COM27"])
         self.assertTrue(self.state(server)["auto_connect"]["enabled"])
 
-    def test_busy_port_retry_is_bounded_until_unplugged_or_explicitly_rearmed(self):
+    def test_busy_port_enters_backoff_and_replug_bypasses_wait(self):
         self.remember()
         self.open_error = OSError(errno.EBUSY, 'private driver detail')
         self.enterContext(patch('pc_app.light.transport.AUTO_BUSY_RETRY_SECONDS', .04))
@@ -255,7 +256,7 @@ class AutoConnectTest(unittest.TestCase):
         self.assertFalse(self.state(server)["auto_connect"]["remembered"])
         self.assertFalse(self.path.exists())
 
-    def test_protocol_loss_recovers_once_without_replaying_the_failed_action(self):
+    def test_protocol_loss_recovers_without_replay_and_early_loss_does_not_spin(self):
         server = self.serve()
         self.assertEqual(self.request(server, "/api/connect", {"port": "COM7"})[0], 200)
         self.wire.drop_end = True
@@ -325,6 +326,68 @@ class AutoConnectTest(unittest.TestCase):
         time.sleep(0.08)
         self.assertFalse(self.state(server)["auto_connect"]["armed"])
         self.assertEqual(self.attempts, ["COM7"])
+
+    def test_http_remains_responsive_and_disconnect_cancels_blocked_usb_open(self):
+        self.remember()
+        entered, release = Event(), Event()
+
+        def block():
+            entered.set()
+            release.wait(5)
+
+        self.on_open = block
+        server = self.serve(background_open=True)
+        self.addCleanup(release.set)
+        self.assertTrue(entered.wait(2))
+        self.assertTrue(self.state(server)['auto_connect']['opening'])
+        self.assertEqual(self.request(server, '/api/disconnect', {})[0], 200)
+        release.set()
+        self.wait_for(lambda: not self.state(server)['auto_connect']['opening'])
+        self.assertFalse(self.state(server)['connected'])
+        self.assertTrue(self.wire.closed)
+        self.assertEqual(self.wire.commands, [])
+
+    def test_retry_api_advances_one_pending_attempt_and_cannot_reconnect_live_session(self):
+        self.remember()
+        self.open_error = OSError(errno.EBUSY, 'busy')
+        self.enterContext(patch('pc_app.light.transport.AUTO_BUSY_RETRY_SECONDS', 60))
+        server = self.serve(background_open=True)
+        self.wait_for(lambda: self.state(server)['auto_connect']['can_retry'])
+        path = '/api/reconnect'
+        body = {'transport': 'usb'}
+        self.assertEqual(self.request(server, path, body, origin='https://foreign.test', headers_only=True)[0], 403)
+        self.assertEqual(self.request(server, path, {'transport': 'lan'})[0], 409)
+        self.assertEqual(self.request(server, path, {'transport': 'invalid'})[0], 400)
+        self.assertEqual(self.attempts, ['COM7'])
+        self.open_error = None
+        self.assertEqual(self.request(server, path, body)[0], 202)
+        session = self.wait_for(lambda: self.state(server)['session'])
+        self.assertEqual(self.request(server, path, body)[0], 409)
+        self.assertEqual(self.state(server)['session'], session)
+        self.assertEqual(self.attempts, ['COM7', 'COM7'])
+
+    def test_real_browser_retry_countdown_and_immediate_verified_recovery(self):
+        from playwright.sync_api import expect, sync_playwright
+
+        self.remember()
+        self.open_error = OSError(errno.EBUSY, 'busy')
+        self.enterContext(patch('pc_app.light.transport.AUTO_BUSY_RETRY_SECONDS', 60))
+        server = self.serve(background_open=True)
+        self.wait_for(lambda: self.state(server)['auto_connect']['can_retry'])
+        self.wire_factory = LightingWire
+        with sync_playwright() as playwright, playwright.chromium.launch() as browser:
+            page = browser.new_page(viewport={'width': 360, 'height': 780})
+            page.goto(server.origin)
+            expect(page.locator('#auto-connect-note')).to_contain_text('USB · наступна спроба через')
+            retry = page.get_by_role('button', name='Повторити зараз', exact=True)
+            expect(retry).to_be_enabled()
+            self.open_error = None
+            with page.expect_request('**/api/reconnect') as request:
+                retry.click()
+            self.assertEqual(request.value.post_data_json, {'transport': 'usb'})
+            expect(page.locator('#connection-note')).to_have_text('COM7 · USB', timeout=10000)
+            expect(retry).to_be_hidden()
+            self.assertEqual(self.attempts, ['COM7', 'COM7'])
 
     def test_real_browser_preference_disconnect_and_session_header(self):
         try:

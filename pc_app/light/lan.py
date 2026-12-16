@@ -2,6 +2,7 @@
 from concurrent.futures import CancelledError, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass
 import json
+from math import ceil
 from pathlib import Path
 import re
 from secrets import token_hex
@@ -13,7 +14,7 @@ from typing import Any
 from ..lan_control import C6_TARGETS, LIMIT, LanPort, address, verify_lan_identity
 from ..lan_discovery import discover_controllers, find_identity
 from ..network_diagnostics import device_id
-from . import gpio, lighting, lighting_effects
+from . import firmware_update, gpio, lighting, lighting_effects
 from .lan_security import FRAME_LIMIT, PairingStore, SessionCipher
 from .transport import CHANNELS, RequestError, _parse_led_counts, _parse_zone, _plan, _validate_action, _wire_fields
 
@@ -25,6 +26,10 @@ RETRY_SECONDS = 2.0
 RETRY_MAX_SECONDS = 30.0
 AUTO_DISCOVERY_SECONDS = 10.0
 HEARTBEAT_SECONDS = 5.0
+CONNECT_SECONDS = 4.0
+IDENTITY_SECONDS = 5.0
+OPEN_REPLY_SECONDS = 3.0
+REPLY_SECONDS = 1.0
 
 
 def _retry_delay(attempts):
@@ -63,6 +68,7 @@ class C6Wire:
         self.port, self.cancelled = port, cancelled
         self.capabilities = capabilities
         self._command = None
+        self.reply_timeout = REPLY_SECONDS
         self._secure = None
         self.authenticated = False
 
@@ -73,7 +79,7 @@ class C6Wire:
         if self.cancelled.is_set():
             raise OSError('LAN connection cancelled.')
         self.port.write((command + '\n').encode('ascii'))
-        deadline = time.monotonic() + 1.0
+        deadline = time.monotonic() + self.reply_timeout
         pending = bytearray()
         while time.monotonic() < deadline and not self.cancelled.is_set():
             count = self.port.in_waiting
@@ -187,10 +193,12 @@ def _read_zones(wire, *, profile=False):
 
 
 def _open(selection, cancelled):
-    port = LanPort(selection.ip, limit=FRAME_LIMIT)
+    if cancelled.is_set():
+        raise OSError('LAN connection cancelled.')
+    port = LanPort(selection.ip, limit=FRAME_LIMIT, connect_timeout=CONNECT_SECONDS)
     try:
         capabilities = verify_lan_identity(port, cancelled, selection.device_id, selection.target,
-                                           allowed_targets=C6_TARGETS, replay_readback=False)
+                                           allowed_targets=C6_TARGETS, replay_readback=False, timeout=IDENTITY_SECONDS)
         return C6Wire(port, cancelled, capabilities), Selection(port.ip, port.device_id, port.target)
     except BaseException:
         port.close()
@@ -212,7 +220,7 @@ def _connect(selection, cancelled, rediscover):
 class LightLan:
     """The HTTP owner serializes actions; the worker only browses and opens sockets."""
     def __init__(self, *, connect=_connect, discover=discover_controllers, connection_settings=None,
-                 pairings=None, firmware_reconnect_timeout=30.0):
+                 pairings=None, firmware_reconnect_timeout=firmware_update.RECONNECT_SECONDS):
         self._connect, self._discover = connect, discover
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='LightLAN')
         self._search_cancel = Event()
@@ -284,6 +292,8 @@ class LightLan:
         self._auto_paused = not enabled
         self._auto_search_at = 0.0
         if not enabled:
+            if self._reconnecting and self._opening is None and self._wire is None:
+                self._selection = self._error = None
             self._reconnecting = False
             if self._opening is not None and self._opening_automatic:
                 self._cancel.set()
@@ -293,6 +303,12 @@ class LightLan:
         elif self._selection is not None and self._wire is None and self._opening is None:
             self._reconnecting = True
             self._retry_at = 0.0
+
+    def retry_now(self):
+        if (not self._reconnecting or self._opening is not None or self._selection is None
+                or self._firmware['active'] or self._auto_paused or not self._auto_enabled):
+            raise RequestError('Немає запланованого повторного підключення LAN.', 409)
+        self._retry_at = 0.0
 
     def service_auto_connect(self):
         """Select only an already verified identity or one unambiguous C6 advertisement."""
@@ -359,10 +375,17 @@ class LightLan:
     def _open_ready(self, selection, cancelled, rediscover):
         wire, verified = self._connect(selection, cancelled, rediscover)
         try:
+            if cancelled.is_set():
+                raise OSError('LAN connection cancelled.')
+            if isinstance(wire, C6Wire):
+                wire.reply_timeout = OPEN_REPLY_SECONDS
             pairing = self._pairings.get(verified.device_id, verified.target)
             if pairing is not None:
                 wire.authenticate(pairing)
-            return wire, verified, _read_zones(wire)
+            channels = _read_zones(wire)
+            if isinstance(wire, C6Wire):
+                wire.reply_timeout = REPLY_SECONDS
+            return wire, verified, channels
         except BaseException:
             wire.close()
             raise
@@ -406,6 +429,8 @@ class LightLan:
         self._retire()
         self._error = 'Зв’язок з ESP32-C6 через LAN втрачено.'
         self._reconnecting = self._auto_enabled and not self._auto_paused
+        if not self._reconnecting:
+            self._selection = None
         self._attempts = 0
         self._retry_at = time.monotonic() + RETRY_SECONDS
 
@@ -485,13 +510,22 @@ class LightLan:
         if isinstance(state, str) and state in HOST_STATES and state != self._host_state:
             self._host_state = state
             self._heartbeat_at = 0.0
+            if state == 'AWAKE' and self._auto_enabled and not self._auto_paused:
+                self._auto_search_at = 0.0
+                if self._reconnecting and self._opening is None:
+                    self._retry_at = 0.0
+                    self._attempts = 0
+                if self._wire is not None:
+                    self._poll_at = 0.0
 
     def tray_state(self):
         with self._lock:
             return self._tray
 
     def state(self) -> dict[str, Any]:
-        return dict(reserved=self.reserved, connecting=self._opening is not None or self._reconnecting,
+        retry_in = (max(0, ceil(self._retry_at - time.monotonic()))
+                    if self._reconnecting and self._opening is None else None)
+        return dict(retry_in=retry_in, reserved=self.reserved, connecting=self._opening is not None or self._reconnecting,
                     searching=self._search is not None, search_error=self._search_error,
                     candidates=[asdict(item) for item in self._candidates], error=self._error,
                     identity=asdict(self._selection) if self._session and self._selection else None,

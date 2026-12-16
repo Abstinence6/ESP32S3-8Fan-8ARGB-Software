@@ -55,6 +55,7 @@ POST_FIELDS = {
     "/api/connect": {"port"},
     "/api/disconnect": set(),
     "/api/auto-connect": {"enabled"},
+    "/api/reconnect": {"transport"},
     '/api/lan/discover': set(),
     '/api/lan/connect': {'ip', 'device_id', 'target'},
     '/api/lan/disconnect': set(),
@@ -136,7 +137,7 @@ class LightServer(HTTPServer):
                 raise OSError(f"OpenRGB could not bind 127.0.0.1:{openrgb_port}/UDP: {exc}") from exc
         self.authority = f"{HOST}:{self.server_port}"
         self.origin = f"http://{self.authority}"
-        self.controller = LightSerial(connection_settings=settings_path()) if controller is None else controller
+        self.controller = LightSerial(connection_settings=settings_path(), background_open=True) if controller is None else controller
         self._auto_discovery = controller is None if auto_discovery is None else auto_discovery
         connection_path = self.controller.connection_settings_path
         self.lan = LightLan(connection_settings=connection_path.with_name('lan-connection.json')
@@ -163,6 +164,8 @@ class LightServer(HTTPServer):
 
     def server_close(self):
         self.lighting_inputs.reset()
+        if hasattr(self, 'controller'):
+            self.controller.shutdown_auto_connect()
         if self.lan is not None:
             self.lan.close()
         if self.updates is not None:
@@ -548,6 +551,18 @@ class LightHandler(BaseHTTPRequestHandler):
             if (self.path == '/api/connect' and self.light.lan is not None
                     and self.light.lan.reserved):
                 raise RequestError('Disconnect LAN before changing the USB connection.', 409)
+            if self.path == '/api/reconnect':
+                transport = self._read_body()['transport']
+                if transport == 'lan':
+                    self.light.lan.retry_now()
+                elif transport == 'usb' and not self.light.lan.reserved:
+                    self.light.controller.retry_now()
+                elif transport == 'usb':
+                    raise RequestError('Підключенням керує LAN.', 409)
+                else:
+                    raise RequestError('Виберіть USB або LAN.')
+                self._json(202, {'ok': True})
+                return
             if self.path == '/api/rgb/settings':
                 body = self._read_body()
                 if body['confirm'] is not True:

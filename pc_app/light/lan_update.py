@@ -137,6 +137,7 @@ def _run(owner, wire, selection, target, image, address, source, signature, send
     expected_slot = next(slot for slot in firmware.APP_SLOTS if slot != target.slot) if error is None else target.slot
     expected_image = image if error is None else target
     deadline = time.monotonic() + owner._firmware_reconnect_timeout
+    delay = .5
     health_error = None
     previous_running = False
 
@@ -170,7 +171,8 @@ def _run(owner, wire, selection, target, image, address, source, signature, send
             reason = health_error or ('The previous C6 application is running; startup of the new application was not confirmed.'
                 if previous_running else 'Could not verify the same C6 and expected build after LAN update.')
             return None, None, [], None, ((error + ' ') if error else '') + reason
-        time.sleep(min(.25, remaining))
+        time.sleep(min(delay, remaining))
+        delay = min(delay * 2, 5.0)
 
 
 def finish(owner):

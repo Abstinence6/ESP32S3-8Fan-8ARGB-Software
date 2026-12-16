@@ -41,7 +41,7 @@ const managedSession = (state = snapshot) => usbSession(state) ?? (state?.lan?.a
 const devicePort = () => lanSession() ? snapshot.lan.identity.ip : snapshot?.port;
 const liveChannels = () => lanSession() ? snapshot.lan.channels : snapshot?.channels ?? [];
 const hostRequest = (path) => path === '/api/pc-sensors' || path.startsWith('/api/pc-sensors/') || path.startsWith('/api/lan/') ||
-  ['/api/state', '/api/connect', '/api/disconnect', '/api/auto-connect', '/api/releases/windows',
+  ['/api/state', '/api/connect', '/api/disconnect', '/api/auto-connect', '/api/reconnect', '/api/releases/windows',
     '/api/windows-host', '/api/sensor-history', '/api/rgb/settings'].includes(path);
 
 function setText(id, text) {
@@ -86,7 +86,7 @@ function showError(message) {
 }
 
 function hasPort(port) {
-  return snapshot?.connected === false && !snapshot.firmware?.active && !snapshot.lan?.reserved &&
+  return snapshot?.connected === false && !snapshot.firmware?.active && !snapshot.lan?.reserved && !snapshot.auto_connect?.opening &&
     snapshot.ports.some((entry) => entry.device === port);
 }
 
@@ -98,6 +98,22 @@ function configuredLanConnection(value) {
 function updateConnectButton() {
   const value = byId('port').value;
   byId('connect').disabled = busy || !(hasPort(value) || canConnectLan() && configuredLanConnection(value));
+}
+
+function retryTransport(data) {
+  if (!data?.auto_connect?.armed || data.connected || data.lan?.session || data.firmware?.active) return null;
+  if (data.lan?.reserved) return Number.isInteger(data.lan.retry_in) ? 'lan' : null;
+  return data.auto_connect.can_retry ? 'usb' : null;
+}
+
+function reconnectNote(data) {
+  if (!data?.auto_connect?.armed || data.connected || data.lan?.session || data.firmware?.active) return '';
+  const lan = data.lan?.reserved;
+  const seconds = lan ? data.lan.retry_in : data.auto_connect.retry_in;
+  const transport = lan ? 'LAN' : 'USB';
+  if (Number.isInteger(seconds) && seconds > 0) return `${transport} · наступна спроба через ${seconds} с`;
+  if (lan ? data.lan.connecting : data.auto_connect.opening) return `Перевіряємо ${transport}…`;
+  return '';
 }
 
 function renderPorts() {
@@ -116,7 +132,7 @@ function renderPorts() {
     renderedPorts = portKey;
   }
   byId('connect-form').hidden = snapshot?.connected !== false || snapshot.firmware?.active === true || snapshot.lan?.reserved === true;
-  select.disabled = busy || !connections.length;
+  select.disabled = busy || !connections.length || snapshot?.auto_connect?.opening === true;
   updateConnectButton();
   const auto = snapshot?.auto_connect;
   const connected = snapshot?.connected === true || snapshot?.lan?.reserved === true;
@@ -127,8 +143,11 @@ function renderPorts() {
   if (!busy) byId('auto-connect').checked = auto?.enabled === true;
   byId('auto-connect').disabled = busy || snapshot?.firmware?.active === true;
   const chooseController = auto?.ambiguous || snapshot?.lan?.auto_connect?.ambiguous;
-  setUiStatus('auto-connect-note', !auto?.enabled ? '' : chooseController ? 'Оберіть контролер' :
-    auto.armed ? '' : 'Призупинено', chooseController ? 'warning' : 'muted');
+  byId('retry-connection').hidden = !retryTransport(snapshot);
+  byId('retry-connection').disabled = busy;
+  const retry = reconnectNote(snapshot);
+  setUiStatus('auto-connect-note', !auto?.enabled ? '' : retry || (chooseController ? 'Оберіть контролер' :
+    auto.armed ? '' : 'Призупинено'), chooseController && !retry ? 'warning' : 'muted');
 }
 
 function controllerAddressKnown() {
@@ -298,7 +317,7 @@ async function request(path, body) {
     method: body === undefined ? 'GET' : 'POST',
     mode: 'same-origin',
     cache: 'no-store',
-    signal: AbortSignal.timeout(body === undefined ? 8000 : 15000),
+    signal: AbortSignal.timeout(path === '/api/connect' ? 30000 : body === undefined ? 8000 : 15000),
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -418,6 +437,10 @@ byId('disconnect').addEventListener('click', () => {
   } else runAction('/api/disconnect', {}, () => !snapshot?.firmware?.active &&
     (snapshot?.connected === true || snapshot?.auto_connect?.armed === true));
 });
+byId('retry-connection').addEventListener('click', () => {
+  const transport = retryTransport(snapshot);
+  if (transport) runAction('/api/reconnect', {transport}, () => retryTransport(snapshot) === transport);
+});
 byId('auto-connect').addEventListener('change', (event) => {
   runAction('/api/auto-connect', {enabled: event.target.checked}, () =>
     typeof snapshot?.auto_connect?.enabled === 'boolean' && !snapshot.firmware?.active);
@@ -432,7 +455,7 @@ let lanChannelKey = '';
 let lanDraftKey = '';
 let lanColorDirty = false;
 let receiverReadback = null;
-const canConnectLan = () => Boolean(snapshot?.lan && !snapshot.connected && !snapshot.firmware?.active && !snapshot.lan.reserved);
+const canConnectLan = () => Boolean(snapshot?.lan && !snapshot.connected && !snapshot.firmware?.active && !snapshot.auto_connect?.opening && !snapshot.lan.reserved);
 const currentLanChannel = () => snapshot?.lan?.session && snapshot.lan.channels.find(
   (row) => row.available && row.channel === Number(lanChannel.value));
 

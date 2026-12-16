@@ -1,13 +1,15 @@
 """Serialize the USB console's bounded lighting-only commands and readbacks."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
+from math import ceil
 import os
 import re
 from secrets import token_hex
 import time
 import zlib
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
 from typing import Any, Literal, overload
 
 from ..sacn_bridge import encode_rgb_frame
@@ -23,7 +25,9 @@ RGB = re.compile(r"#[0-9a-fA-F]{6}")
 AUTO_SCAN_SECONDS = 1.0
 AUTO_STABLE_SECONDS = 15.0
 AUTO_BUSY_RETRY_SECONDS = 2.0
-AUTO_BUSY_ATTEMPTS = 3
+AUTO_BUSY_ATTEMPTS = 3  # Unidentified, first-use devices only.
+USB_CONNECT_SECONDS = 5.0
+USB_RETRY_MAX_SECONDS = 60.0
 HEARTBEAT_SECONDS = 5.0
 LIGHT_TARGETS = ('ESP32C6_LIGHT', 'ESP32C3_LIGHT')
 
@@ -44,6 +48,22 @@ class ReplyTimeout(TimeoutError):
 
 class BusyConnect(RequestError):
     """An open attempt was busy, not a failed console handshake."""
+
+
+class UsbOpenFailed(OSError):
+    """The OS could not open a port whose identity was checked."""
+
+
+def _transient_usb_failure(error):
+    if isinstance(error, (TimeoutError, UsbOpenFailed, ConnectionError)):
+        return True
+    # pyserial often drops errno on Win32, including when the device is
+    # still enumerated but its driver has not finished waking up.
+    try:
+        from serial import SerialException
+    except ImportError:
+        return False
+    return isinstance(error, SerialException)
 
 
 class IncompatibleUsbTarget(RequestError):
@@ -75,7 +95,7 @@ def list_ports():
             for item in sorted(pyserial_ports.comports())]
 
 
-def open_port(port: str):
+def open_port(port: str, *, cancelled=None):
     from serial import Serial
 
     # Windows CreateFile opens with no sharing. Request exclusive ownership
@@ -84,8 +104,11 @@ def open_port(port: str):
                     exclusive=True if os.name == "posix" else None)
     try:
         # DTR can reset the ESP at open; match the existing desktop boot delay.
-        time.sleep(2.2)
-    except KeyboardInterrupt:
+        if cancelled is None:
+            time.sleep(2.2)
+        elif cancelled.wait(2.2):
+            raise OSError('USB connection cancelled.')
+    except (KeyboardInterrupt, OSError):
         stream.close()
         raise
     return stream
@@ -193,13 +216,19 @@ def _plan(channel, kind, value, row) -> tuple[str | None, dict]:
 
 
 class LightSerial:
-    def __init__(self, enumerate_ports=list_ports, opener=open_port, *, timeout=2.0,
-                 firmware_reconnect_timeout=30.0, connection_settings=None, agent_probe=None):
+    def __init__(self, enumerate_ports=list_ports, opener=open_port, *, timeout=None,
+                 firmware_reconnect_timeout=firmware.RECONNECT_SECONDS, connection_settings=None, agent_probe=None,
+                 background_open=False):
         self._enumerate_ports = enumerate_ports
         self._open = opener
         self._agent_probe = (check_direct_usb if agent_probe is None and opener is open_port and os.name == 'nt'
                              else agent_probe)
-        self._timeout = timeout
+        self._timeout = 2.0 if timeout is None else timeout
+        self._connect_timeout = USB_CONNECT_SECONDS if timeout is None else timeout
+        self._background_open = background_open
+        self._open_worker = self._pending_open = self._probe_cancel = None
+        self._retry_at = 0.0
+        self._retry_count = 0
         self._lock = Lock()
         self._serial: Any = None
         self._port = None
@@ -254,6 +283,7 @@ class LightSerial:
         with self._lock:
             self._require_not_flashing()
             self._auto_paused = True
+            self._cancel_probe()
             self._close()
             self._error = None
             self._diagnostics.record('usb_disconnected')
@@ -261,6 +291,8 @@ class LightSerial:
     def pause_usb_for_lan(self):
         with self._lock:
             self._require_not_flashing()
+            if self._pending_open is not None:
+                raise RequestError('Зупиніть автоматичне підключення USB й дочекайтеся закриття порту.', 409)
             if self._serial is not None:
                 raise RequestError('Disconnect USB before connecting through LAN.', 409)
             self._auto_paused = True
@@ -275,6 +307,8 @@ class LightSerial:
                 raise RequestError("Could not save the USB auto-connect preference.", 503) from exc
             self._auto_enabled = enabled
             self._auto_paused = not enabled
+            if not enabled:
+                self._cancel_probe()
             self._auto_reset_attempt()
             self._diagnostics.record('usb_auto_enabled' if enabled else 'usb_auto_disabled')
 
@@ -303,19 +337,127 @@ class LightSerial:
         with self._lock:
             return dict(enabled=self._auto_enabled, armed=self._auto_armed(),
                         lan_allowed=self._auto_armed() and self._serial is None
-                        and self._auto_inventory_valid
+                        and self._pending_open is None and self._auto_inventory_valid
                         and (not self._auto_usb_present or self._auto_rejected_usb is not None))
 
     def _auto_reset_attempt(self, scan_at=0.0):
         self._auto_scan_at = scan_at
+        self._retry_at = 0.0
+        self._retry_count = 0
         self._auto_attempt_port = None
         self._auto_attempt_identity = None
         self._auto_rejected_usb = None
         self._auto_busy_attempts = 0
 
-    def service_auto_connect(self):
-        """Called by the HTTP owner, not by a second serial worker or a browser poll."""
+    def _retry_later(self):
+        # Inventory checks continue during backoff. Repeated DTR opens can reset
+        # a board, so only a previously verified identity gets long-lived retries.
+        self._retry_count += 1
+        delay = min(USB_RETRY_MAX_SECONDS, 5.0 * 2 ** min(self._retry_count - 1, 4))
+        self._retry_at = time.monotonic() + delay
+        self._diagnostics.record('usb_retry_scheduled')
+
+    def _retry_due(self):
+        if not self._auto_armed() or self._pending_open is not None or self._serial is not None or self._auto_ambiguous:
+            return None
+        if self._retry_at:
+            return self._retry_at
+        if self._auto_attempt_port is None and 0 < self._auto_busy_attempts < AUTO_BUSY_ATTEMPTS:
+            return self._auto_scan_at
+        return None
+
+    def retry_now(self):
         with self._lock:
+            if self._retry_due() is None or self._remembered_usb is None:
+                raise RequestError('Немає запланованого повторного підключення USB.', 409)
+            self._auto_scan_at = 0.0
+            self._retry_at = time.monotonic()
+
+    def _cancel_probe(self):
+        if self._pending_open is not None:
+            self._pending_open[0]._probe_cancel.set()
+
+    def shutdown_auto_connect(self):
+        with self._lock:
+            self._cancel_probe()
+            if self._open_worker is not None:
+                self._open_worker.shutdown(wait=True)
+                self._open_worker = None
+            if self._pending_open is not None:
+                self._finish_probe()
+
+    def _finish_probe(self):
+        probe, future, port, identity = self._pending_open
+        if not future.done():
+            return False
+        self._pending_open = None
+        try:
+            if probe._probe_cancel.is_set() or not self._auto_armed():
+                return False
+            try:
+                future.result()
+                self._require_usb_identity(identity, port)
+            except RequestError as exc:
+                if not isinstance(exc, BusyConnect):
+                    self._diagnostics.record('usb_failed')
+                return self._probe_failed(exc, port, identity)
+            except OSError:
+                self._error = 'Не вдалося підтвердити USB-підключення.'
+                self._auto_inventory_valid = False
+                if self._remembered_usb is not None:
+                    self._retry_later()
+                return False
+            except Exception:
+                self._error = 'Помилка перевірки USB. Виберіть контролер вручну.'
+                self._auto_requires_manual = True
+                return False
+            self._serial, probe._serial = probe._serial, None
+            self._port, self._session, self._error = port, probe._session, None
+            self._capabilities = probe._capabilities
+            self._heartbeat_at = time.monotonic() + HEARTBEAT_SECONDS
+            for entry in probe._diagnostics.journal:
+                self._diagnostics.record(entry['event'])
+            return self._auto_connected(identity)
+        finally:
+            probe._close()
+            self._auto_requires_manual |= probe._auto_requires_manual
+
+    def _probe_failed(self, exc, port, identity):
+        self._error = str(exc)
+        if isinstance(exc, IncompatibleUsbTarget):
+            self._auto_rejected_usb = (port, identity)
+        elif isinstance(exc, BusyConnect):
+            self._auto_busy_attempts += 1
+            if self._auto_busy_attempts < AUTO_BUSY_ATTEMPTS:
+                self._auto_attempt_port = None
+                self._auto_scan_at = max(self._auto_scan_at, time.monotonic() + AUTO_BUSY_RETRY_SECONDS)
+                self._diagnostics.record('usb_busy_retry')
+            elif self._remembered_usb is not None:
+                self._retry_later()
+            else:
+                self._diagnostics.record('usb_busy_exhausted')
+        elif self._remembered_usb is not None and _transient_usb_failure(exc.__cause__):
+            self._retry_later()
+        return False
+
+    def _auto_connected(self, identity):
+        self._retry_at = 0.0
+        self._auto_busy_attempts = 0
+        if self._remembered_usb is None:
+            self._remembered_usb = identity
+            try:
+                save_settings(self._connection_settings, self._auto_enabled, identity)
+            except OSError:
+                self._error = 'Connected, but could not save the remembered USB setting.'
+                self._auto_paused = True
+        self._auto_connected_at = time.monotonic()
+        return True
+
+    def service_auto_connect(self):
+        """Only the HTTP owner can publish an independently verified USB probe."""
+        with self._lock:
+            if self._pending_open is not None:
+                return self._finish_probe()
             now = time.monotonic()
             identity = self._remembered_usb
             if not self._auto_armed() or now < self._auto_scan_at:
@@ -366,34 +508,35 @@ class LightSerial:
             if len(matches) != 1 or not identity.resolves(ports, matches[0]):
                 return False
             port = matches[0]
-            if self._auto_attempt_port == port or self._auto_busy_attempts >= AUTO_BUSY_ATTEMPTS:
+            if self._auto_attempt_port == port and (not self._retry_at or now < self._retry_at):
                 return False
+            if self._auto_attempt_port not in (None, port):
+                self._auto_reset_attempt(self._auto_scan_at)
+            self._retry_at = 0.0
             self._auto_attempt_port = port
-            try:
-                self._connect_locked(port, expected=identity, verify_light=self._remembered_usb is None)
-            except IncompatibleUsbTarget:
-                self._auto_rejected_usb = (port, identity)
-                return False
-            except BusyConnect:
-                self._auto_busy_attempts += 1
-                if self._auto_busy_attempts < AUTO_BUSY_ATTEMPTS:
-                    self._auto_attempt_port = None
-                    self._auto_scan_at = max(self._auto_scan_at, time.monotonic() + AUTO_BUSY_RETRY_SECONDS)
-                    self._diagnostics.record('usb_busy_retry')
-                else:
-                    self._diagnostics.record('usb_busy_exhausted')
-                return False
-            except RequestError:
-                return False
-            if self._remembered_usb is None:
-                self._remembered_usb = identity
+            verify_light = self._remembered_usb is None
+            if self._background_open:
+                # The probe owns only an unpublished handle. No settings, active
+                # session, commands or pending writes are shared with the worker.
+                if self._open_worker is None:
+                    self._open_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='LightUSB')
+                probe = LightSerial(self._enumerate_ports, self._open, timeout=self._connect_timeout,
+                                    agent_probe=self._agent_probe)
+                probe._probe_cancel = Event()
                 try:
-                    save_settings(self._connection_settings, self._auto_enabled, identity)
-                except OSError:
-                    self._error = 'Connected, but could not save the remembered USB setting.'
-                    self._auto_paused = True
-            self._auto_connected_at = time.monotonic()
-            return True
+                    future = self._open_worker.submit(probe._connect_locked, port, expected=identity,
+                                                      verify_light=verify_light)
+                except RuntimeError:
+                    self._error = 'Не вдалося запустити перевірку USB. Виберіть контролер вручну.'
+                    self._auto_requires_manual = True
+                    return False
+                self._pending_open = (probe, future, port, identity)
+                return False
+            try:
+                self._connect_locked(port, expected=identity, verify_light=verify_light)
+            except RequestError as exc:
+                return self._probe_failed(exc, port, identity)
+            return self._auto_connected(identity)
 
     def service_heartbeat(self):
         """The HTTP owner keeps PC presence alive even when no browser is open."""
@@ -429,6 +572,10 @@ class LightSerial:
         if isinstance(state, str) and state in HOST_STATES and state != self._host_state:
             self._host_state = state
             self._heartbeat_at = 0.0
+            if state == 'AWAKE' and self._serial is None and self._auto_armed():
+                self._auto_scan_at = 0.0
+                if self._retry_at:
+                    self._retry_at = time.monotonic()
 
     def presence(self, action='read', value=None, *, session):
         from .presence import read_policy, set_policy, validate_policy
@@ -502,13 +649,15 @@ class LightSerial:
         self._write_bytes((command + "\n").encode("ascii"))
 
     def _write_bytes(self, payload):
+        self._check_probe()
         if self._serial.write(payload) != len(payload):
             raise OSError("Incomplete USB write.")
 
     def _lines(self, operation, *, limit=512):
-        deadline = time.monotonic() + self._timeout
+        deadline = time.monotonic() + (self._connect_timeout if self._session is None else self._timeout)
         pending = bytearray()
         while time.monotonic() < deadline:
+            self._check_probe()
             # pyserial can return a partial line on its shorter read timeout.
             payload = self._serial.read_until(size=limit - len(pending))
             if not payload:
@@ -905,6 +1054,7 @@ class LightSerial:
             firmware.wait_usb_boot_window()
             self._firmware_phase('reconnect')
         deadline = time.monotonic() + self._reconnect_timeout
+        delay = .5
         while True:
             candidate = None
             try:
@@ -956,7 +1106,8 @@ class LightSerial:
                     self._firmware.update(active=False, phase='failed', error=f'{error} {reason}' if error else reason)
                     self._diagnostics.record('maintenance_failed')
                 return
-            time.sleep(min(0.25, remaining))
+            time.sleep(min(delay, remaining))
+            delay = min(delay * 2, 5.0)
 
     def _layout_snapshot(self):
         if self._version().get("META_NVS") != "1":
@@ -1406,9 +1557,12 @@ class LightSerial:
     def _lost(self, exc):
         # No request IDs: never reuse a connection without a known reply boundary.
         self._diagnostics.record('usb_failed')
-        if (self._auto_connected_at is not None
-                and time.monotonic() - self._auto_connected_at >= AUTO_STABLE_SECONDS):
-            self._auto_reset_attempt()
+        if self._auto_connected_at is not None:
+            if time.monotonic() - self._auto_connected_at >= AUTO_STABLE_SECONDS:
+                self._auto_reset_attempt()
+            elif self._auto_armed() and self._remembered_usb is not None:
+                self._auto_attempt_port = self._port
+                self._retry_later()
         self._close()
         self._error = str(exc)
         return RequestError(self._error, 503)
@@ -1418,6 +1572,8 @@ class LightSerial:
             raise RequestError("Choose a listed serial port.")
         with self._lock:
             self._require_not_flashing()
+            if self._pending_open is not None:
+                raise RequestError('Автоматична перевірка USB ще триває.', 409)
             if self._serial is not None:
                 raise RequestError("Disconnect the current port before connecting.", 409)
             self._auto_paused = True  # The explicit choice owns this attempt, even if it fails.
@@ -1444,7 +1600,12 @@ class LightSerial:
                 self._error = "Connected, but could not save the remembered USB setting."
                 self._auto_paused = True
 
+    def _check_probe(self):
+        if self._probe_cancel is not None and self._probe_cancel.is_set():
+            raise OSError('USB connection cancelled.')
+
     def _require_usb_identity(self, expected, port):
+        self._check_probe()
         if expected is not None and not expected.resolves(self._enumerate_ports(), port):
             raise OSError("USB identity changed while connecting; select the controller again.")
 
@@ -1455,11 +1616,13 @@ class LightSerial:
             # Refusal/OTHER can arrive after Windows has recycled the COM path.
             self._require_usb_identity(expected, port)
         try:
+            if self._open is open_port and self._probe_cancel is not None:
+                return open_port(port, cancelled=self._probe_cancel)
             return self._open(port)
         except OSError as exc:
             if busy_open_error(exc):
                 raise UsbBusy('Could not take exclusive USB ownership; close other serial monitors.') from exc
-            raise OSError('Could not open the USB controller.') from exc
+            raise UsbOpenFailed('Could not open the USB controller.') from exc
 
     def _connect_locked(self, port, *, expected, verify_light=False):
         try:
@@ -1530,6 +1693,10 @@ class LightSerial:
                 return 'Firmware maintenance'
             if self._port is not None:
                 return f'USB connected · {self._port}'
+            if self._pending_open is not None:
+                return 'Connecting via USB'
+            if self._retry_at and self._auto_armed():
+                return 'Reconnecting via USB'
             if self._error:
                 return 'USB connection lost or unavailable'
             return 'Waiting for controller' if self._auto_armed() else 'USB disconnected'
@@ -1551,10 +1718,14 @@ class LightSerial:
                 except OSError as exc:
                     self._lost(exc)
             session = None if self._firmware['active'] else self._session
+            retry_at = self._retry_due()
+            retry_in = max(0, ceil(retry_at - time.monotonic())) if retry_at is not None else None
             return dict(connected=self._serial is not None and not self._firmware['active'],
                         port=None if self._firmware['active'] else self._port,
                         session=session, usb_session=session,
                         auto_connect=dict(enabled=self._auto_enabled, remembered=self._remembered_usb is not None,
-                                          armed=self._auto_armed(), ambiguous=self._auto_ambiguous),
+                                          armed=self._auto_armed(), ambiguous=self._auto_ambiguous,
+                                          opening=self._pending_open is not None, retry_in=retry_in,
+                                          can_retry=retry_at is not None and self._remembered_usb is not None),
                         journal=list(self._diagnostics.journal),
                         channels=zones, ports=ports, error=self._error or error, firmware=self._firmware.copy())

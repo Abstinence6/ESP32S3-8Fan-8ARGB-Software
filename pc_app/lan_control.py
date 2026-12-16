@@ -49,9 +49,14 @@ class Decoder:
             del self.wire[:end];self.sequence=seq
         return bytes(out)
 
-def recv_exact(sock,size):
+def recv_exact(sock,size,*,deadline=None):
     result=bytearray()
     while len(result)<size:
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("LAN greeting timed out")
+            sock.settimeout(remaining)
         block=sock.recv(size-len(result))
         if not block:raise OSError("ESP32 closed LAN handshake")
         result.extend(block)
@@ -70,14 +75,13 @@ class LanPort:
     is_proxy=False
     device_id: str | None = None
     target: str | None = None
-    def __init__(self,ip,*,limit=LIMIT):
+    def __init__(self,ip,*,limit=LIMIT,connect_timeout=1.5):
         if limit not in (LIMIT,2048):raise ValueError("Invalid LAN frame limit")
         self.limit=limit
         self.ip=address(ip)
-        sock=socket.create_connection((self.ip,PORT),timeout=1.5)
+        sock=socket.create_connection((self.ip,PORT),timeout=connect_timeout)
         try:
-            sock.settimeout(1.5)
-            hello=recv_exact(sock,len(HELLO))
+            hello=recv_exact(sock,len(HELLO),deadline=time.monotonic()+connect_timeout)
             if hello!=HELLO:
                 raise LanProtocolError("Потрібна нова прошивка ESP32 з LAN API 2 (без ключа)")
             sock.sendall(HELLO)

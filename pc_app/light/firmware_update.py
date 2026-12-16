@@ -32,6 +32,7 @@ APP_SLOTS = (0x10000, 0x150000)
 # Reopening a USB-UART handle can toggle DTR before the application can read
 # health. Allow the 15 s firmware startup deadline and reboot margin first.
 USB_OTA_BOOT_GRACE_SECONDS = 18.0
+RECONNECT_SECONDS = 90.0
 # Exact supported 4 MB Arduino layout (including the regions we never write).
 LAYOUT = (
     (1, 2, 0x9000, 0x5000, b'nvs'), (1, 0, 0xe000, 0x2000, b'otadata'),
