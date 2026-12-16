@@ -147,8 +147,10 @@ class BootHealthMaintenanceTests(unittest.TestCase):
                 on_open(candidate)
             return candidate
 
+        # Exercise the production USB reply deadlines. The separate reconnect
+        # budget controls tests for expiry of the boot-health check.
         result = LightSerial(lambda: [{'device': 'COM7', 'label': 'C6'}], connect,
-                             timeout=.01, firmware_reconnect_timeout=timeout)
+                             firmware_reconnect_timeout=timeout)
         result.connect('COM7')
         self.addCleanup(result.disconnect)
         self.addCleanup(result.wait_for_firmware)
@@ -225,7 +227,7 @@ class BootHealthMaintenanceTests(unittest.TestCase):
         controller.start_firmware_update(controller.inspect_firmware()['offer'], self.image(), flash=flash)
         controller.wait_for_firmware()
         result = controller.state()['firmware']
-        self.assertEqual(result['phase'], 'complete')
+        self.assertEqual(result['phase'], 'complete', result.get('error'))
         self.assertEqual(result['boot_health'], dict(supported=False, state='unsupported', rollback=None))
         self.assertNotIn('BOOTHEALTH?', after.commands)
         flash.assert_called_once()
