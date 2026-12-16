@@ -6,7 +6,9 @@ from .transport import CHANNELS, RequestError, _wire_fields
 
 
 STATES = {"EMPTY", "VALID", "INVALID", "UNAVAILABLE"}
-SAFE_PINS = {0, 1, 2, 3, 18, 19, 20, 21, 22, 23}
+# GPIO14 is physically available on Waveshare C6 Zero; generic firmware
+# continues to omit it. Writes always use the device's reported allowlist.
+SAFE_PINS = {0, 1, 2, 3, 14, 18, 19, 20, 21, 22, 23}
 PC_ROLE_COUNT = 2  # PWR_SW, PWR_LED
 
 

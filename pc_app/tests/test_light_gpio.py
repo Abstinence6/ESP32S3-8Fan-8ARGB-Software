@@ -200,6 +200,34 @@ class LightGpioTest(unittest.TestCase):
         self.assertEqual(self.api('/api/connect', {'port': 'COM7'})[0], 200)
         self.assertEqual(self.api()[1]['verification'], 'applied')
 
+    def test_waveshare_gpio14_power_led_requires_advertised_pin_and_reboot(self):
+        self.wire.pc_roles = self.wire.status_roles = self.wire.saved = True
+        self.wire.configured = self.wire.effective = [0, 1, 2, 3, 19, 20, 21, 22]
+        self.wire.pc_configured = self.wire.pc_effective = [18, 23]
+        desired = self.wire.configured + [18, 14, 8]
+        original = self.api()[1]
+        self.assertNotIn(14, original['allowed'])
+        self.assertEqual(self.api('/api/gpio/map', dict(
+            revision=original['revision'], pins=desired, confirm=True))[0], 409)
+        self.assertFalse(any(cmd.startswith('PINCFG SET') for cmd in self.wire.commands))
+        self.wire.allowed = '0,1,2,3,14,18,19,20,21,22,23'
+        self.wire.status_allowed = '0,1,2,3,8,14,18,19,20,21,22,23'
+        status, original = self.api()
+        self.assertEqual(status, 200, original)
+        self.assertIn(14, original['allowed'])
+        status, saved = self.api('/api/gpio/map', dict(
+            revision=original['revision'], pins=desired, confirm=True))
+        self.assertEqual(status, 200, saved)
+        self.assertEqual((saved['pc_configured'], saved['pc_effective']), ([18, 14], [18, 23]))
+        self.assertIn('PINCFG SETALL 0 1 2 3 19 20 21 22 18 14 8', self.wire.commands)
+        self.assertEqual(self.api('/api/gpio/reboot', dict(revision=saved['revision'], confirm=True))[0], 200)
+        self.wire.pc_effective = [18, 14]
+        self.assertEqual(self.api('/api/connect', {'port': 'COM7'})[0], 200)
+        status, applied = self.api()
+        self.assertEqual(status, 200, applied)
+        self.assertEqual(applied['pc_effective'], [18, 14])
+        self.assertEqual(applied['verification'], 'applied')
+
     def test_argb_only_and_ten_role_saves_preserve_status_gpio(self):
         self.wire.pc_roles = self.wire.status_roles = self.wire.saved = True
         self.wire.pc_configured = self.wire.pc_effective = [18, 23]
