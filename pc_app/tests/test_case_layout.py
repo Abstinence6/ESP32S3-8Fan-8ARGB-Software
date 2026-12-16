@@ -1,6 +1,22 @@
 import unittest
 from pc_app.case_layout import loads,dumps,group_command,parse_group,preview_group
 class CaseLayoutTests(unittest.TestCase):
+    def test_fan_sizes_include_92_and_100_mm_and_reject_unlisted_sizes(self):
+        from pc_app.case_layout import FAN_SIZES_MM, load_fan_sizes
+        import json
+
+        class Settings:
+            def __init__(self, sizes):
+                self.sizes = sizes
+
+            def value(self, key, default):
+                return json.dumps(self.sizes) if key == "caseFanSizesV1" else default
+
+        sizes = [80, 92, 100, 120, 140, 92, 100, 120]
+        self.assertEqual(FAN_SIZES_MM, (80, 92, 100, 120, 140))
+        self.assertEqual(load_fan_sizes(Settings(sizes)), sizes)
+        self.assertEqual(load_fan_sizes(Settings([101] + sizes[1:])), [120] * 8)
+
     def test_order_angles_and_preview(self):
         d=loads("");g=d["groups"][0];g["channels"]=[3,1,5];g["reverse"]=1;g["gap"]=4
         d["positions"][2][2]=90

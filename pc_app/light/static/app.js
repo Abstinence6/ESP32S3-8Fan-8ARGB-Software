@@ -641,7 +641,7 @@ byId('lan-off').addEventListener('click', () => applyLan('power', false));
 
 // Case coordinates are millimetres (rear→front, glass→tray, bottom→top).
 const vingaDimensions = [391, 205, 325];
-const sizes = [80, 92, 120, 140];
+const sizes = [80, 92, 100, 120, 140];
 const fanLedLayouts = ['ring', 'hub', 'ring-hub'];
 const validFanLedCounts = (value) => value && !Array.isArray(value) &&
   [value.ring, value.hub].every((n) => Number.isInteger(n) && n >= 0 && n <= 170) &&

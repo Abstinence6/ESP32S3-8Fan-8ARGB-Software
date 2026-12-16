@@ -158,6 +158,24 @@ class LayoutCreationContract:
         self.assertEqual(self.device.layout(), result)
         self.assert_one_transaction()
 
+    def test_92_and_100_mm_fan_sizes_persist_over_the_controller_transport(self):
+        self.wire.data = b''
+        state = self.device.layout()
+        sizes = [92, 100, 120, 140, 80, 92, 100, 120]
+        saved = self.device.save_layout(state['revision'], {'sizes': sizes})
+        self.assertEqual(saved['layout']['sizes'], sizes)
+        doc = self.assert_light_record()
+        self.assertEqual(json.loads(doc['settings']['caseFanSizesV1']), sizes)
+        self.assertEqual(layout.view(doc)['sizes'], sizes)
+        self.reopen_device()
+        self.assertEqual(self.device.layout(), saved)
+        self.assert_one_transaction()
+
+        with self.assertRaises(RequestError):
+            self.device.save_layout(saved['revision'], {'sizes': [101] + sizes[1:]})
+        self.assertEqual(self.device.layout(), saved)
+        self.assert_one_transaction()
+
     def test_changed_first_draft_and_later_edits_keep_only_light_owned_data(self):
         self.wire.data = b''
         state = self.device.layout()

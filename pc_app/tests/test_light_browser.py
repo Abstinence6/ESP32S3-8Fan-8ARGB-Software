@@ -401,6 +401,28 @@ class LightBrowserSmoke(unittest.TestCase):
         self.assertEqual(self.posts, [])
         self.assertEqual(self.page_errors, [])
 
+    def test_92_and_100_mm_fans_are_selectable_and_survive_reload(self):
+        self.state.update(connected=False, port=None, session=None)
+        self.page.goto(ORIGIN)
+        self.open_geometry()
+        size = self.page.locator('#case-size')
+        self.assertEqual(size.locator('option').evaluate_all('(nodes) => nodes.map(n => Number(n.value))'),
+                         [80, 92, 100, 120, 140])
+        for channel, diameter in ((1, 92), (2, 100)):
+            self.page.locator('#case-channel').select_option(str(channel))
+            size.select_option(str(diameter))
+            expect(size).to_have_value(str(diameter))
+            self.assertEqual(self.page.evaluate(f"caseObject({channel - 1}, 'fan').half"),
+                             [diameter / 2, diameter / 2, 12.5])
+        self.page.reload()
+        self.open_geometry()
+        self.assertEqual(self.page.evaluate('draft.sizes.slice(0, 2)'), [92, 100])
+        for channel, diameter in ((1, 92), (2, 100)):
+            self.page.locator('#case-channel').select_option(str(channel))
+            expect(size).to_have_value(str(diameter))
+        self.assertEqual(self.posts, [])
+        self.assertEqual(self.page_errors, [])
+
     def test_disconnected_case_editor_recovers_browser_draft_without_device_writes(self):
         self.state.update(connected=False, port=None)
         self.page.goto(ORIGIN)

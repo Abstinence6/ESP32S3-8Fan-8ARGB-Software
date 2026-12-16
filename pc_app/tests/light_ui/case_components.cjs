@@ -105,6 +105,17 @@ const eq = (expression, expected, message) => assert.deepEqual(value(expression)
 const tests = [];
 const test = (name, body) => tests.push({name, body});
 
+test('92 and 100 mm fans retain exact dimensions and restore from storage', () => {
+  eq('sizes', [80, 92, 100, 120, 140]);
+  for (const [index, size] of [[0, 92], [1, 100]]) {
+    run(`editCase(() => { draft.sizes[${index}] = ${size}; fitObject(${index}, draft.geometry.fans[${index}].xyz, 'fan'); })`);
+    eq(`caseObject(${index}, 'fan').half`, [size / 2, size / 2, 12.5]);
+  }
+  eq('parseCase(draft).sizes.slice(0, 2)', [92, 100]);
+  eq('restoreCase().draft.sizes.slice(0, 2)', [92, 100]);
+  assert.throws(() => run('parseCase({...draft,sizes:[101,...draft.sizes.slice(1)]})'));
+});
+
 test('PC selection/return keeps ARGB effect draft, group and histories separate', () => {
   const before=value('draft'), effects=value('effects'), prior=value('priorCase');
   run('selectCase3DObject(102)');

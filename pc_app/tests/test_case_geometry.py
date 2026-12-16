@@ -36,7 +36,7 @@ class TestGeometry(unittest.TestCase):
     def test_geometry_stays_inside(self):
         m=CaseGeometry.load('',LEGACY,SIZES)
         for plane in PLANES:
-            for size in [80,92,120,140]:
+            for size in [80,92,100,120,140]:
                 m.mount(1,plane,size);m.move(1,[-300,900,5000],size)
                 for vertex in m.fan_box(1,size):self.assertTrue(all(0<=v<=d for v,d in zip(vertex,m.dimensions)))
                 for view in VIEWS:self.assertGreaterEqual(len(hull([project(view,p) for p in m.fan_box(1,size)])),4)

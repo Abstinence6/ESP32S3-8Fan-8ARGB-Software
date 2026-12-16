@@ -91,7 +91,7 @@ def load_installed_mask(settings):
 # v28 side elevation: 391 x 325 chassis plus a full fan-sized perimeter.
 # Spatial layouts transmit X/Y in the same case units; legacy layouts send only angles.
 CASE_W, CASE_H, FAN_SIZE, GRID = 555, 493, 120, 10
-FAN_SIZES_MM = (80, 92, 120, 140)
+FAN_SIZES_MM = (80, 92, 100, 120, 140)
 # The artwork's mATX board is 244 units wide: one scene unit per mm.
 # Expand only the visible viewport; wire coordinates and bounds remain v2.
 FAN_VIEW_MARGIN = 48
