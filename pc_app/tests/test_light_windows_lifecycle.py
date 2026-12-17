@@ -44,6 +44,16 @@ class WindowsLifecycleTest(unittest.TestCase):
         self.assertIn('if ($owned)', remove)
         self.assertNotIn('Stop-ScheduledTask', remove)
 
+    def test_logon_ownership_resolves_principal_and_trigger_accounts_by_sid(self):
+        from pc_app.light.windows_host import task_script
+        for action in ('status', 'enable', 'remove', 'test'):
+            script = task_script(action, r'C:\Apps\FanARGBLight.exe')
+            self.assertIn('NTAccount', script)
+            self.assertIn('SecurityIdentifier', script)
+            self.assertIn('(Test-LightTaskUser $task.Principal.UserId)', script)
+            self.assertIn('(Test-LightTaskUser $task.Triggers[0].UserId)', script)
+            self.assertNotIn('$task.Principal.UserId -in @($user,$sid)', script)
+
     def test_logon_task_preserves_sdk_only_and_combined_launch_flags(self):
         from pc_app.light.windows_host import LogonTask
         with patch('pc_app.light.windows_host.run_scheduler') as run:

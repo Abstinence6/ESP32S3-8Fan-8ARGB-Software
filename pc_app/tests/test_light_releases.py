@@ -363,6 +363,75 @@ class ReleaseWorkflow(unittest.TestCase):
                 server.shutdown()
                 thread.join(3)
 
+    def test_startup_proof_persists_failed_route_for_recovery(self):
+        from threading import Thread
+        from unittest.mock import Mock, patch
+        from pc_app.light.server import create_server
+        from pc_app.light.update_flow import prove_startup
+        from pc_app.light.transport import LightSerial
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / 'FanARGBLight.exe'
+            target.write_bytes(b'MZ-test')
+            stage = root / '.fanargb-update-abcdefgh'
+            stage.mkdir()
+            with create_server(LightSerial(Mock(return_value=[]), Mock()), port=0) as server:
+                thread = Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    shutdown = Mock()
+                    with patch('pc_app.light.update_flow.sys.executable', str(target)):
+                        self.assertFalse(prove_startup(server.origin, stage, 'nonce',
+                                                       {'/app.js': b'incorrect'}, shutdown))
+                    shutdown.assert_called_once()
+                    self.assertIn('/app.js', (stage / 'startup-error.txt').read_text(encoding='utf-8'))
+                finally:
+                    server.shutdown()
+                    thread.join(3)
+
+    def test_verification_is_not_blocked_by_background_device_service(self):
+        from contextlib import closing
+        from http.client import HTTPConnection
+        from threading import Event, Thread
+        from unittest.mock import Mock, patch
+        from pc_app.light.server import ASSETS, STATIC, create_server
+        from pc_app.light.transport import LightSerial
+        from pc_app.light.update_flow import prove_startup
+
+        # Real HTTP owner, with the USB/LAN service delayed beyond the proof's
+        # per-request timeout. The old loop attempts that service between assets.
+        release_service, service_called = Event(), Event()
+        def slow_service():
+            service_called.set()
+            release_service.wait(8)
+
+        with create_server(LightSerial(Mock(return_value=[]), Mock()), port=0) as server:
+            server.verifying_startup = True
+            with patch.object(server.lan, 'service', side_effect=slow_service), \
+                 patch('pc_app.windows_updater.acknowledge_startup') as ack:
+                thread = Thread(target=server.serve_forever, kwargs={'poll_interval': .01}, daemon=True)
+                thread.start()
+                try:
+                    assets = {route: (STATIC / name).read_bytes() for route, (name, _) in ASSETS.items()}
+                    self.assertTrue(prove_startup(server.origin, Path('stage'), 'nonce', assets, lambda: None),
+                                    'replacement startup proof timed out while device service was blocked')
+                    ack.assert_called_once()
+                    self.assertFalse(service_called.is_set())
+                    with closing(HTTPConnection('127.0.0.1', server.server_port, timeout=3)) as connection:
+                        connection.request('POST', '/api/connect', '{}',
+                                           {'Origin': server.origin, 'Content-Type': 'application/json'})
+                        response = connection.getresponse()
+                        self.assertEqual(response.status, 409)
+                        response.read()
+                    release_service.set()
+                    server.verifying_startup = False
+                    self.assertTrue(service_called.wait(1), 'normal device service did not resume')
+                finally:
+                    release_service.set()
+                    server.shutdown()
+                    thread.join(3)
+
     def test_chromium_signed_release_usb_and_ota_only_after_confirmation(self):
         from contextlib import ExitStack
         from threading import Thread

@@ -235,17 +235,22 @@ class Updates:
 def prove_startup(origin, stage, token, expected, shutdown):
     """A replacement must actually serve its own bundled browser UI before acknowledgment."""
     client = build_opener(ProxyHandler({}))
+    path = '/'
     try:
         for path, content in expected.items():
             with client.open(origin + path, timeout=3) as response:
                 if response.status != 200 or sha256(response.read(len(content) + 1)).digest() != sha256(content).digest():
                     raise ValueError('Replacement did not serve its exact bundled browser assets.')
-        with client.open(origin + '/api/state', timeout=3) as response:
+        path = '/api/state'
+        with client.open(origin + path, timeout=3) as response:
             state = json.loads(response.read(1024 * 1024))
         if [row['channel'] for row in state['channels']] != list(range(1, 9)):
             raise ValueError('Replacement did not serve its channel API.')
+        path = 'startup receipt'
         windows_updater.acknowledge_startup(stage, Path(sys.executable).resolve(), token)
-    except (OSError, HTTPException, ValueError, KeyError, TypeError, RecursionError):
+    except (OSError, HTTPException, ValueError, KeyError, TypeError, RecursionError) as exc:
+        windows_updater.record_startup_error(stage, Path(sys.executable).resolve(),
+                                             f'Loopback verification {path}: {type(exc).__name__}: {exc}')
         shutdown()
         return False
     return True

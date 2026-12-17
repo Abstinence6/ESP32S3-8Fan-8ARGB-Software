@@ -4,7 +4,9 @@ import tempfile
 import unittest
 from unittest.mock import Mock, ANY
 
-from pc_app.windows_updater import install_staged, cleanup_stage, UpdateUnconfirmed
+from pc_app.windows_updater import (
+    install_staged, cleanup_stage, UpdateUnconfirmed, wait_startup, record_startup_error,
+)
 
 
 class WindowsUpdaterTests(unittest.TestCase):
@@ -75,6 +77,28 @@ class WindowsUpdaterTests(unittest.TestCase):
             self.assertEqual(target.read_bytes(), b"MZ-new")
             self.assertEqual((stage / "helper.exe").read_bytes(), b"MZ-old")
             self.assertFalse((stage / "confirmed").exists())
+
+    def test_failed_startup_retains_diagnostic_and_reports_exit_code(self):
+        with tempfile.TemporaryDirectory() as folder:
+            stage, target, sha = self.setup_stage(Path(folder))
+            record_startup_error(stage, target, 'Loopback verification /api/state: TimeoutError')
+            process = Mock(poll=Mock(return_value=1))
+            with self.assertRaisesRegex(OSError, r'(?s)код 1.*TimeoutError'):
+                install_staged(stage, target, sha, launch=Mock(return_value=process))
+            self.assertEqual(target.read_bytes(), b"MZ-old")
+            self.assertIn('TimeoutError', (stage / 'startup-error.txt').read_text(encoding='utf-8'))
+            self.assertTrue(cleanup_stage(stage, target))
+
+    def test_unconfirmed_diagnostic_does_not_trigger_rollback(self):
+        with tempfile.TemporaryDirectory() as folder:
+            stage, target, sha = self.setup_stage(Path(folder))
+            record_startup_error(stage, target, 'Startup still pending')
+            process = Mock(poll=Mock(return_value=None))
+            with self.assertRaises(UpdateUnconfirmed):
+                install_staged(stage, target, sha, launch=Mock(return_value=process),
+                               confirm=lambda child, stage, token: wait_startup(child, stage, token, timeout=0))
+            self.assertEqual(target.read_bytes(), b"MZ-new")
+            self.assertEqual((stage / 'helper.exe').read_bytes(), b"MZ-old")
 
     def test_cleanup_rejects_unrelated_folder(self):
         with tempfile.TemporaryDirectory() as folder:

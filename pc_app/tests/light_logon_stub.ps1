@@ -5,6 +5,12 @@ $exe = 'C:\Apps\FanARGBLight.exe'
 $parent = 'C:\Apps'
 $user = 'PC\TestUser'
 $sid = 'S-1-5-21-1000'
+# On Windows use real account/SID resolution (never real scheduler calls).
+if ($env:OS -eq 'Windows_NT') {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $user = $identity.Name
+    $sid = $identity.User.Value
+}
 $name = "FanARGB Light - $sid"
 
 function Check($condition, $message) { if (!$condition) { throw $message } }
@@ -96,11 +102,39 @@ foreach ($old in 0..3) {
         Check (($script:writes -join ',') -ceq 'start,remove') 'unexpected test/remove writes'
     }
 }
-foreach ($foreign in @('principal', 'exe', 'argument', 'trigger', 'directory', 'instances')) {
+# Windows may normalize the principal to the unqualified username on readback.
+# Test the actual SID resolver on Windows, including foreign/unresolvable names.
+if ($env:OS -eq 'Windows_NT') {
+    $bare = $user.Split('\')[-1]
+    try { $bareSid = [Security.Principal.NTAccount]::new($bare).Translate([Security.Principal.SecurityIdentifier]).Value }
+    catch { $bareSid = $null }
+    $script:fixture = $null
+    Run 0 enable
+    $script:fixture.Principal.UserId = $bare
+    $script:fixture.Triggers[0].UserId = $user
+    $script:fixture.State = 'Disabled'
+    $script:writes = @()
+    if ($bareSid -eq $sid) {
+        Check ((Run 0 status) -ceq 'disabled') 'bare current-user principal was rejected'
+        Run 0 enable
+        Check ((Run 0 status) -ceq 'Ready') 'bare current-user principal did not enable'
+        Check (($script:writes -join ',') -ceq 'enable') 'bare principal did not enable in place'
+        $script:fixture.Triggers[0].UserId = $bare
+        Check ((Run 0 status) -ceq 'Ready') 'bare current-user trigger was rejected'
+        Run 0 remove
+    } else {
+        Check ((Run 0 status) -ceq 'mismatch') 'ambiguous bare principal was accepted'
+        MustRefuse 0 enable 'does not match'
+        Check ($script:writes.Count -eq 0) 'mutated ambiguous principal'
+    }
+}
+foreach ($foreign in @('principal', 'principal_sid', 'principal_unknown', 'exe', 'argument', 'trigger', 'directory', 'instances')) {
     $script:fixture = $null
     Run 3 enable
     switch ($foreign) {
         principal { $script:fixture.Principal.RunLevel = 'Highest' }
+        principal_sid { $script:fixture.Principal.UserId = 'S-1-5-18' }
+        principal_unknown { $script:fixture.Principal.UserId = [guid]::NewGuid().ToString('N') }
         exe { $script:fixture.Actions[0].Execute = 'C:\Foreign\FanARGBLight.exe' }
         argument { $script:fixture.Actions[0].Arguments = '--start-in-tray --openrgb-sdk --unknown' }
         trigger { $script:fixture.Triggers[0].UserId = 'OTHER' }

@@ -67,8 +67,9 @@ def main(argv=None):
             windows_updater.validate_stage(stage, target)
             expected = {route: (STATIC / name).read_bytes() for route, (name, _) in ASSETS.items()}
             if not all(expected.values()):
-                return 2
-        except (OSError, ValueError):
+                raise ValueError('Empty bundled browser asset.')
+        except (OSError, ValueError) as exc:
+            windows_updater.record_startup_error(stage, target, f'Startup preflight: {type(exc).__name__}: {exc}')
             return 2
         verify, argv = (stage, argv[2], expected), argv[3:]
     elif argv[:1] == [windows_updater.SKIP_FLAG] and windows_updater.supported():
@@ -88,14 +89,25 @@ def main(argv=None):
                               openrgb_native_port=SDK_PORT if args.openrgb_sdk else None, updates=updates)
     except OSError as exc:
         print(f"Could not start FanARGB Light (HTTP {HOST}:{PORT}): {exc}", file=sys.stderr)
-        if verify is not None and isinstance(exc, ListenerOccupied):
-            return windows_updater.GUI_VERIFY_BLOCKED_EXIT  # Another Light already won the loopback socket.
+        if verify is not None:
+            windows_updater.record_startup_error(verify[0], Path(sys.executable).resolve(),
+                                                 f'HTTP server initialization: {type(exc).__name__}: {exc}')
+            if isinstance(exc, ListenerOccupied):
+                return windows_updater.GUI_VERIFY_BLOCKED_EXIT  # Another Light already won the loopback socket.
         return 1
-    with server:
-        return run(server, args, verify)
+    try:
+        with server:
+            return run(server, args, verify)
+    except Exception as exc:
+        if verify is None:
+            raise
+        windows_updater.record_startup_error(verify[0], Path(sys.executable).resolve(),
+                                             f'Application initialization: {type(exc).__name__}: {exc}')
+        return 1
 
 
 def run(server, args, verify):
+    server.verifying_startup = verify is not None
     app, tray, timer_factory = None, None, None
     if sys.platform == 'win32':
         from PySide6.QtCore import QTimer
@@ -128,6 +140,7 @@ def run(server, args, verify):
                 def verify_and_open():
                     if not prove_startup(server.origin, *verify, server.shutdown):
                         return
+                    server.verifying_startup = False
                     try:
                         if show_browser:
                             open_browser(server.origin)
@@ -137,8 +150,9 @@ def run(server, args, verify):
             elif show_browser:
                 open_browser(server.origin)
             if app is not None and tray is not None and timer_factory is not None:
-                return run_event_loop(app, server, poll_interval, timer_factory=timer_factory,
-                                      tick=lambda: tray.refresh(server))
+                result = run_event_loop(app, server, poll_interval, timer_factory=timer_factory,
+                                        tick=lambda: tray.refresh(server))
+                return 1 if server.verifying_startup else result
             server.serve_forever(poll_interval=poll_interval)
         except KeyboardInterrupt:
             pass
@@ -147,7 +161,7 @@ def run(server, args, verify):
             server.stop_rgb()
             server.controller.wait_for_firmware()
             server.controller.disconnect()
-    return 0
+    return 1 if server.verifying_startup else 0
 
 
 if __name__ == "__main__":

@@ -120,6 +120,7 @@ class LightServer(HTTPServer):
         self._rgb_e131_port = SACN_PORT if openrgb_port is None else openrgb_port
         self.rgb = RgbOwner(None, self._rgb_sdk_port if self.rgb_settings.sdk else None,
                             e131_port=self._rgb_e131_port if self.rgb_settings.e131 else None)
+        self.verifying_startup = False
         self.updates = None  # Only a successfully bound server owns the update workers.
         self.reactive_sensors = lambda: []
         self.lighting_inputs = LightingInputs(lambda: self.reactive_sensors())
@@ -230,6 +231,10 @@ class LightServer(HTTPServer):
                 self.lan.observe_host(state)
 
     def service_actions(self):
+        # The update proof runs through this single HTTP owner. Don't let an
+        # initial USB/LAN read, discovery or release check delay its requests.
+        if self.verifying_startup:
+            return
         self._drain_host_events()
         if self.lan is not None:
             self.lan.service()
@@ -543,7 +548,7 @@ class LightHandler(BaseHTTPRequestHandler):
             return
         try:
             updates = self.light.updates
-            if updates is not None and updates.restart_busy():
+            if self.light.verifying_startup or (updates is not None and updates.restart_busy()):
                 raise RequestError('Windows update is preparing or restarting Light.', 409)
             if self.path.startswith('/api/lan/'):
                 self._lan_action()

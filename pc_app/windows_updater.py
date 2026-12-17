@@ -24,6 +24,8 @@ INSTALL_FLAG = "--fanargb-install-update"
 CLEANUP_FLAG = "--fanargb-cleanup-update"
 VERIFY_FLAG = "--fanargb-verify-update"
 GUI_VERIFY_BLOCKED_EXIT = 3  # A different GUI launch won ownership; do not roll back over it.
+STARTUP_ERROR_FILE = "startup-error.txt"
+STARTUP_ERROR_LIMIT = 1024
 
 class UpdateUnconfirmed(TimeoutError):
     """A still-running new process cannot safely be replaced."""
@@ -46,7 +48,7 @@ def cleanup_stage(stage: Path, target: Path) -> bool:
     """Remove only the known files from the verified, private staging folder."""
     try:
         validate_stage(stage, target)
-        for name in ("new.exe", "helper.exe", "rollback.exe", "ready", "ready.tmp", "confirmed"):
+        for name in ("new.exe", "helper.exe", "rollback.exe", "ready", "ready.tmp", "confirmed", STARTUP_ERROR_FILE):
             (stage / name).unlink(missing_ok=True)
         stage.rmdir()
         return True
@@ -159,17 +161,43 @@ def startup_confirmed(stage: Path, token: str) -> bool:
         return False
 
 
+def record_startup_error(stage: Path, target: Path, detail: str) -> None:
+    """Retain the first startup failure beside the backup, without preventing rollback."""
+    try:
+        validate_stage(stage, target)
+        # Exclusive creation: never overwrite a pre-existing file or follow a symlink.
+        with (stage / STARTUP_ERROR_FILE).open("x", encoding="utf-8") as stream:
+            stream.write(detail[:STARTUP_ERROR_LIMIT] + "\n")
+    except (OSError, ValueError):
+        pass
+
+
+def _startup_error_detail(stage: Path) -> str:
+    try:
+        path = stage / STARTUP_ERROR_FILE
+        if path.is_symlink() or not path.is_file():
+            return ""
+        with path.open(encoding="utf-8", errors="replace") as stream:
+            detail = stream.read(STARTUP_ERROR_LIMIT).strip()
+        return f"\n{detail}" if detail else ""
+    except OSError:
+        return ""
+
+
 def wait_startup(process, stage: Path, token: str, *, timeout: float = 60.0) -> None:
     deadline = time.monotonic() + timeout
     while True:
         exit_code = process.poll()
         if exit_code == GUI_VERIFY_BLOCKED_EXIT:
             raise UpdateUnconfirmed(
-                "Інший запуск FanARGBControl випередив перевірку нової версії. Резервну копію збережено.")
+                "Інший запуск програми випередив перевірку нової версії. Резервну копію збережено."
+                + _startup_error_detail(stage))
         if exit_code is not None:
-            raise OSError("Нова версія завершилася до підтвердження запуску")
+            raise OSError(f"Нова версія завершилася до підтвердження запуску (код {exit_code})."
+                          + _startup_error_detail(stage))
         if time.monotonic() >= deadline:
-            raise UpdateUnconfirmed("Запуск нової версії не підтверджено. Резервну копію збережено; активний EXE не замінено повторно.")
+            raise UpdateUnconfirmed("Запуск нової версії не підтверджено. Резервну копію збережено; активний EXE не замінено повторно."
+                                    + _startup_error_detail(stage))
         try:
             ready = (stage / "ready").read_text(encoding="ascii") == token
         except (OSError, UnicodeError):
@@ -229,7 +257,8 @@ def run_helper(args: list[str], *, app_name="FanARGBControl", allowed_restart_ar
         import ctypes
         ctypes.windll.user32.MessageBoxW(
             None, f"Не вдалося оновити {app_name}:\n{exc}\n"
-                  f"Резервна копія: {stage / 'helper.exe'}",
+                  f"Резервна копія: {stage / 'helper.exe'}"
+                  + (f"\nДіагностика: {stage / STARTUP_ERROR_FILE}" if (stage / STARTUP_ERROR_FILE).is_file() else ""),
             app_name, 0x10)
         if waited and target.is_file() and not isinstance(exc, UpdateUnconfirmed):
             try:

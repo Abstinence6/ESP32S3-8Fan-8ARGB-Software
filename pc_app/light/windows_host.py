@@ -27,14 +27,22 @@ def task_script(action, executable, *, openrgb=False, openrgb_sdk=False):
         f'$exe={autostart.ps_quote(executable)};$arguments={autostart.ps_quote(args)};'
         '$identity=[Security.Principal.WindowsIdentity]::GetCurrent();'
         '$user=$identity.Name;$sid=$identity.User.Value;$name="FanARGB Light - $sid";'
+        # Task Scheduler can return a bare account name even if registration
+        # used DOMAIN\user. Resolve aliases to the current SID, not a name suffix.
+        'function Test-LightTaskUser([string]$account) {'
+        'if ([string]::IsNullOrWhiteSpace($account) -or !$sid) {return $false};'
+        'if ($account -eq $sid -or $account -eq $user) {return $true};'
+        'try {return [Security.Principal.NTAccount]::new($account).Translate('
+        '[Security.Principal.SecurityIdentifier]).Value -eq $sid} catch {return $false}'
+        '};'
         "$task=Get-ScheduledTask -ErrorAction Stop | Where-Object {$_.TaskPath -eq '\\' -and $_.TaskName -eq $name};"
         '$owned=$task -and @($task.Actions).Count -eq 1 -and $task.Actions[0].Execute -ieq $exe '
         '-and $task.Actions[0].WorkingDirectory -ieq (Split-Path -Parent $exe) '
         f'-and $task.Actions[0].Arguments -cin @({known}) '
-        '-and $task.Principal.UserId -in @($user,$sid) -and $task.Principal.LogonType -eq \'Interactive\' '
+        '-and (Test-LightTaskUser $task.Principal.UserId) -and $task.Principal.LogonType -eq \'Interactive\' '
         "-and $task.Principal.RunLevel -eq 'Limited' -and $task.Settings.MultipleInstances -eq 'IgnoreNew' "
         "-and @($task.Triggers).Count -eq 1 -and $task.Triggers[0].CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger' "
-        '-and $task.Triggers[0].UserId -in @($user,$sid);'
+        '-and (Test-LightTaskUser $task.Triggers[0].UserId);'
         '$matchesLaunch=$owned -and $task.Actions[0].Arguments -ceq $arguments;'
     )
     if action == 'enable':
