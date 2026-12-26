@@ -44,7 +44,7 @@
     '<p id="pairing-status" class="case-help" role="status"></p>' +
     '<p id="pairing-error" class="ui-status" role="alert" hidden></p>';
   const node = id => document.getElementById(id), api = () => window.FanARGBLight;
-  let session = null, policy = null, pairing = null, pending = false, state = null;
+  let session = null, policy = null, pairing = null, pending = false, state = null, recovering = false;
   function error(text = '', usb = false) {
     const output = node(usb ? 'pairing-error' : 'presence-error');
     output.textContent = text; output.hidden = !text;
@@ -107,13 +107,15 @@
     const hooks = api(), current = hooks?.managedSession?.() ?? null;
     // A failed state poll is not a new session. Keep drafts hidden until recovery.
     if (!state && session) {
+      recovering = true;
       node('presence-form').hidden = node('presence-save').hidden = true;
       node('presence-read').disabled = node('pairing-read').disabled = node('pairing-install').disabled = true;
       node('presence-status').textContent = 'Очікуємо відновлення зв’язку…';
       return;
     }
-    if (current && current === session && policy && node('presence-form').hidden)
+    if (recovering && current && current === session && policy)
       node('presence-status').textContent = 'Зв’язок відновлено.';
+    recovering = false;
     if (current !== session) {
       session = current; policy = pairing = null;
       node('presence-status').textContent = '';

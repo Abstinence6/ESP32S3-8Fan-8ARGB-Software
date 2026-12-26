@@ -172,6 +172,7 @@ class ManagedBrowserTest(unittest.TestCase):
         self.page.goto(fixture.ORIGIN)
         self.page.locator('#light-presence summary').click()
         expect(self.page.locator('#presence-source')).to_be_enabled()
+        expect(self.page.locator('#presence-status')).to_contain_text('підтверджено')
         self.page.locator('#presence-source').select_option('usb_or_ping')
         expect(self.page.locator('#presence-ip')).to_be_visible()
         self.page.locator('#presence-ip').fill('8.8.8.8')
