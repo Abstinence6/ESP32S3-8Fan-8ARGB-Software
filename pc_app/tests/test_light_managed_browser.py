@@ -143,14 +143,16 @@ class ManagedBrowserTest(unittest.TestCase):
         self.page.goto(fixture.ORIGIN)
         self.page.get_by_role('button', name='Налаштування', exact=True).click()
         self.page.get_by_role('button', name='GPIO', exact=True).click()
-        expect(self.page.locator('#light-presence')).to_be_visible()
+        expect(self.page.locator('#light-pairing')).to_be_visible()
+        expect(self.page.locator('#light-presence')).to_be_hidden()
 
     def test_policy_lan_read_then_explicit_verified_save_and_no_usb_pairing(self):
         self.use_lan()
-        self.open_gpio()
+        self.page.goto(fixture.ORIGIN)
         self.assertEqual(self.feature_requests, [])
         expect(self.page.locator('#pairing-read')).to_be_disabled()
-        self.page.locator('#presence-read').click()
+        self.page.locator('#light-presence summary').click()
+        expect(self.page.locator('#presence-source')).to_be_disabled()
         expect(self.page.locator('#presence-form')).to_be_visible()
         self.page.locator('#presence-timeout').fill('7')
         self.page.locator('#presence-startup').select_option('wait')
@@ -163,6 +165,33 @@ class ManagedBrowserTest(unittest.TestCase):
         for width in (360, 1440):
             self.page.set_viewport_size(dict(width=width, height=900))
             self.assert_page_fits()
+        self.assertEqual(self.page_errors, [])
+
+    def test_usb_presence_reads_on_open_and_never_saves_without_explicit_action(self):
+        self.policy.update(source='light', ip='')
+        self.page.goto(fixture.ORIGIN)
+        self.page.locator('#light-presence summary').click()
+        expect(self.page.locator('#presence-source')).to_be_enabled()
+        self.page.locator('#presence-source').select_option('usb_or_ping')
+        expect(self.page.locator('#presence-ip')).to_be_visible()
+        self.page.locator('#presence-ip').fill('8.8.8.8')
+        self.page.locator('#presence-save').click()
+        expect(self.page.locator('#presence-error')).to_be_visible()
+        self.page.locator('#presence-ip').fill('192.168.1.42')
+        self.page.evaluate('readState()')
+        expect(self.page.locator('#presence-ip')).to_have_value('192.168.1.42')
+        self.assertEqual([r[0] for r in self.feature_requests], ['/api/pc/presence/read'])
+        self.page.locator('#presence-save').click()
+        expect(self.page.locator('#presence-status')).to_contain_text('підтверджено')
+        self.assertEqual(self.policy, dict(POLICY, source='usb_or_ping', ip='192.168.1.42'))
+        self.assertEqual(self.feature_requests[-1][2]['x-light-usb-session'], fixture.USB_SESSION)
+        self.policy.update(source='usb', ip='')
+        self.state['session'] = '4' * 32
+        self.page.evaluate('readState().then(() => readAutomatically())')
+        expect(self.page.locator('#presence-source')).to_have_value('usb')
+        expect(self.page.locator('#presence-ip')).to_be_hidden()
+        self.assertEqual([r[0] for r in self.feature_requests],
+                         ['/api/pc/presence/read', '/api/pc/presence/set', '/api/pc/presence/read'])
         self.assertEqual(self.page_errors, [])
 
     def test_pairing_install_requires_usb_read_and_explicit_confirmation(self):

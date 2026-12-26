@@ -28,10 +28,20 @@ class PresenceWire(ControllerWire):
         reply = None
         if command == 'VERSION?':
             reply = f'FW VERSION=21 SERIAL=8 TARGET=ESP32C6_LIGHT USB=CDC USB_MAC={ID} PC_HEARTBEAT=1 PC_TIMEOUT_MS=30000 PC_POLICY=1 HOST_STATE=1 LAN_AUTH=1'
-        elif command == 'PCPOLICY?':
+            if 'source' in self.policy:
+                reply += ' PC_PROBE=1'
+        elif command in ('PCPOLICY?', 'PCPOLICY GET2'):
             p = self.policy
             reply = (f"PCPOLICY ENABLED={int(p['enabled'])} TIMEOUT_MS={p['timeout_ms']} "
                      f"STARTUP={p['startup'].upper()} HOST_EVENTS={int(p['host_events'])} RESTORE_STREAM={int(p['restore_stream'])}")
+            if command == 'PCPOLICY GET2':
+                reply += f" SOURCE={p['source']} IPV4={p['address']}"
+        elif command.startswith('PCPOLICY SET2 '):
+            _, _, enabled, timeout, wait, events, restore, source, address = command.split()
+            self.policy.update(source=int(source), address=int(address), timeout_ms=int(timeout),
+                               enabled=enabled == '1', startup='wait' if wait == '1' else 'standalone',
+                               host_events=events == '1', restore_stream=restore == '1')
+            reply = 'OK PCPOLICY_SAVED'
         elif command.startswith('PCPOLICY SET '):
             enabled, timeout, startup, events, restore = map(int, command.split()[2:])
             if not self.ignore_policy:
@@ -82,6 +92,22 @@ class PresenceTest(unittest.TestCase):
         with self.assertRaisesRegex(RequestError, 'did not confirm'):
             self.serial.presence('set', DEFAULT, session=self.session)
         self.assertEqual(self.wire.policy, policy)
+
+    def test_sources_require_capability_private_address_and_exact_usb_readback(self):
+        policy = dict(DEFAULT, source='usb_or_ping', ip='192.168.1.42')
+        with self.assertRaises(RequestError):
+            self.serial.presence('set', policy, session=self.session)
+        self.assertNotIn('PCPOLICY GET2', self.wire.commands)
+        self.wire.policy.update(source=0, address=0)
+        for invalid in (dict(policy, source='other'), dict(policy, ip='8.8.8.8'), dict(policy, ip='127.0.0.1'),
+                        dict(policy, ip='192.168.1.444'), dict(policy, ip=''), dict(policy, source='usb')):
+            with self.assertRaises(RequestError):
+                self.serial.presence('set', invalid, session=self.session)
+        self.assertFalse(any('PCPOLICY SET' in c for c in self.wire.commands))
+        self.assertEqual(self.serial.presence('set', policy, session=self.session)['policy'], policy)
+        self.assertEqual(self.wire.commands[-3:], ['PCPOLICY GET2', 'PCPOLICY SET2 1 30000 0 1 1 3 3232235818', 'PCPOLICY GET2'])
+        self.serial.presence('set', policy, session=self.session)
+        self.assertEqual(sum('PCPOLICY SET' in c for c in self.wire.commands), 1)
 
     def test_heartbeat_sends_observed_host_first_and_uses_policy_cadence(self):
         self.wire.policy['timeout_ms'] = 6000

@@ -32,6 +32,16 @@ class ManagedLanTest(unittest.TestCase):
         self.addCleanup(self.owner.close)
         self.device = self.owner.device(SESSION)
 
+    def test_authenticated_lan_presence_extended_source(self):
+        self.wire.capabilities['PC_PROBE'] = '1'
+        prefix = 'PCPOLICY ENABLED=1 TIMEOUT_MS=30000 STARTUP=WAIT HOST_EVENTS=0 RESTORE_STREAM=1'
+        self.wire._record.side_effect = [prefix + ' SOURCE=0 IPV4=0', prefix + ' SOURCE=2 IPV4=3232235818']
+        policy = dict(enabled=True, timeout_ms=30000, startup='wait', host_events=False,
+                      restore_stream=True, source='ping', ip='192.168.1.42')
+        self.assertEqual(self.device.presence('set', policy, session=SESSION)['policy'], policy)
+        self.wire._write.assert_called_once_with('PCPOLICY SET2 1 30000 1 0 1 2 3232235818')
+        self.wire._record.assert_called_with('PCPOLICY GET2', 'PCPOLICY ')
+
     def test_ddp_needs_confirmed_current_claim_and_matching_count(self):
         self.wire._record.return_value = 'RGBSTREAM MASK=1 OWNED=1'
         datagram = Mock()

@@ -204,6 +204,10 @@
     <section id="usb-lighting" aria-labelledby="lighting-title">
       <h2 class="workspace-title" id="lighting-title">Підсвітка</h2>
       <div id="lighting-control">
+        <details id="light-presence" class="panel">
+          <summary>Автовимкнення підсвітки · Присутність ПК</summary>
+          <div id="presence-controls" class="case-panel"></div>
+        </details>
         <div class="case-targets">
           <div class="case-actions">
             <nav id="case-group-chips" aria-label="Групи ARGB"></nav>
@@ -702,7 +706,7 @@
         </form>
 
         <p id="gpio-feedback" role="status"></p>
-        <section id="light-presence" class="settings-card" aria-label="Політика присутності ПК та сполучення LAN"></section>
+        <section id="light-pairing" class="settings-card" aria-label="Сполучення LAN"></section>
       </section>
       <section id="settings-console" class="case-panel settings-page console-settings" aria-labelledby="settings-console-title" hidden>
         <div class="settings-card-head console-heading">

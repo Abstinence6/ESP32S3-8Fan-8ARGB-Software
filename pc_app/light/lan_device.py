@@ -230,11 +230,14 @@ class LanDevice:
             validate_policy(value)
 
         def run(wire):
-            if wire._version().get('PC_POLICY') != '1':
+            caps = wire._version()
+            if caps.get('PC_POLICY') != '1':
                 if action == 'set':
                     raise RequestError('Firmware does not support configurable PC presence.', 409)
                 return {'supported': False}
-            policy = read_policy(wire) if action == 'read' else set_policy(wire, value)
+            extended = caps.get('PC_PROBE') == '1'
+            policy = (read_policy(wire, extended=extended) if action == 'read'
+                      else set_policy(wire, value, extended=extended))
             self.owner._presence_policy = policy
             self.owner._heartbeat_at = 0.0
             return {'supported': True, 'policy': policy}

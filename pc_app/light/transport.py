@@ -591,7 +591,9 @@ class LightSerial:
                     if action == 'set':
                         raise RequestError('Firmware does not support configurable PC presence.', 409)
                     return {'supported': False}
-                policy = read_policy(self) if action == 'read' else set_policy(self, value)
+                extended = caps.get('PC_PROBE') == '1'
+                policy = (read_policy(self, extended=extended) if action == 'read'
+                          else set_policy(self, value, extended=extended))
                 self._presence_policy = policy
                 self._heartbeat_at = 0.0
                 return {'supported': True, 'policy': policy}

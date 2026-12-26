@@ -4303,6 +4303,7 @@ function selectedReadbacks() {
   const lighting = (name) => paneOpen('lighting-workspace', `lighting-${name}`);
 
   if (lighting('control')) {
+    if (managedSession() && byId('light-presence')?.open) keys.push('presence');
     if (managedSession()) keys.push('layout');
     if (channelAvailable(caseChannel)) keys.push(`channel:${caseChannel}`);
     if (caseGroup !== null) keys.push(`group:${caseGroup + 1}`);
@@ -4393,7 +4394,10 @@ function readAutomatically(periodic = false) {
   // Initial Wi-Fi and the identity summary preempt pane reads. Existing bounded
   // Wi-Fi polling runs only when there is no new pane read to serve.
   if (readWifiIfDue()) return;
-  const key = [...(lanSession() && !managedSession() ? [] : ['version']), ...selectedReadbacks()].find((name) => !readbacks.has(name));
+  // Connecting can populate the current pane before the first tab change.
+  // Keep its selection in sync so a shared failed read is not issued twice.
+  previousReadSelection = selectedReadbacks();
+  const key = [...(lanSession() && !managedSession() ? [] : ['version']), ...previousReadSelection].find((name) => !readbacks.has(name));
   if (!key) { if (periodic) readWifiIfDue(true); return; }
 
   const result = {pending: true};
@@ -4442,6 +4446,10 @@ async function getReadback(key, session) {
         typeof data.manual === 'boolean' && typeof data.ota_ready === 'boolean' && ['uart', 'native_usb'].includes(data.variant) &&
         typeof data.slot === 'string' && nonempty(data.version) && tuple([data.release], 1, 1, 0xffffffff));
       return () => { firmwareCompatibility = data; };
+    }
+    case 'presence': {
+      const data = await request('/api/pc/presence/read', {});
+      return () => window.dispatchEvent(new CustomEvent('light-presence-read', {detail: data}));
     }
     case 'receivers': {
       const data = await request('/api/receivers/read', {});
@@ -4892,6 +4900,11 @@ bindSettings(showMain);
 renderCase();
 document.addEventListener('visibilitychange', readAutomatically);
 window.FanARGBLight = Object.freeze({request, workspaceAction, deviceSession, usbSession,
+  presenceReadback: () => readbacks.get('presence'),
+  refreshPresence: () => {
+    if (!readbacks.get('presence')?.pending) readbacks.delete('presence');
+    readAutomatically();
+  },
   managedSession, liveChannels, refresh, canStream: () => !!managedSession()});
 refresh();
 setInterval(refresh, 2500);
