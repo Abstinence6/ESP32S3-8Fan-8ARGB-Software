@@ -49,6 +49,7 @@ ASSETS = {
 POST_FIELDS = {
     '/api/pairing/read': set(),
     '/api/pairing/install': {'confirm'},
+    '/api/lighting/frame': set(),
     '/api/pc/presence/read': set(),
     '/api/pc/presence/set': {'policy', 'confirm'},
     '/api/windows-host': {'action', 'confirm'},
@@ -613,6 +614,11 @@ class LightHandler(BaseHTTPRequestHandler):
                 if action == 'install' and body['confirm'] is not True:
                     raise RequestError('Confirm pairing this PC with the connected controller.')
                 self._json(200, self.light.controller.lan_pairing(action, self.light.lan._pairings, session=session))
+                return
+            if self.path == '/api/lighting/frame':
+                controller, session = self._request_device(required=True)
+                self._read_body()
+                self._json(200, controller.output_frame(session=session))
                 return
             if self.path in ('/api/pc/presence/read', '/api/pc/presence/set'):
                 controller, session = self._request_device(required=True)

@@ -221,6 +221,11 @@ class LanDevice:
             return {'supported': True, **result}
         return self._run(run)
 
+    def output_frame(self, *, session):
+        from .transport import read_output_frame
+        self.require_usb_session(session)
+        return self._run(lambda wire: read_output_frame(wire._version(), wire._record))
+
     def presence(self, action='read', value=None, *, session):
         from .presence import read_policy, set_policy, validate_policy
         self.require_usb_session(session)

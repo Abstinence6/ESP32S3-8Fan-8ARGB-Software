@@ -345,6 +345,7 @@ async function readState() {
     const session = deviceSession(next);
     if (lastDeviceSession !== session) {
       lastDeviceSession = session;
+      outputFrame = null;
       readbacks.clear();
       espLayout = layoutReadyRevision = calibration = confirmedGroup = networkStatus = null;
       caseNote = effectNote = caseGroupNote = layoutNote = channelSaveStatus = '';
@@ -1222,8 +1223,8 @@ function drawCase() {
     zones: channelIds.filter(caseChannelShown).map((ch) => {
       const {entry, strip, basis, half, label, fan} = caseObject(ch - 1, 'argb');
       return {id: ch, position: [...entry.xyz], basis: basis.map((axis) => [...axis]), half: [...half],
-        kind: strip ? 'strip' : 'fan', ledLayout: strip ? 'ring' : fanLedLayout(caseFanLedCounts(ch)),
-        ledCounts: strip ? undefined : caseFanLedCounts(ch), samples: previewSamples(ch), angle: draft.positions[ch - 1][2],
+        kind: strip ? 'strip' : 'fan', ledLayout: strip ? 'ring' : fanLedLayout(previewFanCounts(ch)),
+        ledCounts: strip ? undefined : previewFanCounts(ch), samples: previewSamples(ch), angle: draft.positions[ch - 1][2],
         label: `${zoneTitle(ch)} · ${label}${strip ? '' : ` · ${fan.airflow === 'in' ? 'вдув' : 'видув'}`}`};
     }),
   });
@@ -2121,7 +2122,7 @@ function overlayAction(isCalibration) {
   });
 }
 
-const activeCalibration = () => calibration && calibration.port === devicePort() && calibration.channel === caseChannel && calibration.until > Date.now();
+const activeCalibration = () => liveOutput() ? liveOutput().calibration === caseChannel : calibration && calibration.port === devicePort() && calibration.channel === caseChannel && calibration.until > Date.now();
 
 function spatialDraft(channels) {
   return {box: [...draft.geometry.dimensions], channels: channels.map(ch => window.LightSpatial3D.fromObject(ch, caseObject(ch - 1)))};
@@ -2672,14 +2673,91 @@ function stripPreviewReadback(ch) {
 let previewReadbackKey;
 function refreshPreviewReadback() {
   if (drag) return;
-  const key = JSON.stringify([!!deviceSession(), channelIds.map((ch) => [channelAvailable(ch), stripPreviewReadback(ch)])]);
+  const key = JSON.stringify([deviceSession(), frameSession(), channelIds.map((ch) => [channelAvailable(ch), stripPreviewReadback(ch)])]);
   if (key === previewReadbackKey) return;
   previewReadbackKey = key;
   drawEffectPreview();
   drawCase();
 }
 
-// Fans show every configured LED. Strips retain the existing 32-sample preview.
+// Actual output is already in DIN order, with brightness and overlays applied.
+// Keep it separate from editable geometry, effects and the saved PC layout.
+let outputFrame = null, frameRead = null, frameTimer = 0, frameExpiry = 0;
+const frameSession = () => (usbSession() ? snapshot : snapshot?.lan)?.led_frame === true ? managedSession() : null;
+const frameVisible = () => frameSession() && !document.hidden && paneOpen('lighting-workspace', 'lighting-control');
+const liveOutput = () => outputFrame?.session === frameSession() ? outputFrame : null;
+const outputRow = ch => liveOutput()?.channels[ch - 1];
+const previewFanCounts = ch => outputRow(ch)?.counts ?? caseFanLedCounts(ch);
+
+function paintOutput() {
+  const frame = liveOutput();
+  byId('case-preview-zones').hidden = draft.argb_mask !== 0;
+  const note = !frame ? 'Очікуємо кадр із контролера…' :
+    frame.calibration ? 'Кадр із контролера · Калібрування LED · ARGB ' + frame.calibration : 'Кадр із контролера';
+  setUiStatus('case-preview-note', note);
+  byId('case-ring').setAttribute('aria-label', note);
+  const colors = {};
+  for (const ch of channelIds.filter(caseChannelShown)) {
+    colors[ch] = outputRow(ch)?.colors ?? Array.from({length: previewSamples(ch)}, () => [0, 0, 0]);
+  }
+  case3DViewer?.setLights(colors);
+  for (const group of document.querySelectorAll('.preview-leds')) {
+    const row = outputRow(Number(group.dataset.previewChannel));
+    group.classList.add('map-preview');
+    Array.from(group.children).forEach((dot, i) => {
+      const fill = row?.fills[i] ?? '#000000';
+      if (dot.getAttribute('fill') !== fill) dot.setAttribute('fill', fill);
+      dot.setAttribute('fill-opacity', '1');
+    });
+  }
+  if (frame) setText('case-calibrate', activeCalibration() ? 'Зупинити калібрування LED' : 'Калібрування LED');
+}
+
+function acceptOutput(session, data) {
+  if (!Array.isArray(data?.channels) || data.channels.length !== 8 ||
+      !Number.isInteger(data.calibration) || data.calibration < 0 || data.calibration > 8) throw Error('LED frame');
+  const channels = data.channels.map(({ring, rgb}) => {
+    if (typeof rgb !== 'string' || !/^(?:[0-9a-f]{6}){0,170}$/i.test(rgb) ||
+        !Number.isInteger(ring) || ring < 0 || ring > rgb.length / 6) throw Error('LED data');
+    const fills = (rgb.match(/.{6}/g) ?? []).map(value => '#' + value);
+    return {fills, counts: {ring, hub: fills.length - ring}, colors: fills.map(hex => rgbArray(hex).map(v => v / 255))};
+  });
+  const shape = JSON.stringify(channels.map(row => row.counts));
+  const resize = shape !== liveOutput()?.shape;
+  outputFrame = {session, shape, channels, calibration: data.calibration};
+  clearTimeout(frameExpiry);
+  frameExpiry = setTimeout(() => {
+    outputFrame = null;
+    if (frameVisible()) paintOutput();
+  }, 1500);
+  if (resize) { drawEffectPreview(); drawCase(); }
+  else paintOutput();
+}
+
+function scheduleOutput(delay = 0) {
+  if (frameTimer || frameRead || !frameVisible()) return;
+  frameTimer = setTimeout(async () => {
+    frameTimer = 0;
+    if (!frameVisible()) return;
+    if (busy || reading || autoReading) { scheduleOutput(50); return; }
+    const session = frameSession();
+    let wait = 60;
+    frameRead = request('/api/lighting/frame', {}).then(data => {
+      if (frameVisible() && session === frameSession()) acceptOutput(session, data);
+    }).catch(() => {
+      wait = 500;
+      if (frameVisible() && session === frameSession()) {
+        outputFrame = null;
+        paintOutput();
+        setUiStatus('case-preview-note', 'Кадр недоступний. Повторюємо зчитування…', 'warning');
+      }
+    });
+    await frameRead;
+    frameRead = null;
+    scheduleOutput(wait);
+  }, delay);
+}
+
 const illustrationCount = 24;
 function caseFanLedCounts(ch) {
   const fan = draft.geometry.fans[ch - 1];
@@ -2689,11 +2767,12 @@ function caseFanLedCounts(ch) {
 }
 const fanLedLayout = ({ring, hub}) => hub === 0 ? 'ring' : ring === 0 ? 'hub' : 'ring-hub';
 const previewLength = (ch) => {
+  if (outputRow(ch)) return outputRow(ch).fills.length;
   if (draft.geometry.strips[ch - 1]) return stripPreviewReadback(ch)?.count ?? illustrationCount;
   const {ring, hub} = caseFanLedCounts(ch);
   return ring + hub;
 };
-const previewSamples = (ch) => draft.geometry.strips[ch - 1] ? Math.min(32, previewLength(ch)) : previewLength(ch);
+const previewSamples = (ch) => !frameSession() && draft.geometry.strips[ch - 1] ? Math.min(32, previewLength(ch)) : previewLength(ch);
 function addPreviewLeds(parent, ch, radius, position) {
   const group = svgNode('g', {class: 'preview-leds', 'data-preview-channel': ch, 'aria-hidden': 'true'});
   const samples = previewSamples(ch);
@@ -2759,7 +2838,13 @@ function restartCasePreview() {
   cancelAnimationFrame(casePreviewFrame);
   casePreviewFrame = 0;
   const visible = paneOpen('lighting-workspace', 'lighting-control') && !document.hidden;
-  if (!visible) return;
+  if (!visible) {
+    clearTimeout(frameTimer); frameTimer = 0;
+    outputFrame = null;
+    return;
+  }
+  if (frameSession()) { paintOutput(); scheduleOutput(); return; }
+  byId('case-ring').setAttribute('aria-label', 'Локальний перегляд LED');
   const group = draft.groups[caseGroup];
   const plans = previewPlans(group);
   const active = [];
@@ -2777,7 +2862,9 @@ function restartCasePreview() {
   }
   const visiblePlans = [...plans].filter(([ch]) => caseChannelShown(ch))
     .map(([ch, plan]) => ({...plan, ch}));
-  setUiStatus('case-preview-note', '');
+  setUiStatus('case-preview-note', deviceSession() ?
+    (managedSession() ? 'Локальний перегляд · Для кадрів із контролера оновіть прошивку C6.' :
+      'Локальний перегляд · Для кадрів із контролера підключіть USB або сполучене LAN.') : '');
   const chooseZones = (!visiblePlans.length && plans.size > 0) || (!!group && !group.channels.length && !draft.argb_mask);
   const previewAction = byId('case-preview-zones');
   previewAction.hidden = !chooseZones;
@@ -2815,7 +2902,7 @@ function drawEffectPreview() {
   const strip = draft.geometry.strips[caseChannel - 1];
   map.append(strip ? svgNode('rect', {x: 2, y: 32, width: 76, height: 16, rx: 3, class: 'map-object'}) :
     svgNode('use', {href: '#argb-ring-art', transform: 'scale(.7272727)', 'aria-hidden': 'true'}));
-  const counts = caseFanLedCounts(caseChannel), layout = fanLedLayout(counts);
+  const counts = previewFanCounts(caseChannel), layout = fanLedLayout(counts);
   const ledPoint = (i, n) => window.LightCase3D.fanLedPoint(i, n, layout, angle * 360 / tau, counts);
   const ledRadius = strip ? 1.6 : (i, n) => {
     const point = ledPoint(i, n);
@@ -4302,8 +4389,8 @@ function selectedReadbacks() {
   const keys = [];
   const lighting = (name) => paneOpen('lighting-workspace', `lighting-${name}`);
 
+  if (managedSession() && paneOpen('controller-workspace', 'light-presence')) keys.push('presence');
   if (lighting('control')) {
-    if (managedSession() && byId('light-presence')?.open) keys.push('presence');
     if (managedSession()) keys.push('layout');
     if (channelAvailable(caseChannel)) keys.push(`channel:${caseChannel}`);
     if (caseGroup !== null) keys.push(`group:${caseGroup + 1}`);
@@ -4372,6 +4459,7 @@ async function drainReads() {
   // Do not abort a serial transaction to make room for a write.
   await reading;
   await autoReading;
+  await frameRead;
 }
 
 function startAutomaticRead(read) {

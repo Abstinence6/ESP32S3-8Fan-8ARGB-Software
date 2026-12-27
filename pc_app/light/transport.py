@@ -38,6 +38,44 @@ class RequestError(ValueError):
         self.status = status
 
 
+def read_output_frame(caps, record):
+    """Read one frozen GRB snapshot, never combine pages from different renders."""
+    if caps.get('LED_FRAME') != '1':
+        raise RequestError('Firmware does not expose LED frames.', 409)
+    raw = bytearray()
+    token = total = 0
+    try:
+        while not total or len(raw) < total:
+            line = record(f'LEDFRAME? {token} {len(raw)}', 'LEDFRAME ')
+            tag, seq, offset, size, payload = line.split(' ')
+            if (tag != 'LEDFRAME' or not seq.isdecimal() or not 1 <= int(seq) <= 65535
+                    or not size.isdecimal() or not 17 <= int(size) <= 4097 or offset != str(len(raw))
+                    or token and (int(seq) != token or int(size) != total)):
+                raise ValueError
+            token, total = int(seq), int(size)
+            page = bytes.fromhex(payload)
+            if len(page) != min(480, total - len(raw)) or len(payload) != len(page) * 2:
+                raise ValueError
+            raw.extend(page)
+        channels = []
+        pos = 1
+        for _ in range(8):
+            count, ring = raw[pos:pos + 2]
+            pos += 2
+            end = pos + 3 * count
+            if ring > count or count > 170 or end > total:
+                raise ValueError
+            rgb = raw[pos:end]
+            rgb[::3], rgb[1::3] = rgb[1::3], rgb[::3]
+            channels.append(dict(ring=ring, rgb=rgb.hex()))
+            pos = end
+        if pos != total or raw[0] > 8 or raw[0] and not channels[raw[0] - 1]['rgb']:
+            raise ValueError
+        return dict(channels=channels, calibration=raw[0])
+    except ValueError as exc:
+        raise RequestError('Invalid LED frame.', 409) from exc
+
+
 class DeviceRejected(OSError):
     """The controller sent a complete, explicit error reply."""
 
@@ -576,6 +614,19 @@ class LightSerial:
                 self._auto_scan_at = 0.0
                 if self._retry_at:
                     self._retry_at = time.monotonic()
+
+    def output_frame(self, *, session):
+        with self._lock:
+            self._require_session_locked(session)
+            def read():
+                return read_output_frame(self._capabilities or {},
+                                         lambda cmd, prefix: self._record(cmd, prefix, limit=1024))
+            try:
+                return self._retry_readback(read)
+            except DeviceRejected as exc:
+                raise RequestError('LED frame temporarily unavailable.', 409) from exc
+            except OSError as exc:
+                raise self._lost(exc) from exc
 
     def presence(self, action='read', value=None, *, session):
         from .presence import read_policy, set_policy, validate_policy
@@ -1725,6 +1776,7 @@ class LightSerial:
             return dict(connected=self._serial is not None and not self._firmware['active'],
                         port=None if self._firmware['active'] else self._port,
                         session=session, usb_session=session,
+                        led_frame=bool(session and (self._capabilities or {}).get('LED_FRAME') == '1'),
                         auto_connect=dict(enabled=self._auto_enabled, remembered=self._remembered_usb is not None,
                                           armed=self._auto_armed(), ambiguous=self._auto_ambiguous,
                                           opening=self._pending_open is not None, retry_in=retry_in,

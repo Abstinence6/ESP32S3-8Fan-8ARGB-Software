@@ -531,6 +531,7 @@ class LightLan:
                     identity=asdict(self._selection) if self._session and self._selection else None,
                     remembered_identity=asdict(self._remembered) if self._remembered is not None else None,
                     session=self._session, channels=self._channels, advanced=self._advanced(), release=self._release(),
+                    led_frame=self._managed() and self._wire.capabilities.get('LED_FRAME') == '1',
                     authenticated=self._managed(), secure_supported=getattr(self._wire, 'capabilities', {}).get('LAN_AUTH') == '1',
                     paired=getattr(self._wire, 'capabilities', {}).get('LAN_PAIRED') == '1',
                     stream_channels=[ch for ch in CHANNELS if self._rgb_mask & (1 << (ch-1))],

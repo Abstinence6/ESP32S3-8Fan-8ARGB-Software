@@ -32,6 +32,18 @@ class ManagedLanTest(unittest.TestCase):
         self.addCleanup(self.owner.close)
         self.device = self.owner.device(SESSION)
 
+    def test_live_lan_frame_checks_session_and_converts_grb(self):
+        self.wire.capabilities['LED_FRAME'] = '1'
+        self.wire._record.return_value = 'LEDFRAME 5 0 20 010101112233' + '0000' * 7
+        with self.assertRaises(RequestError):
+            self.device.output_frame(session='b'*32)
+        self.wire._record.assert_not_called()
+        self.assertTrue(self.owner.state()['led_frame'])
+        frame = self.device.output_frame(session=SESSION)
+        self.assertEqual(frame['channels'][0], dict(ring=1, rgb='221133'))
+        self.assertEqual(frame['calibration'], 1)
+        self.wire._record.assert_called_once_with('LEDFRAME? 0 0', 'LEDFRAME ')
+
     def test_authenticated_lan_presence_extended_source(self):
         self.wire.capabilities['PC_PROBE'] = '1'
         prefix = 'PCPOLICY ENABLED=1 TIMEOUT_MS=30000 STARTUP=WAIT HOST_EVENTS=0 RESTORE_STREAM=1'

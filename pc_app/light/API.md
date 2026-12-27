@@ -260,3 +260,12 @@ USB-controlled OTA enters `boot_wait` for 18 seconds before reopening the serial
 ### Required firmware wire and build identity
 
 The already-running and replacement firmware must report one `FW VERSION=…` record for `VERSION?` with `TARGET=ESP32C6_LIGHT`, numeric `VERSION`, `USB=CDC|UART`, `USB_MAC` (12 lowercase hex characters of the eFuse factory base MAC, in esptool byte order), and `USB_ELF` (64 lowercase hex characters from `esp_app_get_description()->app_elf_sha256`). `OTA?` must report `READY=1 ARMED=0`, the matching `TARGET=FANARGB-OTA-V1:ESP32C6-LIGHT-CDC|FANARGB-OTA-V1:ESP32C6-LIGHT-UART`, decimal `ACTIVE=65536|1376256` (firmware must confirm the running slot matches the next boot slot), `MAX=1310720`, `MAP_HEX` (8 pin bytes in lowercase hex), and `VERSION` (positive uint32 release). The image must have the matching zero-padded 40-byte target at `0x120`, the pin map at `0x148`, and the little-endian uint32 release at `0x150`, with an ESP-IDF app descriptor and appended image hash. The USB consumer also checks the ROM boot selector and the previous app descriptor before writing. It rejects older/unknown contracts, mismatched provisioning or an armed OTA window without writing; it does not guess the slot or accept unverified reconnect.
+
+### Physical LED snapshot
+
+With `led_frame: true` in USB state or authenticated LAN state, POST `{}` to
+`/api/lighting/frame` with the current transport session header. Returns
+`calibration` (0 or channel 1–8) and eight `channels` with `ring` and a packed
+RGB hex string `rgb` in physical DIN order (empty for zero pixels). Never apply
+brightness or reversal again. A stale or malformed page invalidates the whole
+frame. No snapshot command counts as a presence heartbeat.

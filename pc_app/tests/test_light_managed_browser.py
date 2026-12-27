@@ -139,6 +139,53 @@ class ManagedBrowserTest(unittest.TestCase):
         self.assertIsNone(self.scene)
         self.assertEqual(self.page_errors, [])
 
+    def test_live_frame_din_calibration_and_real_counts_override_draft(self):
+        self.state.update(led_frame=True)
+        frame = dict(calibration=1, channels=[dict(ring=34, rgb='404040' + '000000' * 39)] +
+                     [dict(ring=0, rgb='') for _ in range(7)])
+        requests = []
+        def reply(route):
+            requests.append(route.request.headers)
+            route.fulfill(json=frame)
+        self.page.route('**/api/lighting/frame', reply)
+        self.page.goto(fixture.ORIGIN)
+        dots = self.page.locator('#case-ring .preview-leds circle')
+        expect(dots).to_have_count(40)
+        expect(dots.first).to_have_attribute('fill', '#404040')
+        expect(dots.last).to_have_attribute('fill', '#000000')
+        expect(self.page.locator('#case-calibrate')).to_have_text('Зупинити калібрування LED')
+        self.assertEqual(self.page.evaluate('case3DViewer.colors[1][0]'), [64/255]*3)
+        self.assertEqual(self.page.evaluate('case3DViewer.scene.zones[0].ledCounts'), dict(ring=34,hub=6))
+        fixture.LightBrowserSmoke.open_geometry(self)
+        self.page.get_by_label('Тип ARGB', exact=True).select_option('strip')
+        expect(dots).to_have_count(40)
+        frame.update(calibration=0)
+        frame['channels'][0]['rgb'] = '000000' * 39 + 'ab1729'
+        expect(dots.last).to_have_attribute('fill', '#ab1729')
+        expect(dots.last).to_have_attribute('fill-opacity', '1')
+        expect(self.page.locator('#case-calibrate')).to_have_text('Калібрування LED')
+        self.assertEqual(self.page.evaluate('case3DViewer.colors[1][39]'), [171/255,23/255,41/255])
+        self.assertTrue(all(h.get('x-light-usb-session') == fixture.USB_SESSION for h in requests))
+        self.page.get_by_role('button', name='Налаштування', exact=True).click()
+        self.page.wait_for_function('!frameTimer && !frameRead')
+        self.assertIsNone(self.page.evaluate('liveOutput()'))
+        self.assertEqual(self.page_errors, [])
+
+    def test_live_lan_rejects_bad_frame_and_recovers(self):
+        self.use_lan()
+        self.state['lan'].update(led_frame=True)
+        requests = []
+        def reply(route):
+            requests.append(route.request.headers)
+            route.fulfill(json=dict(calibration=0, channels=[] if len(requests)==1 else
+                         [dict(ring=1, rgb='123456') for _ in range(8)]))
+        self.page.route('**/api/lighting/frame', reply)
+        self.page.goto(fixture.ORIGIN)
+        expect(self.page.locator('#case-ring .preview-leds circle').first).to_have_attribute('fill', '#123456')
+        self.assertTrue(all(h.get('x-light-lan-session') == LAN_SESSION for h in requests))
+        self.assertGreaterEqual(len(requests), 2)
+        self.assertEqual(self.page_errors, [])
+
     def open_gpio(self):
         self.page.goto(fixture.ORIGIN)
         self.page.get_by_role('button', name='Налаштування', exact=True).click()
@@ -151,7 +198,9 @@ class ManagedBrowserTest(unittest.TestCase):
         self.page.goto(fixture.ORIGIN)
         self.assertEqual(self.feature_requests, [])
         expect(self.page.locator('#pairing-read')).to_be_disabled()
-        self.page.locator('#light-presence summary').click()
+        expect(self.page.locator('#light-presence')).to_be_hidden()
+        self.page.get_by_role('button', name='Налаштування', exact=True).click()
+        self.page.get_by_role('button', name='Присутність ПК', exact=True).click()
         expect(self.page.locator('#presence-source')).to_be_disabled()
         expect(self.page.locator('#presence-form')).to_be_visible()
         self.page.locator('#presence-timeout').fill('7')
@@ -170,7 +219,9 @@ class ManagedBrowserTest(unittest.TestCase):
     def test_usb_presence_reads_on_open_and_never_saves_without_explicit_action(self):
         self.policy.update(source='light', ip='')
         self.page.goto(fixture.ORIGIN)
-        self.page.locator('#light-presence summary').click()
+        expect(self.page.locator('#light-presence')).to_be_hidden()
+        self.page.get_by_role('button', name='Налаштування', exact=True).click()
+        self.page.get_by_role('button', name='Присутність ПК', exact=True).click()
         expect(self.page.locator('#presence-source')).to_be_enabled()
         expect(self.page.locator('#presence-status')).to_contain_text('підтверджено')
         self.page.locator('#presence-source').select_option('usb_or_ping')

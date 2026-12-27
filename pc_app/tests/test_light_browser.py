@@ -191,7 +191,7 @@ class LightBrowserSmoke(unittest.TestCase):
         sensors = sidebar.get_by_role('button', name='Датчики', exact=True)
         tabs = self.page.get_by_role('navigation', name='Налаштування', exact=True).get_by_role('button')
         panes = self.page.locator('#controller-workspace > section:visible')
-        labels = ['Windows', 'Wi-Fi / LAN', 'MQTT / HA', 'GPIO', 'Прошивка', 'Графіки', 'Консоль']
+        labels = ['Windows', 'Wi-Fi / LAN', 'MQTT / HA', 'GPIO', 'Присутність ПК', 'Прошивка', 'Графіки', 'Консоль']
         expect(sidebar.get_by_role('button')).to_have_text(
             ['Підсвітка', 'OpenRGB / мережа', 'Канали ARGB', 'Датчики', 'Налаштування'])
         for viewport in ({'width': 1440, 'height': 1000}, {'width': 390, 'height': 844}):
@@ -2100,6 +2100,9 @@ class LightBrowserSmoke(unittest.TestCase):
                     return len(payload)
                 return super().write(payload)
 
+        # Exercise navigation within the 2.5-second Wi-Fi cache window even on
+        # slow runners. The separate network-tab test advances past expiry.
+        self.page.clock.set_fixed_time("2026-01-15T12:00:00Z")
         wire = PercentLightingWire()
         self.open_loopback(wire)
         self.page.get_by_role('radio', name='Усі зони').check()

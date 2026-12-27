@@ -572,9 +572,7 @@ dialog::backdrop { background: #0009; }
 .case-spatial-sync .case-actions { display:flex; flex-wrap:wrap; gap:8px; }
 #case-spatial-values { white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; }
 
-#light-presence { margin-top: 12px; padding: 0; }
-#light-presence summary { cursor: pointer; font-weight: 600; padding: 10px 14px; }
-#light-presence[open] summary { border-bottom: 1px solid var(--border); }
+#presence-controls { display: grid; gap: 12px; min-width: 0; }
 #presence-form { display: grid; gap: 10px; min-width: 0; }
 .presence-fields { display: grid; gap: 10px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 @media (max-width: 860px) { .presence-fields { grid-template-columns: minmax(0, 1fr); } }

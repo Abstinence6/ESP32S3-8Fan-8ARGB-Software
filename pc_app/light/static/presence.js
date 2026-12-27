@@ -148,9 +148,6 @@
     } catch (failure) { error(failure.message || 'Не вдалося підтвердити налаштування.', usb); }
     finally { pending = false; render(); }
   }
-  root.addEventListener('toggle', () => {
-    if (root.open && !policy) api()?.refreshPresence();
-  });
   window.addEventListener('light-presence-read', event => {
     try { setPolicy(event.detail); error(); }
     catch (failure) { policy = null; node('presence-status').textContent = failure.message; }

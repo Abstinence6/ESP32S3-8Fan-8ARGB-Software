@@ -76,6 +76,29 @@ class PresenceTest(unittest.TestCase):
         self.session = self.serial.usb_rgb_session()
         self.wire.commands.clear()
 
+    def test_usb_frame_maximum_and_interleaved_pages(self):
+        with self.assertRaises(RequestError):
+            self.serial.output_frame(session=self.session)
+        self.assertEqual(self.wire.commands, [])
+        self.serial._capabilities = {'LED_FRAME': '1'}
+        raw = bytes.fromhex('00' + ('aaa0' + '123456'*170)*8)
+        stale = False
+        def write(payload):
+            command, token, offset = payload.decode().split()
+            self.assertEqual(command, 'LEDFRAME?')
+            start = int(offset)
+            self.assertEqual(token, '7' if start else '0')
+            seq = 8 if stale and start else 7
+            line = f'LEDFRAME {seq} {start} {len(raw)} {raw[start:start+480].hex()}'
+            self.wire.out.append((line + '\r\n').encode())
+            return len(payload)
+        self.wire.write = write
+        result = self.serial.output_frame(session=self.session)
+        self.assertEqual(result['channels'], [dict(ring=160, rgb='341256'*170)] * 8)
+        stale = True
+        with self.assertRaises(RequestError):
+            self.serial.output_frame(session=self.session)
+
     def test_policy_is_whole_validated_and_ack_requires_matching_readback(self):
         self.assertEqual(self.serial.presence(session=self.session), dict(supported=True, policy=DEFAULT))
         for value in (dict(DEFAULT, timeout_ms=5001), dict(DEFAULT, timeout_ms=True), dict(DEFAULT, enabled=1),

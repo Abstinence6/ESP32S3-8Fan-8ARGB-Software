@@ -204,10 +204,6 @@
     <section id="usb-lighting" aria-labelledby="lighting-title">
       <h2 class="workspace-title" id="lighting-title">Підсвітка</h2>
       <div id="lighting-control">
-        <details id="light-presence" class="panel">
-          <summary>Автовимкнення підсвітки · Присутність ПК</summary>
-          <div id="presence-controls" class="case-panel"></div>
-        </details>
         <div class="case-targets">
           <div class="case-actions">
             <nav id="case-group-chips" aria-label="Групи ARGB"></nav>
@@ -564,10 +560,15 @@
         <button type="button" data-controller="settings-network" aria-controls="settings-network" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#icon-wifi"></use></svg>Wi-Fi / LAN</button>
         <button type="button" data-controller="settings-mqtt" aria-controls="settings-mqtt" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#icon-link"></use></svg>MQTT / HA</button>
         <button type="button" data-controller="settings-gpio" aria-controls="settings-gpio" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#icon-chip"></use></svg>GPIO</button>
+        <button type="button" data-controller="light-presence" aria-controls="light-presence" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#icon-rgb"></use></svg>Присутність ПК</button>
         <button type="button" data-controller="settings-firmware" aria-controls="settings-firmware" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#icon-chip"></use></svg>Прошивка</button>
         <button type="button" data-controller="settings-graphs" aria-controls="settings-graphs" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#icon-graph"></use></svg>Графіки</button>
         <button type="button" data-controller="settings-console" aria-controls="settings-console" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#icon-terminal"></use></svg>Консоль</button>
       </nav>
+      <section id="light-presence" class="panel case-panel" aria-labelledby="presence-title" hidden>
+        <h3 id="presence-title">Автовимкнення підсвітки · Присутність ПК</h3>
+        <div id="presence-controls"></div>
+      </section>
       <section id="settings-network" class="settings-page network-settings" aria-labelledby="settings-network-title" hidden>
         <h3 id="settings-network-title" class="settings-page-heading">Wi-Fi / LAN</h3>
         <div class="network-settings-grid">
